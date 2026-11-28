@@ -463,7 +463,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     throw new Error("The profile has no reviewable artifact or required rubric. Choose inputs that are not denied.");
   }
   // A file set is its own ledger thread, even when captured within a Git worktree.
-  const head = createHash("sha256").update(canonicalJson({ profile, subjectHashes, commit: commit ?? null })).digest("hex");
+  const head = createHash("sha256").update(canonicalJson({ profile, subjectHashes })).digest("hex");
   const subject: PacketSubject = { kind: "file-set", base: head, head, mergeBase: commit ?? head,
     ...(commit === undefined ? {} : { commit }) };
   const ruleSet = commit === undefined ? undefined : readRules(root, commit, units.map(({ path }) => ({ path, sides: [path] })));

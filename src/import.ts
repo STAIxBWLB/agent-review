@@ -236,6 +236,8 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
   const record = parseReviewRecord({
     v: 1, packet: event.packet, findings, verdict, call,
     coverage: coverageOf(input),
+    ...(report.rubricSha256 === undefined ? {} : { rubricSha256: report.rubricSha256 }),
+    ...(report.rubricScores === undefined ? {} : { rubricScores: report.rubricScores }),
     reviewer: {
       started: "manual",
       sameFamilyFallback: false,

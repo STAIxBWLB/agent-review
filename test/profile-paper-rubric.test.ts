@@ -93,6 +93,45 @@ test("paper records a standalone, framed manuscript, evidence and checklist snap
   expect(f.events().some(event => event.type === "post")).toBe(false);
 });
 
+test("the same file set has the same head standalone and across Git commits", () => {
+  const f = fixture();
+  f.write("candidate.md", "# Candidate\n");
+  f.write("rubric.json", rubricJson);
+  const standalone = f.build("standalone", rubric);
+  f.git("init", "-q");
+  f.git("commit", "--allow-empty", "-qm", "first");
+  const first = f.build("first", rubric);
+  f.git("commit", "--allow-empty", "-qm", "second");
+  const second = f.build("second", rubric);
+  expect(first.subject.head).toBe(standalone.subject.head);
+  expect(second.subject.head).toBe(standalone.subject.head);
+  expect(first.subject.commit).toBe(f.git("rev-parse", "HEAD^"));
+  expect(second.subject.commit).toBe(f.git("rev-parse", "HEAD"));
+  expect(second.id).not.toBe(first.id);
+});
+
+test("a rubric report can be imported and exported by its explicit file-set head", () => {
+  const f = fixture();
+  f.git("init", "-q");
+  f.git("commit", "--allow-empty", "-qm", "base");
+  f.write("candidate.md", "# Candidate\n");
+  f.write("rubric.json", rubricJson);
+  const packet = f.build("out", rubric);
+  const rubricScores = [{ id: "support", score: true }, { id: "clarity", score: 4 }];
+  const report = { ...reportFor(packet), head: packet.subject.head, base: packet.subject.base,
+    packet_id: packet.id, rubricSha256: hash(rubricJson), rubricScores };
+  f.write("report.json", JSON.stringify(report));
+  const imported = f.run(["import", "--from", "brief", "report.json"]);
+  expect(imported.stderr).toBe("");
+  expect(imported.code).toBe(0);
+  const entry = f.events().findLast(event => event.type === "record");
+  expect(entry?.record.rubricScores).toEqual(rubricScores);
+  const exported = f.run(["export", "--to", "markdown", "--head", packet.subject.head]);
+  expect(exported.stderr).toBe("");
+  expect(exported.code).toBe(0);
+  expect(exported.stdout).toContain(packet.subject.head);
+});
+
 test("rubric binds the raw JSON hash, uses Git as context and records complete scores", () => {
   const f = fixture();
   f.git("init", "-q");

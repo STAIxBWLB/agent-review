@@ -212,6 +212,11 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 
 ## AGENTS.md background
 
+- On 2026-11-29, set the supported `@staix/agent-mem` range to
+  `>=0.40.0 <1.0.0`. The lockfile resolves 0.42.0. The exact
+  `@staix/cli-output` 0.1.4 and `@staix/mcp-stdio` 0.4.0 pins match that
+  release, so each package has one locked version.
+
 - On 2026-11-26, aligned the dependency rule with AC10's declared range for
   `@staix/agent-mem` and exact pins for the other two runtime packages.
 

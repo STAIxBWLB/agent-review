@@ -38,12 +38,18 @@ test("ares receipts bind the packet and ledger bytes, carry rubric scores and re
   const bytes = readFileSync(join(dir, "bundle", "packet.json"));
   const packet = JSON.parse(bytes.toString("utf8")) as ReviewPacket;
   const rubricScores = [{ id: "supported", score: true }, { id: "clear", score: 4 }];
-  const report = { ...reportFor(packet), rubricSha256: sha256(rubric), rubricScores };
+  const anchor = { path: "artifact.md", side: "head", selectors: [
+    { kind: "textQuote", exact: "Reviewed claim", prefix: "# ", suffix: "\n" },
+    { kind: "diffHunk", hunkHeader: "@@ -1 +1 @@" },
+  ] };
+  const report = reportFor(packet);
+  const scoredReport = { ...report, rubricSha256: sha256(rubric), rubricScores,
+    findings: report.findings.map(finding => ({ ...finding, anchor })) };
   // Use the recorder entry point used by the runner after the reviewer exits and the checkout is verified.
   const previous = process.env.AGENTHUB_HOME;
   process.env.AGENTHUB_HOME = home;
   try {
-    recordReview(dir, report, { label: "fixture", run: {
+    recordReview(dir, scoredReport, { label: "fixture", run: {
       packetId: packet.id, host: "codex", model: "fixture-model", implementer: "fixture-author",
       sameFamilyFallback: false,
     } });
@@ -76,6 +82,7 @@ test("ares receipts bind the packet and ledger bytes, carry rubric scores and re
     "attestation", "findings", "ledgerEntrySha256", "packetId", "profile", "reviewer", "rubricScores", "subjectHashes", "v",
   ]);
   expect(before.reviewer).not.toHaveProperty("implementer");
+  expect(JSON.stringify(before.findings[0].anchor.selectors)).toBe(JSON.stringify(anchor.selectors));
 
   const resolved = cli("resolve", "bugs:clarity", "--as", "false_positive", "--head", packet.subject.head,
     "--evidence", "artifact.md:1", "--rationale", "The citation is present.");

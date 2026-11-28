@@ -104,7 +104,7 @@ function exportHub(event: RecordEvent, view: ReviewView): unknown {
 }
 
 function frameReceiptFinding(finding: EffectiveFinding): EffectiveFinding {
-  const { text, rationale, evidence, anchor, reopen_reason, blocker, boundary } = finding;
+  const { text, rationale, evidence, reopen_reason, blocker, boundary } = finding;
   return {
     ...finding,
     ...(text === undefined ? {} : { text: frame(text) }),
@@ -116,12 +116,6 @@ function frameReceiptFinding(finding: EffectiveFinding): EffectiveFinding {
       principal: frame(boundary.principal), control: frame(boundary.control),
       resource: frame(boundary.resource), result: frame(boundary.result),
     } }),
-    ...(anchor === undefined ? {} : { anchor: { ...anchor, selectors: anchor.selectors.map(selector => {
-      if (selector.kind === "textQuote") return { ...selector, exact: frame(selector.exact),
-        prefix: frame(selector.prefix), suffix: frame(selector.suffix) };
-      if (selector.kind === "diffHunk") return { ...selector, hunkHeader: frame(selector.hunkHeader) };
-      return selector;
-    }) } }),
   };
 }
 
@@ -130,7 +124,7 @@ function exportAres(event: RecordEvent, view: ReviewView) {
   const { id, modelFamily, model, started, sameFamilyFallback } = reviewer;
   let attestation: { packetSha256: string; host: string; model: string; started: "run" } | undefined;
   if (started === "run") {
-    if (!model) throw new Error("The recorded run has no reviewer model for its ares attestation.");
+    if (!model) throw new Error("The recorded run has no reviewer model for its ares attestation. Repeat the review with arev run to record the model, or record a self or manual review for a receipt without attestation.");
     // Match writePacketBundle's packet.json bytes, including its final newline.
     const packetSha256 = createHash("sha256").update(JSON.stringify(packet, null, 2) + "\n").digest("hex");
     attestation = { packetSha256, host: id, model, started };

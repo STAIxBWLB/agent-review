@@ -3,7 +3,7 @@ import { PacketUsageError } from "./packet-cli.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
 import { readLedger, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
-import { PR_NUMBER, ledgerEventsView, type ReviewView, type ThreadSelector } from "./record.ts";
+import { PR_NUMBER, ledgerEventsView, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
 import { commitOid } from "./review-git.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
@@ -163,7 +163,8 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
   }
   const thread: ThreadSelector | undefined = pr === undefined || pr === "none" ? pr : Number(pr);
   const events = readLedger(cwd);
-  const head = values.head === undefined ? undefined : commitOid(cwd, values.head);
+  const head = values.head === undefined ? undefined
+    : /^[a-f0-9]{4,64}$/.test(values.head) ? resolveHead(cwd, values.head) : commitOid(cwd, values.head);
   const view = ledgerEventsView(events, head, thread, { includeSettled: true });
   const event = events.findLast((item): item is RecordEvent =>
     item.type === "record" && item.id === view.record && item.record.packet.subject.head === view.head);

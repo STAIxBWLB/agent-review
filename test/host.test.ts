@@ -65,7 +65,7 @@ test("the model comes from the host's own config file, top level only", () => {
     // A model named only inside a table is not the model the host runs, so a config that has one only there reads unknown.
     writeFileSync(join(home, ".kimi-code/config.toml"), '[profiles.deep]\ndefault_model = "not-it"\n');
     expect(modelOf("kimi", home)).toBe("unknown");
-    // The spec names a config only for codex and kimi: every other host answers unknown.
+    // A missing Claude settings file yields an unknown model.
     expect(modelOf("claude", home)).toBe("unknown");
     expect(modelOf("codex", join(home, "no-such-home"))).toBe("unknown");
     writeFileSync(join(home, ".codex/config.toml"), "approval_policy = \"never\"\n");

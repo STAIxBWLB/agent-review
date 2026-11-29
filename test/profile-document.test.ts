@@ -64,6 +64,14 @@ test("document binds and frames every labelled source, including repeated labels
   expect(changed.id).not.toBe(first.id);
 });
 
+test("document packets accept prose about a special token", () => {
+  const f = fixture();
+  f.write("draft.md", "For each special token: representations, embeddings and predictions are recorded.\n");
+  const built = f.cli("packet", "--profile", "document", "--files", "draft.md", "--out", "bundle");
+  expect(built.status, built.stderr).toBe(0);
+  expect(readFileSync(join(f.dir, "bundle", "brief.md"), "utf8")).toContain("special token: representations,");
+});
+
 test("document refuses denied or secret-bearing sources before writing a bundle or event", () => {
   const f = documentFixture();
   const canary = "sk-" + "z".repeat(32);

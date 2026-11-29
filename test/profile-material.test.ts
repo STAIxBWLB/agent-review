@@ -101,19 +101,47 @@ test("paper import matches direct build and guides callers to rebuild missing ou
   expect(missingCandidates.stderr).toContain("ares lit search");
 });
 
+test("paper import identifies oversized manuscripts without exposing the input path", () => {
+  const f = studyFixture();
+  const importPaper = () => f.cli("import", "--from", "ares", "study", "--profile", "paper", "--out", "bad");
+  f.write(join("study", manuscript), "a".repeat(256 * 1024 + 1));
+  const oversized = importPaper();
+  expect(oversized.status).not.toBe(0);
+  expect(oversized.stderr).toContain("The manuscript exceeds the 256 KiB profile input limit. Shorten it and run ares paper build.");
+  expect(oversized.stderr).not.toContain(manuscript);
+  expect(existsSync(join(f.dir, "bad"))).toBe(false);
+
+  f.write(join("study", manuscript), "A manuscript.");
+  f.write(join("study", evidence), "{");
+  const invalidEvidence = importPaper();
+  expect(invalidEvidence.status).not.toBe(0);
+  expect(invalidEvidence.stderr).toContain("must contain valid JSON. Regenerate it with ares paper build.");
+});
+
 test("material refuses malformed or unsupported files without writing a packet", () => {
   const f = studyFixture();
-  for (const text of ["[", "{}", '[{"version":99}]']) {
+  for (const [text, diagnostic] of [
+    ["[", "must contain valid JSON. Regenerate it with ares lit search."],
+    ["{}", "must contain a JSON array. Regenerate it with ares lit search."],
+    ["[null]", "must contain JSON objects. Check that the file is ares 0.6.0 output."],
+    ['[{"version":99}]', "has an unsupported format version. Check that the file is ares 0.6.0 output."],
+  ] as const) {
     f.write(join("study", candidates), text);
     const result = f.inStudy("packet", ...material, candidates, "--out", "../bad");
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(candidates);
+    expect(result.stderr).toContain(diagnostic);
   }
   f.write(join("study", candidates), candidateFixture);
   f.write(join("study", cards[0]!), "{");
   const badCard = f.inStudy("packet", ...material, candidates, cards[0]!, "--out", "../bad");
   expect(badCard.status).not.toBe(0);
   expect(badCard.stderr).toContain(cards[0]!);
+  expect(badCard.stderr).toContain("must contain valid JSON. Regenerate it with ares lit card.");
+  f.write(join("study", cards[0]!), "{}");
+  const missingFields = f.inStudy("packet", ...material, candidates, cards[0]!, "--out", "../bad");
+  expect(missingFields.status).not.toBe(0);
+  expect(missingFields.stderr).toContain("must name its candidate id and summary. Regenerate it with ares lit card.");
 
   const canary = "fixture-credential-value";
   f.write(join("study", cards[0]!), JSON.stringify({ id: "fixture", summary: "Card", reused: { token: canary } }));

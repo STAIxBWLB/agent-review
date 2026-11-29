@@ -353,25 +353,31 @@ export function packetResult(bundle: PacketBundle) {
 
 type SubjectHash = NonNullable<PacketBlock["subjectHashes"]>[number];
 
-function readProfileFile(file: string, limit: number): Buffer {
+function readProfileFile(file: string, limit: number, role: string, nextStep: string): Buffer {
   try {
     const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
     try {
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.size > limit) throw new Error();
-      const bytes = Buffer.alloc(limit + 1);
-      let length = 0;
-      while (length < bytes.length) {
-        const count = readSync(fd, bytes, length, bytes.length - length, null);
-        if (count === 0) break;
-        length += count;
+      if (!stat.isFile()) throw new Error();
+      if (stat.size <= limit) {
+        const bytes = Buffer.alloc(limit + 1);
+        let length = 0;
+        while (length < bytes.length) {
+          const count = readSync(fd, bytes, length, bytes.length - length, null);
+          if (count === 0) break;
+          length += count;
+        }
+        if (length <= limit) return bytes.subarray(0, length);
       }
-      if (length <= limit) return bytes.subarray(0, length);
     } finally {
       closeSync(fd);
     }
-  } catch { /* The original diagnostic can expose an input path. */ }
-  throw new Error("A selected profile input is unreadable, exceeds its size limit, or is not a regular file.");
+  } catch {
+    // The original diagnostic can expose an input path.
+    throw new Error("A selected profile input is unreadable or is not a regular file.");
+  }
+  const size = limit >= 1024 * 1024 ? `${limit / (1024 * 1024)} MiB` : `${limit / 1024} KiB`;
+  throw new Error(`The ${role} exceeds the ${size} profile input limit. ${nextStep}`);
 }
 
 function parseProfileJson(text: string, input: string): unknown {
@@ -390,35 +396,35 @@ const MATERIAL_CARD_FIELDS = ["id", "summary", "claims", "methods", "findings", 
 
 function materialObject(value: unknown, path: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`The material input ${shown(path)} must contain JSON objects.`);
+    throw new Error(`The material input ${shown(path)} must contain JSON objects. Check that the file is ares 0.6.0 output.`);
   }
   // The ares 0.6.0 candidate and stored card formats are unversioned.
   if (Object.hasOwn(value, "v") || Object.hasOwn(value, "version")) {
-    throw new Error(`The material input ${shown(path)} has an unsupported format version.`);
+    throw new Error(`The material input ${shown(path)} has an unsupported format version. Check that the file is ares 0.6.0 output.`);
   }
   return value as Record<string, unknown>;
 }
 
-function parseStudyJson(text: string, path: string): unknown {
+function parseStudyJson(text: string, path: string, producer: string): unknown {
   let value: unknown;
   try { value = JSON.parse(text); }
-  catch { throw new Error(`The ares study file ${shown(path)} must contain valid JSON.`); }
+  catch { throw new Error(`The ares study file ${shown(path)} must contain valid JSON. Regenerate it with ${producer}.`); }
   assertSafeStudyContent(value, path);
   return value;
 }
 
 function frameMaterial(text: string, path: string, candidates: boolean): string {
-  const value = parseStudyJson(text, path);
+  const value = parseStudyJson(text, path, candidates ? "ares lit search" : "ares lit card");
   if (!candidates) {
     const card = materialObject(value, path);
     if (typeof card.id !== "string" || typeof card.summary !== "string") {
-      throw new Error(`The material card ${shown(path)} must name its candidate id and summary.`);
+      throw new Error(`The material card ${shown(path)} must name its candidate id and summary. Regenerate it with ares lit card.`);
     }
     const fields = Object.fromEntries(MATERIAL_CARD_FIELDS.filter(key => Object.hasOwn(card, key))
       .map(key => [key, card[key]]));
     return frame(JSON.stringify(fields));
   }
-  if (!Array.isArray(value)) throw new Error(`The material candidate file ${shown(path)} must contain a JSON array.`);
+  if (!Array.isArray(value)) throw new Error(`The material candidate file ${shown(path)} must contain a JSON array. Regenerate it with ares lit search.`);
   return value.map((entry: unknown) => {
     const candidate = materialObject(entry, path);
     const fields = Object.fromEntries(MATERIAL_CANDIDATE_FIELDS.filter(key => Object.hasOwn(candidate, key))
@@ -527,7 +533,13 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
       continue;
     }
     const isCandidates = role === "artifact" && path === candidatesPath;
-    const bytes = readProfileFile(actual, isCandidates ? MAX_PACKET_BYTES : role === "contract" ? MAX_CONTRACT_BYTES : MAX_PATCH_BYTES);
+    const limit = isCandidates ? MAX_PACKET_BYTES : role === "contract" ? MAX_CONTRACT_BYTES : MAX_PATCH_BYTES;
+    const inputRole = isCandidates ? "candidate list" : isSource ? "source" : role !== "artifact" ? role
+      : profile === "paper" ? "manuscript" : profile === "material" ? "card" : "artifact";
+    const nextStep = options.aresStudy && profile === "paper" && (role === "artifact" || role === "evidence")
+      ? "Shorten it and run ares paper build."
+      : "Shorten it and rebuild the packet.";
+    const bytes = readProfileFile(actual, limit, inputRole, nextStep);
     if (!isCandidates) totalBytes += bytes.length;
     if (totalBytes > MAX_PACKET_BYTES) throw new Error("Combined profile inputs exceed 8 MiB.");
     let text: string;
@@ -551,7 +563,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     } else {
       if (role === "evidence") {
         if (options.aresStudy) {
-          const evidence = parseStudyJson(text, path);
+          const evidence = parseStudyJson(text, path, "ares paper build");
           const version = evidence && typeof evidence === "object" && !Array.isArray(evidence)
             ? (evidence as Record<string, unknown>).v : undefined;
           if (version !== 1 && version !== 2 && version !== 3) {

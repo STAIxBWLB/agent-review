@@ -97,14 +97,15 @@ export interface ReviewRecordV1 {
 
 /**
  * Ported from `@staix/agent-mem` `src/memory/screen.ts` at 0.40.0. A secret-looking string is refused before it is
- * written: the ledger outlives the session that wrote it.
+ * written: the ledger outlives the session that wrote it. The local keyword rule exempts a whole lowercase
+ * ASCII word followed by a single prose punctuation mark.
  *
  * These are the shapes that hold wherever they sit, so each is applied to every decoded string and to the serialized
  * line as well: in a JSON line a key and its value are separate strings, and only the line holds both - `{"token":"x",
  * "v":1}` is a secret the per-string screen never sees whole.
  */
 const SHAPE_SECRETS = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bAKIA[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_[A-Za-z0-9_]{40,}/, /\bsk-[A-Za-z0-9_-]{20,}/,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\bAIza[0-9A-Za-z_-]{35}\b/, /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, /\b(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{8,}/i];
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\bAIza[0-9A-Za-z_-]{35}\b/, /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, /\b(?i:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*(?![a-z]+[.,;:)](?=\s|$))\S{8,}/];
 
 /**
  * The URL pattern is the local addition: a remote or a diagnostic can carry `scheme://user:password@host`, which no

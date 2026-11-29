@@ -97,11 +97,11 @@ test("every tool's schema accepts the arguments the flow passes, under the proto
   for (const [name, args] of cases) expect([name, argumentError(args, schemaOf(name))]).toEqual([name, undefined]);
   // The report's own fields are the handler's to read, but the envelope stays closed: a stray argument is refused
   // before a handler sees it.
-  expect(argumentError({ report, post: true }, schemaOf("arev_record"))).toBe("unknown argument: post");
+  expect(argumentError({ report, post: true }, schemaOf("arev_record"))).toBe("unknown argument: post; allowed: report, implementer");
 });
 
 test("arev_rules takes no base argument, so the trusted merge base is the only one read", () => {
-  expect(argumentError({ paths: ["src/a.ts"], base: "HEAD" }, schemaOf("arev_rules"))).toBe("unknown argument: base");
+  expect(argumentError({ paths: ["src/a.ts"], base: "HEAD" }, schemaOf("arev_rules"))).toBe("unknown argument: base; allowed: paths");
   const { dir, base } = repo();
   const result = mcpHandlers(dir).arev_rules({ paths: ["src/a.ts"] }) as { base: string; rules: string };
   expect(result.base).toBe(base);
@@ -115,7 +115,7 @@ test("arev_rules takes no base argument, so the trusted merge base is the only o
 
 test("arev_record takes no light argument, so lightness stays a statement a person makes at a terminal", () => {
   expect(Object.hasOwn(schemaOf("arev_record").properties ?? {}, "light")).toBe(false);
-  expect(argumentError({ report: {}, light: true }, schemaOf("arev_record"))).toBe("unknown argument: light");
+  expect(argumentError({ report: {}, light: true }, schemaOf("arev_record"))).toBe("unknown argument: light; allowed: report, implementer");
 });
 
 test("arev_packet writes the packet event and prints nothing", () => {

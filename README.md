@@ -190,9 +190,11 @@ head and base.
   reflects subsequent finding resolutions.
 - `arev export --to markdown` prints the recorded review and finding lifecycle.
 
-- `arev export --to ares [--head SHA] [--pr N|none]` emits one JSON receipt
-  for the selected review. It includes the reviewer, current finding
-  dispositions and any recorded rubric scores. Finding prose is framed.
+- `arev export --to ares [--head SHA] [--pr N|none] [--record ID]` emits one
+  JSON receipt. If the head has multiple records, choose one with its full id
+  or a unique prefix of at least eight hex characters. An explicit selection
+  includes the record's reviewer, findings with later dispositions, and any
+  recorded rubric scores. Finding prose is framed.
 - For a run record, `attestation.packetSha256` hashes the packet bundle's
   `packet.json` bytes, including the final newline. Self and manual records
   omit attestation. `ledgerEntrySha256` hashes the original record event's

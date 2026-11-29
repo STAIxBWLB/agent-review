@@ -8,7 +8,7 @@ export const commands = [
   { name: "import", aliases: [], description: "Import a legacy review report or build a packet from an ares study",
     syntax: "import --from ocr|brief FILE | --from ares STUDY --profile paper|material --out DIR" },
   { name: "export", aliases: [], description: "Export a recorded review",
-    syntax: "export --to hub|markdown|ares [--head SHA] [--pr N|none]" },
+    syntax: "export --to hub|markdown|ares [--head SHA] [--pr N|none] [--record ID]" },
   { name: "run", aliases: [], description: "Run a read-only reviewer and record its report",
     syntax: "run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR]" },
   { name: "status", aliases: [], description: "Show implementation status" },

@@ -38,6 +38,25 @@ test("serialized keyword screening recognizes JSON prose boundaries", () => {
   }
 });
 
+test("serialized keyword screening accepts escaped ECMAScript whitespace only", () => {
+  for (const encoded of [String.raw`special token: representations.\fNext`, String.raw`special token: representations.\u0020Next`]) {
+    const rawReport = `{"text":"${encoded}"}`;
+    const { text } = JSON.parse(rawReport);
+    expect(lineShaped(encoded)).toBe(false);
+    expect(lineShaped(rawReport)).toBe(false);
+    expect(lineShaped(text)).toBe(false);
+    expect(lineShaped(JSON.stringify({ text }))).toBe(false);
+    expect(secretShaped(encoded)).toBe(true);
+    expect(secretShaped(text)).toBe(false);
+  }
+  const encoded = String.raw`token: abcdefgh,\u0031234`;
+  const rawReport = `{"text":"${encoded}"}`;
+  const { text } = JSON.parse(rawReport);
+  expect(lineShaped(encoded)).toBe(true);
+  expect(lineShaped(rawReport)).toBe(true);
+  expect(lineShaped(JSON.stringify({ text }))).toBe(true);
+});
+
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

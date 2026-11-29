@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { ledgerEventsView, parseReviewRecord, recordCommand } from "../src/record.ts";
-import { Refusal, appendEvent, ledgerPath, secretShaped, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
+import { Refusal, appendEvent, ledgerPath, readLedger, secretShaped, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -734,6 +734,35 @@ test("arev record --light keeps the flag on the record it appends, and show --js
   expect(JSON.parse(run(repo, home, "show", "--json").stdout).record).toBe(plain.record);
   expect(readFileSync(join(home, "review", "github.com/owner/repo", "ledger.jsonl"), "utf8")
     .split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(event => event.type === "record")).toHaveLength(2);
+});
+
+test("arev record writes findings with prose at a JSON string boundary", () => {
+  const { root, repo, home } = fixture();
+  const commit = (body: string, message: string) => {
+    writeFileSync(join(repo, "a.ts"), body);
+    git(repo, ["add", "a.ts"]);
+    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
+    return gitOut(repo, ["rev-parse", "HEAD"]);
+  };
+  const base = commit("export const a = 1;\n", "base");
+  const head = commit("export const a = 2;\n", "head");
+  const built = run(repo, home, "packet", "--from", base, "--to", head, "--json");
+  expect(built.code, built.stderr).toBe(0);
+  const packet = JSON.parse(built.stdout);
+  const report = join(root, "report.json");
+  const texts = ["The draft says special token: representations.", "special token: representations.\nNext"];
+  for (const text of texts) {
+    writeFileSync(report, JSON.stringify(reportFor(head, {
+      packet: { id: packet.id, subject: packet.subject },
+      coverage: { reviewed: ["a.ts"], skipped: [] },
+      findings: [finding({ text })],
+      verdict: "changes_requested",
+    })));
+    const result = run(repo, home, "record", report);
+    expect(result.code, result.stderr).toBe(0);
+  }
+  const records = readLedger(repo, { home }).filter(event => event.type === "record");
+  expect(records.map(event => event.record.findings[0]?.text)).toEqual(texts);
 });
 
 const SECRET = `ghp_${"a".repeat(36)}`;

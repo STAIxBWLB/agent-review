@@ -19,6 +19,25 @@ test("keyword screening exempts only a whole lowercase word with one closing mar
   }
 });
 
+test("serialized keyword screening recognizes JSON prose boundaries", () => {
+  for (const suffix of ["", "\nNext", "\rNext", "\tNext"]) {
+    const text = "special token: representations." + suffix;
+    expect(lineShaped(JSON.stringify({ text }))).toBe(false);
+  }
+  for (const text of [
+    "token: abcdefgh12", "token: abcdefghij", "token: fixture-secret-value",
+    "secret: correct-horse-battery.", "token: representations,,",
+    "token: Representations,", "token: abcdefgh,1234",
+  ]) {
+    expect(lineShaped(text)).toBe(true);
+    expect(lineShaped(JSON.stringify({ text }))).toBe(true);
+  }
+  for (const text of ['token: representations,"quoted"', "token: representations.\\nNext"]) {
+    expect(lineShaped(JSON.stringify({ text }))).toBe(true);
+    expect(secretShaped(text)).toBe(true);
+  }
+});
+
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

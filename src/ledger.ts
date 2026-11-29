@@ -104,8 +104,20 @@ export interface ReviewRecordV1 {
  * line as well: in a JSON line a key and its value are separate strings, and only the line holds both - `{"token":"x",
  * "v":1}` is a secret the per-string screen never sees whole.
  */
-const SHAPE_SECRETS = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bAKIA[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_[A-Za-z0-9_]{40,}/, /\bsk-[A-Za-z0-9_-]{20,}/,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\bAIza[0-9A-Za-z_-]{35}\b/, /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, /\b(?i:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*(?![a-z]+[.,;:)](?=\s|$))\S{8,}/];
+const COMMON_SECRET_SHAPES = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bAKIA[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_[A-Za-z0-9_]{40,}/, /\bsk-[A-Za-z0-9_-]{20,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\bAIza[0-9A-Za-z_-]{35}\b/, /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/];
+
+function keywordSecretPattern(boundary: string): RegExp {
+  return new RegExp(String.raw`\b(?i:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*(?![a-z]+[.,;:)](?=${boundary}))\S{8,}`);
+}
+
+const PROSE_BOUNDARY = String.raw`\s|$`;
+const SHAPE_SECRETS = [...COMMON_SECRET_SHAPES, keywordSecretPattern(PROSE_BOUNDARY)];
+// A closing JSON quote or an escaped newline, carriage return or tab stands for a decoded prose boundary.
+const LINE_SHAPE_SECRETS = [
+  ...COMMON_SECRET_SHAPES,
+  keywordSecretPattern(String.raw`${PROSE_BOUNDARY}|"|\\[nrt]`),
+];
 
 /**
  * The URL pattern is the local addition: a remote or a diagnostic can carry `scheme://user:password@host`, which no
@@ -130,7 +142,7 @@ export const secretShaped = (text: string): boolean => SECRETS.some(re => re.tes
  * The screen of a serialized event line: the shape patterns only. The URL class belongs to a single decoded string,
  * because a line is where two unrelated fields sit side by side.
  */
-export const lineShaped = (line: string): boolean => SHAPE_SECRETS.some(re => re.test(line));
+export const lineShaped = (line: string): boolean => LINE_SHAPE_SECRETS.some(re => re.test(line));
 
 /**
  * A validated string a refusal may print: the value itself, or `<withheld>` when it is secret-shaped. A `\u` escape

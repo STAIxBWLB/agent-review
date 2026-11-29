@@ -1,0 +1,192 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ActionMeta, ActionResult, ConsolePlugin, InboxVerb } from "@staix/agent-console/contract";
+import { anchorStatus, reviewAnchorContractProblems } from "../anchor.ts";
+import { deniedReportPath } from "../deny.ts";
+import { frame, sanitize } from "../frame.ts";
+import {
+  Refusal, readLedgerAt, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
+  type LedgerEvent,
+} from "../ledger.ts";
+import { ledgerEventsView, resolveFindingAt } from "../record.ts";
+
+type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
+type Finding = ReturnType<typeof ledgerEventsView>["findings"][number];
+const dispositions = ["fixed", "false_positive", "accepted"] as const;
+type Disposition = typeof dispositions[number];
+const labels = { fixed: "Mark fixed", false_positive: "Mark false positive", accepted: "Accept finding" };
+const verbs: InboxVerb[] = dispositions.map(as => ({
+  id: `resolve.${as}`, label: labels[as], destructive: true, ...(as === "fixed" ? {} : { reason: "required" }),
+}));
+const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const safe = (value: string): string => withholdSecrets(sanitize(value)).text;
+const safePath = (path: string): string => deniedReportPath(path) ? "<withheld>" : safe(path);
+const prose = (value: string): string => withholdSecrets(frame(safe(value))).text;
+
+function projectLedgers(review: string): { file: string; project: string }[] {
+  try { if (!lstatSync(review).isDirectory()) return []; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const files: { file: string; project: string }[] = [];
+  const pending = [{ dir: review, parts: [] as string[] }];
+  while (pending.length) {
+    const { dir, parts } = pending.pop()!;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) pending.push({ dir: path, parts: [...parts, entry.name] });
+      else if (entry.isFile() && entry.name === "ledger.jsonl" && parts.length) {
+        files.push({ file: path, project: parts.join("/") });
+      }
+    }
+  }
+  return files.sort((a, b) => a.project.localeCompare(b.project));
+}
+
+function latestRecords(events: LedgerEvent[]): RecordEvent[] {
+  const records = new Map<string, RecordEvent>();
+  for (const event of events) {
+    if (event.type !== "record") continue;
+    const { head, pr } = event.record.packet.subject;
+    records.set(hash([head, pr]), event);
+  }
+  return [...records.values()];
+}
+
+function gateStatus(events: LedgerEvent[], event: RecordEvent): "pass" | "blocked" | "stale" {
+  const { head, pr, mergeBase } = event.record.packet.subject;
+  const index = events.findLastIndex(item => item.type === "gate" && item.head === head && item.record === event.id);
+  const gate = events[index];
+  if (gate?.type !== "gate" || index < events.lastIndexOf(event) || gate.base !== mergeBase) return "stale";
+  const changed = events.slice(index + 1).some(item => {
+    if (item.type === "evidence.attached") return item.head === head && item.packetId === event.record.packet.id;
+    const subject = item.type === "record" ? item.record.packet.subject : item.type === "resolve" ? item : undefined;
+    return subject !== undefined && subject.pr === pr && (pr !== undefined || subject.head === head);
+  });
+  return changed ? "stale" : gate.ok ? "pass" : "blocked";
+}
+
+function findingDetails(finding: Finding, key: string) {
+  const anchor = finding.anchor && reviewAnchorContractProblems(finding.anchor).length === 0 ? finding.anchor : undefined;
+  const path = finding.path ?? anchor?.path;
+  return {
+    key: hash([key, finding.id]), id: safe(finding.id), severity: finding.severity,
+    disposition: finding.disposition, ...(path === undefined ? {} : { path: safePath(path) }),
+    ...(finding.text === undefined ? {} : { text: prose(finding.text) }),
+    ...(anchor === undefined ? {} : {
+      anchorStatus: anchorStatus(anchor, { state: "unavailable", path: anchor.path, side: anchor.side ?? "head" }).status,
+    }),
+  };
+}
+
+function projectRow(project: string, event: RecordEvent, events: LedgerEvent[]) {
+  const { head, pr } = event.record.packet.subject;
+  const key = hash([project, head, pr]);
+  const view = ledgerEventsView(events, head, pr ?? "none", { includeSettled: true });
+  const reviewer = event.record.reviewer;
+  return {
+    key, view,
+    row: { key, project: safe(project), head: safe(head), pr, reviewer: safe(reviewer.id),
+      model: safe(reviewer.model ?? reviewer.modelFamily), sameFamilyFallback: reviewer.sameFamilyFallback,
+      openBlocking: view.openBlocking.length, gate: gateStatus(events, event) },
+  };
+}
+
+function disposition(input: { action: string } & Record<string, unknown>): Disposition | undefined {
+  return dispositions.find(as => input.action === `resolve.${as}` || (input.action === "resolve" && input.as === as));
+}
+
+function person(meta?: ActionMeta): meta is ActionMeta {
+  return !!meta && meta.via === "console" && meta.actor?.kind === "person" && meta.actor.id === meta.identity &&
+    typeof meta.identity === "string" && !!meta.identity.trim() && !secretShaped(meta.identity);
+}
+
+const fail = (error: string): ActionResult => ({ ok: false, error });
+const plugin: ConsolePlugin = {
+  manifest: {
+    api: 1, tool: "arev", version: "1", title: "Agent Review",
+    panels: [{ id: "reviews", title: "Reviews" }],
+    capabilities: { actions: ["resolve", ...verbs.map(verb => verb.id)], confirm: true, multiProject: true, inbox: true },
+  },
+  async open({ home }) {
+    const review = join(reviewHome(home), "review");
+    const key = randomBytes(32);
+    return {
+      assets: { js: readFileSync(new URL("./panel.js", import.meta.url), "utf8") },
+      async snapshot(input) {
+        const rows = [], items = [];
+        for (const { file, project } of projectLedgers(review)) {
+          const events = readLedgerAt(file, { home });
+          for (const event of latestRecords(events)) {
+            const { key, row, view } = projectRow(project, event, events);
+            if (input.panel === "reviews") {
+              if (input.key === key) {
+                const { reviewed, skipped } = event.record.coverage;
+                return { detail: { ...row, coverage: {
+                  reviewed: reviewed.map(safePath),
+                  skipped: skipped.map(({ path, reason }) => ({ path: safePath(path), reason: safe(reason) })),
+                }, findings: view.findings.map(finding => ({
+                  ...findingDetails(finding, key), canResolve: finding.disposition === "open",
+                })) } };
+              }
+              rows.push(row);
+            } else if (input.panel === "inbox") {
+              for (const finding of view.findings) {
+                if (!view.openBlocking.includes(finding.id)) continue;
+                const started = events.find(item => item.type === "record" &&
+                  item.record.packet.subject.pr === view.pr &&
+                  (view.pr !== undefined || item.record.packet.subject.head === view.head) &&
+                  item.record.findings.some(reported => reported.id === finding.id));
+                const details = findingDetails(finding, key);
+                items.push({ id: details.key, kind: "blocking-finding", group: "review", title: details.id,
+                  detail: details.text, actor: row.reviewer, project: row.project, at: started?.at ?? event.at,
+                  verbs, link: { panel: "reviews", params: { key } } });
+              }
+            }
+          }
+        }
+        if (input.panel === "inbox") return { items };
+        return { rows };
+      },
+      async action(input, meta) {
+        const as = disposition(input);
+        if (!as || typeof input.id !== "string") return fail("Choose a finding and disposition from Reviews.");
+        if (!person(meta)) return fail("A verified person is required. Open the review in an authenticated console session.");
+        const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+        if (as !== "fixed" && !reason) return fail("This disposition requires a rationale. Enter a reason and preview it again.");
+        if (Buffer.byteLength(reason) > 2048 || secretShaped(reason) || secretShaped(frame(reason))) {
+          return fail("The rationale is too long or matches a secret pattern. Shorten it or remove the sensitive value.");
+        }
+        try {
+          for (const { file, project } of projectLedgers(review)) {
+            const { events, revision } = readLedgerSnapshotAt(file, { home });
+            for (const event of latestRecords(events)) {
+              const { key: rowKey, view } = projectRow(project, event, events);
+              const finding = view.findings.find(item => hash([rowKey, item.id]) === input.id);
+              if (!finding || finding.disposition !== "open") continue;
+              const { head, pr } = event.record.packet.subject;
+              const fingerprint = createHmac("sha256", key)
+                .update(JSON.stringify([input.id, as, reason, meta.identity, meta.node, revision])).digest("hex");
+              if (input.confirmed !== true) {
+                return { ok: false, needsConfirm: true, fingerprint, verb: labels[as],
+                  preview: [`${labels[as]}: ${safe(finding.id)}`, `Head ${safe(head)}`,
+                    ...(reason ? [prose(reason)] : [])] };
+              }
+              if (input.fingerprint !== fingerprint) return fail("The ledger or disposition changed after preview. Refresh the review and preview it again.");
+              resolveFindingAt(file, finding.id, { home, head, pr: pr ?? "none", as, actor: meta.identity,
+                confirmed: true, revision, ...(reason ? { rationale: reason } : {}) });
+              return { ok: true, message: "Finding disposition recorded." };
+            }
+          }
+          return fail("The finding is no longer open in this review. Refresh Reviews and choose an open finding.");
+        } catch (error) {
+          return error instanceof Refusal ? fail(`${safe(error.message)} ${safe(error.next)}`)
+            : fail("The review ledger could not be read or updated. Check the project ledger under review home and retry.");
+        }
+      },
+    };
+  },
+};
+export default plugin;

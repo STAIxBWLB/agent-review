@@ -1,0 +1,191 @@
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { registerConsoleConformance } from "@staix/agent-console/conformance";
+import type { ActionMeta, InboxItem } from "@staix/agent-console/contract";
+import { appendEventAt, readLedgerAt, type LedgerEvent } from "../src/ledger.ts";
+import plugin from "@staix/agent-review/ui-plugin";
+
+const roots: string[] = [];
+const homeFixture = () => {
+  const home = mkdtempSync(join(tmpdir(), "arev-console-"));
+  roots.push(home);
+  return home;
+};
+const at = "2026-11-30T00:00:00.000Z";
+const head = "a".repeat(40), base = "b".repeat(40);
+const privateValue = "ghp_" + "x".repeat(36);
+const identity = "console-person";
+const meta: ActionMeta = { identity, node: "local", via: "console", actor: { kind: "person", id: identity } };
+
+function fixture(home = homeFixture()) {
+  const file = join(home, "review", "github.com", "sample", "repo", "ledger.jsonl");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "");
+  const record: Extract<LedgerEvent, { type: "record" }> = {
+    v: 1, type: "record", at, id: "c".repeat(64), record: {
+      v: 1, packet: { id: "d".repeat(64), subject: { head, pr: 7, mergeBase: base }, units: [{ path: "draft.md" }] },
+      reviewer: { id: "reviewer-one", modelFamily: "fixture-family", model: "fixture-model", started: "manual", sameFamilyFallback: true },
+      coverage: { reviewed: ["draft.md"], skipped: [{ path: "notes.md", reason: "Outside coverage." }] },
+      verdict: "changes_requested", call: { ok: true },
+      findings: [{ id: "bugs:evidence", term: "bugs", severity: "blocking", disposition: "open", origin: "introduced",
+        path: "draft.md", text: "Explain the source.",
+        anchor: { path: "draft.md", selectors: [{ kind: "lineRange", startLine: 2, endLine: 2 }] } }],
+    },
+  };
+  appendEventAt(file, record, { home });
+  const gate: LedgerEvent = { v: 1, type: "gate", at, head, base, record: record.id, ok: false };
+  appendEventAt(file, gate, { home });
+  const open = () => plugin.open({ home, log() {} });
+  return { home, file, record, open, gate };
+}
+
+const conformanceHome = homeFixture();
+fixture(conformanceHome);
+registerConsoleConformance(plugin, { home: conformanceHome });
+afterEach(() => {
+  for (const root of roots.filter(root => root !== conformanceHome)) rmSync(root, { recursive: true, force: true });
+  roots.splice(1);
+});
+afterAll(() => rmSync(conformanceHome, { recursive: true, force: true }));
+
+async function firstItem(provider: Awaited<ReturnType<typeof plugin.open>>) {
+  const { items } = await provider.snapshot({ panel: "inbox", after: 0 });
+  return (items as InboxItem[])[0]!;
+}
+
+test("head details expose coverage, gate state, and unavailable anchors with redacted prose", async () => {
+  const { file, record, open } = fixture();
+  const historical = structuredClone(record);
+  historical.record.findings[0]!.text += ` Historical value: ${privateValue}`;
+  appendFileSync(file, JSON.stringify(historical) + "\n");
+  const provider = await open();
+  const list = await provider.snapshot({ panel: "reviews", after: 0 });
+  expect(list.rows).toMatchObject([{ head, pr: 7, reviewer: "reviewer-one", model: "fixture-model",
+    sameFamilyFallback: true, gate: "stale", openBlocking: 1 }]);
+  const item = await firstItem(provider);
+  const result = await provider.snapshot({ panel: item.link.panel, after: 0, ...item.link.params });
+  expect(result.detail).toMatchObject({
+    coverage: { reviewed: ["draft.md"], skipped: [{ path: "notes.md", reason: "Outside coverage." }] },
+    findings: [{ id: "bugs:evidence", path: "draft.md", text: "> Explain the source. Historical value: <withheld>",
+      severity: "important", disposition: "open", anchorStatus: "unavailable" }],
+  });
+  expect(JSON.stringify([list, item, result])).not.toContain(privateValue);
+  expect(provider.assets.js).not.toMatch(/innerHTML|style\s*=|<script/i);
+});
+
+test("console dispositions demand rationale, bind verified actor and refuse ledger drift", async () => {
+  const { home, file, open, gate } = fixture();
+  const provider = await open();
+  const { id } = await firstItem(provider);
+  expect((await provider.snapshot({ panel: "reviews", after: 0 })).rows).toMatchObject([{ gate: "blocked" }]);
+  for (const action of ["resolve.false_positive", "resolve.accepted"]) {
+    expect(await provider.action({ action, id, reason: "  " }, meta)).toMatchObject({ ok: false, error: expect.stringContaining("requires a rationale") });
+  }
+  const payload = { action: "resolve.accepted", id, reason: "Reviewed the impact.", actor: "untrusted-page" };
+  const unverified = await provider.action(payload);
+  expect(unverified).toMatchObject({ ok: false, error: expect.stringContaining("verified person") });
+  const count = readLedgerAt(file, { home }).length;
+  const preview = await provider.action(payload, meta);
+  if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+  expect(preview).toMatchObject({ ok: false, needsConfirm: true });
+  expect(preview.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  expect(readLedgerAt(file, { home })).toHaveLength(count);
+  expect(await provider.action({ ...payload, confirmed: true }, meta)).toMatchObject({ ok: false });
+  appendEventAt(file, gate, { home });
+  expect(await provider.action({ ...payload, confirmed: true, fingerprint: preview.fingerprint }, meta))
+    .toMatchObject({ ok: false, error: expect.stringContaining("changed after preview") });
+  const fresh = await provider.action(payload, meta);
+  if (!("fingerprint" in fresh) || typeof fresh.fingerprint !== "string") throw new Error("expected confirmation after refresh");
+  expect(await provider.action({ ...payload, confirmed: true, fingerprint: fresh.fingerprint }, {
+    ...meta, identity: "different-person", actor: { kind: "person", id: "different-person" },
+  })).toMatchObject({ ok: false });
+  expect(await provider.action({ ...payload, confirmed: true, fingerprint: fresh.fingerprint }, meta)).toMatchObject({ ok: true });
+  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({
+    type: "resolve", actor: identity, head, pr: 7, finding: "bugs:evidence", as: "accepted", rationale: payload.reason,
+  });
+  expect((await provider.snapshot({ panel: "inbox", after: 0 })).items).toEqual([]);
+});
+
+test("path readers and writers refuse outside ledgers and symlink escapes", () => {
+  const { file, home, gate } = fixture();
+  const outside = join(homeFixture(), "ledger.jsonl");
+  writeFileSync(outside, "");
+  expect(() => readLedgerAt(outside, { home })).toThrow("inside review home");
+  expect(() => appendEventAt(outside, gate, { home })).toThrow("inside review home");
+  rmSync(file);
+  symlinkSync(outside, file);
+  expect(() => readLedgerAt(file, { home })).toThrow("inside review home");
+  expect(() => appendEventAt(file, gate, { home })).toThrow("inside review home");
+  expect(readFileSync(outside, "utf8")).toBe("");
+});
+
+test("list, detail, inbox and confirmed write make no subprocess or network calls", async () => {
+  const { open } = fixture();
+  const forbidden = () => { throw new Error("unexpected process or network operation"); };
+  const spawn = spyOn(Bun, "spawn").mockImplementation(forbidden);
+  const spawnSync = spyOn(Bun, "spawnSync").mockImplementation(forbidden);
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(forbidden, { preconnect: forbidden }));
+  try {
+    const provider = await open();
+    await provider.snapshot({ panel: "reviews", after: 0 });
+    const item = await firstItem(provider);
+    await provider.snapshot({ panel: item.link.panel, after: 0, ...item.link.params });
+    const input = { action: "resolve.false_positive", id: item.id, reason: "Verified the source." };
+    const preview = await provider.action(input, meta);
+    if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+    expect(await provider.action({ ...input, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    spawn.mockRestore();
+    spawnSync.mockRestore();
+    fetch.mockRestore();
+  }
+});
+
+test("the console read-only guard refuses before calling the plugin", async () => {
+  const { home, file, open } = fixture();
+  const provider = await open();
+  const item = await firstItem(provider);
+  const action = spyOn(provider, "action");
+  const { startServer } = await import(join(dirname(Bun.resolveSync("@staix/agent-console/contract", import.meta.dir)), "server.ts"));
+  const port = 42123;
+  const origin = `http://127.0.0.1:${port}`;
+  let dispatch!: (request: Request) => Promise<Response>;
+  const serve = spyOn(Bun, "serve").mockImplementation(options => {
+    dispatch = (options as { fetch(request: Request): Promise<Response> }).fetch;
+    return { port, stop() {} } as ReturnType<typeof Bun.serve>;
+  });
+  let stop: (() => Promise<void>) | undefined;
+  try {
+    const server = startServer({ pluginsDir: join(home, "console", "plugins"), version: "0.2.0",
+      plugins: [{ tool: "arev", status: "ready", provider, manifest: plugin.manifest }],
+      serve: { hostname: "127.0.0.1", port, origins: [origin], hosts: [new URL(origin).host],
+        readOnly: true, mode: "loopback", authenticate: async () => identity },
+    });
+    stop = server.stop;
+    const result = await dispatch(new Request(`${origin}/p/arev/action`, {
+      method: "POST", headers: { host: new URL(origin).host, origin, "content-type": "application/json" },
+      body: JSON.stringify({ action: "resolve.fixed", id: item.id }),
+    }));
+    expect(result.status).toBe(403);
+    expect(await result.json()).toMatchObject({ readOnly: true });
+    expect(action).not.toHaveBeenCalled();
+    const asset = await dispatch(new Request(`${origin}/p/arev/panel.js`, {
+      headers: { host: new URL(origin).host },
+    }));
+    expect(asset.status).toBe(200);
+    const csp = asset.headers.get("content-security-policy");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).not.toContain("unsafe-inline");
+    expect(await asset.text()).toBe(provider.assets.js);
+    expect(readLedgerAt(file, { home }).map(event => event.type)).toEqual(["record", "gate"]);
+  } finally {
+    await stop?.();
+    serve.mockRestore();
+    action.mockRestore();
+  }
+});

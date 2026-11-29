@@ -84,8 +84,8 @@ includes the optional kind.
 A material packet reads the ares candidate array and optional extraction cards.
 It includes screening reasons, verification metadata and abstracts for included
 and excluded candidates. The candidate list may be up to 8 MiB and each card up
-to 256 KiB. Cards, evidence, contract and sources share a combined 8 MiB limit
-separate from the candidate list. A material packet accepts up to 500 cards.
+to 256 KiB. The cards and the contract share a combined 8 MiB limit, separate
+from the candidate list. A material packet accepts up to 500 cards.
 Material finding kinds are `screening-disagreement`, `card-fidelity`,
 `citation-support` and `unsupported-claim`.
 
@@ -252,13 +252,14 @@ to `release.yml`, and allow `npm publish`. Validate a new connection by
 publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 - From the verified release commit on `main`, create and push the tag that
-  matches `package.json`. For 0.2.0, run
-  `git tag -a v0.2.0 -m "v0.2.0"` and `git push origin v0.2.0`.
+  matches `package.json`. For 0.3.0, run
+  `git tag -a v0.3.0 -m "v0.3.0"` and `git push origin v0.3.0`.
 - Confirm the **Release** workflow succeeded and check the published version
-  with `npm view @staix/agent-review@0.2.0 version`. The workflow checks
+  with `npm view @staix/agent-review@0.3.0 version`. The workflow checks
   ancestry, version, tests and package contents before publishing via OIDC.
 
 Release notes for
+[v0.3.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.3.0.md),
 [v0.2.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.2.0.md),
 [v0.1.1](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.1.1.md)
 and [v0.1.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.1.0.md).

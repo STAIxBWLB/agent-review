@@ -8,7 +8,7 @@ export const commands = [
   { name: "import", aliases: [], description: "Import a legacy review report",
     syntax: "import --from ocr|brief <file>" },
   { name: "export", aliases: [], description: "Export a recorded review",
-    syntax: "export --to hub|markdown [--head SHA] [--pr N|none]" },
+    syntax: "export --to hub|markdown|ares [--head SHA] [--pr N|none]" },
   { name: "run", aliases: [], description: "Run a read-only reviewer and record its report",
     syntax: "run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR]" },
   { name: "status", aliases: [], description: "Show implementation status" },

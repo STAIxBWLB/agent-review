@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { PacketUsageError } from "./packet-cli.ts";
 import { frame } from "./frame.ts";
@@ -102,6 +103,49 @@ function exportHub(event: RecordEvent, view: ReviewView): unknown {
   return { verdict: record.verdict, note, coverage: record.coverage, findings: boundHubFindings(findings, filled) };
 }
 
+function frameReceiptFinding(finding: EffectiveFinding): EffectiveFinding {
+  const { text, rationale, evidence, reopen_reason, blocker, boundary } = finding;
+  return {
+    ...finding,
+    ...(text === undefined ? {} : { text: frame(text) }),
+    ...(rationale === undefined ? {} : { rationale: frame(rationale) }),
+    ...(evidence === undefined ? {} : { evidence: evidence.map(frame) }),
+    ...(reopen_reason === undefined ? {} : { reopen_reason: frame(reopen_reason) }),
+    ...(blocker === undefined ? {} : { blocker: frame(blocker) }),
+    ...(boundary === undefined ? {} : { boundary: {
+      principal: frame(boundary.principal), control: frame(boundary.control),
+      resource: frame(boundary.resource), result: frame(boundary.result),
+    } }),
+  };
+}
+
+function exportAres(event: RecordEvent, view: ReviewView) {
+  const { packet, reviewer, rubricScores } = event.record;
+  const { id, modelFamily, model, started, sameFamilyFallback } = reviewer;
+  let attestation: { packetSha256: string; host: string; model: string; started: "run" } | undefined;
+  if (started === "run") {
+    if (!model) throw new Error("The recorded run has no reviewer model for its ares attestation. Repeat the review with arev run to record the model, or record a self or manual review for a receipt without attestation.");
+    // Match writePacketBundle's packet.json bytes, including its final newline.
+    const packetSha256 = createHash("sha256").update(JSON.stringify(packet, null, 2) + "\n").digest("hex");
+    attestation = { packetSha256, host: id, model, started };
+  }
+  // appendEvent writes compact JSON followed by LF. The entry hash covers the JSON payload.
+  const ledgerEntrySha256 = createHash("sha256").update(JSON.stringify(event)).digest("hex");
+  const receipt = {
+    v: 1,
+    packetId: packet.id,
+    profile: packet.profile ?? "code",
+    subjectHashes: packet.subjectHashes ?? [],
+    reviewer: { id, modelFamily, ...(model === undefined ? {} : { model }), started, sameFamilyFallback },
+    ...(attestation === undefined ? {} : { attestation }),
+    findings: view.findings,
+    ...(rubricScores === undefined ? {} : { rubricScores }),
+    ledgerEntrySha256,
+  };
+  assertSafeExchange(receipt);
+  return { ...receipt, findings: receipt.findings.map(frameReceiptFinding) };
+}
+
 function renderFinding(finding: EffectiveFinding): string {
   const line = finding.anchor?.selectors.find(selector => selector.kind === "lineRange");
   const path = finding.path ?? finding.anchor?.path;
@@ -143,7 +187,7 @@ function renderMarkdown(record: ReviewRecordV1, view: ReviewView, source?: Recor
 }
 
 export function exportCommand(cwd: string, args: readonly string[]): void {
-  const usage = "Choose arev export --to hub|markdown [--head SHA] [--pr N|none].";
+  const usage = "Choose arev export --to hub|markdown|ares [--head SHA] [--pr N|none].";
   let parsed;
   try {
     parsed = parseArgs({ args: [...args], allowPositionals: true, tokens: true,
@@ -153,7 +197,7 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
   }
   const { values, positionals, tokens } = parsed;
   const flags = tokens.filter(token => token.kind === "option").map(token => token.name);
-  if ((values.to !== "hub" && values.to !== "markdown") || positionals.length !== 0 ||
+  if ((values.to !== "hub" && values.to !== "markdown" && values.to !== "ares") || positionals.length !== 0 ||
       flags.length !== new Set(flags).size) {
     throw new PacketUsageError(usage);
   }
@@ -173,6 +217,10 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
     const output = exportHub(event, view);
     assertSafeExchange(output);
     console.log(JSON.stringify(output, null, 2));
+  } else if (values.to === "ares") {
+    const receipt = exportAres(event, view);
+    assertSafeExchange(receipt);
+    console.log(JSON.stringify(receipt, null, 2));
   } else {
     assertSafeExchange({ reviewer: event.record.reviewer, call: event.record.call,
       coverage: event.record.coverage, findings: view.findings });

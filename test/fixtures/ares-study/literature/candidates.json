@@ -1,0 +1,37 @@
+[
+  {
+    "id": "doi:10.1234/included",
+    "title": "Included fixture study",
+    "authors": ["Fixture Author"],
+    "year": 2024,
+    "doi": "10.1234/included",
+    "status": "included",
+    "reason": "Fits the scope",
+    "abstract": "Included abstract fixture.",
+    "sources": ["fixture"],
+    "addedAt": "2026-01-01T00:00:00Z",
+    "verify": {"syntax": "ok", "exists": "yes", "match": "yes", "via": "crossref", "checkedAt": "2026-01-01T00:00:00Z"}
+  },
+  {
+    "id": "arxiv:2501.12345",
+    "title": "Excluded fixture study",
+    "authors": ["Fixture Author"],
+    "year": 2025,
+    "arxivId": "2501.12345",
+    "status": "excluded",
+    "reason": "Outside the scope",
+    "exclusionCode": "scope",
+    "abstract": "Excluded abstract fixture.",
+    "sources": ["fixture"],
+    "addedAt": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "title:unscreened-fixture",
+    "title": "Not yet screened",
+    "authors": ["Fixture Author"],
+    "status": "new",
+    "abstract": "Unscreened abstract fixture.",
+    "sources": ["fixture"],
+    "addedAt": "2026-01-01T00:00:00Z"
+  }
+]

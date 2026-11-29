@@ -4,7 +4,7 @@ import { closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDenied } from "@staix/agent-mem/platform";
-import { deniedReportPath } from "./deny.ts";
+import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
 import { githubRepository, secretShaped, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
@@ -12,7 +12,7 @@ import { readAttributes, readRules, renderRules, type RuleMissing, type RuleText
 
 type FileProfileRequest = {
   kind: "file-set";
-  profile: "paper" | "rubric" | "document";
+  profile: "paper" | "rubric" | "document" | "material";
   paths: readonly string[];
   evidenceFile?: string;
   sources?: readonly { label: DocumentSourceLabel; path: string }[];
@@ -41,7 +41,7 @@ export interface PacketUnit { path: string; status: string; insertions: number; 
 export interface PacketExcluded { path: string; reason: "generated" | "binary" | "denied" | "too large" }
 export interface ReviewPacket {
   id: string;
-  profile: "code" | "paper" | "rubric" | "document";
+  profile: "code" | "paper" | "rubric" | "document" | "material";
   subjectHashes?: NonNullable<PacketBlock["subjectHashes"]>;
   rubric?: RubricBinding;
   checklistItems?: number[];
@@ -61,10 +61,11 @@ export interface PacketBundle {
   contractText?: string;
 }
 
-export interface PacketBuildOptions { contractFile?: string }
+export interface PacketBuildOptions { contractFile?: string; aresStudy?: boolean }
 interface ContractArtifact { metadata: NonNullable<ReviewPacket["contract"]>; text: string }
 
 const MAX_FILES = 500;
+export const MAX_MATERIAL_CARDS = 500;
 const MAX_PATCH_BYTES = 256 * 1024;
 const MAX_PACKET_BYTES = 8 * 1024 * 1024;
 const LOCKFILES = new Set(["bun.lock", "bun.lockb", "package-lock.json", "yarn.lock",
@@ -373,14 +374,60 @@ function readProfileFile(file: string, limit: number): Buffer {
   throw new Error("A selected profile input is unreadable, exceeds its size limit, or is not a regular file.");
 }
 
-function parseProfileJson(text: string, role: "evidence" | "rubric"): unknown {
+function parseProfileJson(text: string, input: string): unknown {
   let value: unknown;
   try { value = JSON.parse(text); }
-  catch { throw new Error(`The ${role} input must be valid JSON.`); }
+  catch { throw new Error(`The ${input} input must be valid JSON.`); }
   for (const part of stringsIn(value)) {
     if (secretShaped(part)) throw new Error("A selected profile input matches a secret pattern. Remove the sensitive value.");
   }
   return value;
+}
+
+const MATERIAL_CANDIDATE_FIELDS = ["id", "title", "year", "doi", "arxivId", "status", "reason", "exclusionCode", "verify"] as const;
+const MATERIAL_CARD_FIELDS = ["id", "summary", "claims", "methods", "findings", "limitations",
+  "relevance", "datasets", "results", "motivation", "reused"] as const;
+
+function materialObject(value: unknown, path: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`The material input ${shown(path)} must contain JSON objects.`);
+  }
+  // The ares 0.6.0 candidate and stored card formats are unversioned.
+  if (Object.hasOwn(value, "v") || Object.hasOwn(value, "version")) {
+    throw new Error(`The material input ${shown(path)} has an unsupported format version.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function parseStudyJson(text: string, path: string): unknown {
+  let value: unknown;
+  try { value = JSON.parse(text); }
+  catch { throw new Error(`The ares study file ${shown(path)} must contain valid JSON.`); }
+  assertSafeStudyContent(value, path);
+  return value;
+}
+
+function frameMaterial(text: string, path: string, candidates: boolean): string {
+  const value = parseStudyJson(text, path);
+  if (!candidates) {
+    const card = materialObject(value, path);
+    if (typeof card.id !== "string" || typeof card.summary !== "string") {
+      throw new Error(`The material card ${shown(path)} must name its candidate id and summary.`);
+    }
+    const fields = Object.fromEntries(MATERIAL_CARD_FIELDS.filter(key => Object.hasOwn(card, key))
+      .map(key => [key, card[key]]));
+    return frame(JSON.stringify(fields));
+  }
+  if (!Array.isArray(value)) throw new Error(`The material candidate file ${shown(path)} must contain a JSON array.`);
+  return value.map((entry: unknown) => {
+    const candidate = materialObject(entry, path);
+    const fields = Object.fromEntries(MATERIAL_CANDIDATE_FIELDS.filter(key => Object.hasOwn(candidate, key))
+      .map(key => [key, candidate[key]]));
+    if ((candidate.status === "included" || candidate.status === "excluded") && candidate.abstract !== undefined) {
+      fields.abstract = candidate.abstract;
+    }
+    return frame(JSON.stringify(fields));
+  }).join("\n");
 }
 
 function rubricCriteria(value: unknown): RubricBinding["criteria"] {
@@ -426,7 +473,10 @@ function checklistItemNumbers(text: string): number[] {
 
 function buildFileProfile(cwd: string, request: FileProfileRequest, options: PacketBuildOptions): PacketBundle {
   const { profile, paths, evidenceFile, sources = [] } = request;
-  if (!paths.length || paths.length + sources.length > MAX_FILES || (profile === "paper" && paths.length !== 1) ||
+  if (profile === "material" && paths.length > MAX_MATERIAL_CARDS + 1) {
+    throw new Error(`A material packet accepts up to ${MAX_MATERIAL_CARDS} extraction cards. Select fewer cards and retry.`);
+  }
+  if (!paths.length || (profile !== "material" && paths.length + sources.length > MAX_FILES) || (profile === "paper" && paths.length !== 1) ||
       (profile === "rubric" && options.contractFile === undefined) ||
       (profile !== "paper" && evidenceFile !== undefined) || (profile !== "document" && sources.length > 0)) {
     throw new Error("Select up to 500 drafts and sources. Paper needs one manuscript, rubric needs a rubric contract, and only document accepts labelled sources.");
@@ -446,6 +496,15 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
   let contract: ContractArtifact | undefined, rubric: RubricBinding | undefined, checklistItems: number[] | undefined, totalBytes = 0;
   const inputs = selected.map(({ file, role }) => ({ path: repositoryPath(cwd, root, file), role }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  const candidatesPath = profile === "material" ? repositoryPath(cwd, root, "literature/candidates.json") : undefined;
+  if (candidatesPath !== undefined) {
+    const artifacts = inputs.filter(input => input.role === "artifact");
+    const cardsDir = repositoryPath(cwd, root, "literature/cards");
+    if (!artifacts.some(input => input.path === candidatesPath) || artifacts.some(({ path }) =>
+      path !== candidatesPath && (dirname(path) !== cardsDir || !path.endsWith(".json")))) {
+      throw new Error("Run from the study directory with literature/candidates.json and optional literature/cards/*.json, or use arev import --from ares.");
+    }
+  }
   for (const { path, role } of inputs) {
     if (seen.has(path)) throw new Error("Select each profile input only once.");
     seen.add(path);
@@ -467,14 +526,20 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
       excluded.push({ path, reason: "denied" });
       continue;
     }
-    const bytes = readProfileFile(actual, role === "contract" ? MAX_CONTRACT_BYTES : MAX_PATCH_BYTES);
-    totalBytes += bytes.length;
+    const isCandidates = role === "artifact" && path === candidatesPath;
+    const bytes = readProfileFile(actual, isCandidates ? MAX_PACKET_BYTES : role === "contract" ? MAX_CONTRACT_BYTES : MAX_PATCH_BYTES);
+    if (!isCandidates) totalBytes += bytes.length;
     if (totalBytes > MAX_PACKET_BYTES) throw new Error("Combined profile inputs exceed 8 MiB.");
     let text: string;
     try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
     catch { throw new Error("A selected profile input must be UTF-8 text."); }
     const framed = frame(text);
-    if (text.includes("\0") || secretShaped(text) || secretShaped(framed)) {
+    const studyInput = (profile === "material" && role === "artifact") || (options.aresStudy && role === "evidence");
+    if (studyInput) {
+      assertSafeStudyContent(text, path);
+      assertSafeStudyContent(framed, path);
+    }
+    if (text.includes("\0") || (!studyInput && (secretShaped(text) || secretShaped(framed)))) {
       throw new Error("A selected profile input is binary or matches a secret pattern. Remove the sensitive value.");
     }
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -484,11 +549,29 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
       if (profile === "document") checklistItems = checklistItemNumbers(text);
       contract = contractArtifact("brief", path, [contractSection(profile === "rubric" ? "Rubric" : "Local checklist", text)]);
     } else {
-      if (role === "evidence") parseProfileJson(text, "evidence");
+      if (role === "evidence") {
+        if (options.aresStudy) {
+          const evidence = parseStudyJson(text, path);
+          const version = evidence && typeof evidence === "object" && !Array.isArray(evidence)
+            ? (evidence as Record<string, unknown>).v : undefined;
+          if (version !== 1 && version !== 2 && version !== 3) {
+            throw new Error("paper/build/evidence.json has an unsupported version. Rebuild it with ares paper build.");
+          }
+        } else {
+          parseProfileJson(text, "evidence");
+        }
+      }
       if (role === "artifact") units.push({ path, status: "A", insertions: 0, deletions: 0 });
       const heading = isSource ? `Source (${role.slice("source:".length)}):` : role === "evidence" ? "Evidence:" : "Artifact:";
-      sections.push(heading, frame(path), framed);
+      if (profile === "material" && role === "artifact") {
+        sections.push(isCandidates ? "Candidates:" : "Extraction card:", frame(path), frameMaterial(text, path, isCandidates));
+      } else {
+        sections.push(heading, frame(path), framed);
+      }
     }
+  }
+  if (candidatesPath !== undefined && !units.some(unit => unit.path === candidatesPath)) {
+    throw new Error("The material candidate file is denied. Select a study with a permitted literature/candidates.json.");
   }
   if (units.length === 0 || (profile === "rubric" && !rubric)) {
     throw new Error("The profile has no reviewable artifact or required rubric. Choose inputs that are not denied.");

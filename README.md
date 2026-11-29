@@ -17,7 +17,7 @@ bun add -g @staix/agent-review
 - `arev host`: Choose the reviewer host for a pull request and the model it will use
 - `arev packet`: Build a review packet
 - `arev rules`: Read the rules that apply to paths
-- `arev import`: Import a legacy review report
+- `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review
 - `arev run`: Run a read-only reviewer and record its report
 - `arev status`: Show implementation status
@@ -51,12 +51,13 @@ GitHub access. For a local subject, use `--contract FILE` to embed a local brief
 Contract-bearing `--json` and MCP results return the packet and its framed
 `contract` text together. Plain CLI output includes the contract below the brief.
 
-Build a file-set packet for a manuscript, rubric review or document check:
+Build a file-set packet for a manuscript, rubric review, document check or literature review:
 
 ```sh
 arev packet --profile paper --files manuscript.md --evidence evidence.json --contract checklist.md --out paper-review
 arev packet --profile rubric --files candidate-a.md candidate-b.md --contract rubric.json --out rubric-review
 arev packet --profile document --files draft.md --sources material=source.md vault=summary.md instructions=feedback.md --contract checklist.md --out document-review
+arev packet --profile material --files literature/candidates.json literature/cards/example.json --out material-review
 ```
 
 Paper takes one manuscript with optional JSON evidence and a checklist. Rubric
@@ -79,6 +80,26 @@ an unindented `N.` item in the captured checklist outside fenced blocks.
 Paper findings can set `kind` to `unsupported-claim`. The finding's `term`
 still classifies it as `bugs`, `security` or `compliance`. The ares receipt
 includes the optional kind.
+
+A material packet reads the ares candidate array and optional extraction cards.
+It includes screening reasons, verification metadata and abstracts for included
+and excluded candidates. The candidate list may be up to 8 MiB and each card up
+to 256 KiB. A material packet accepts up to 500 cards. Material finding kinds are `screening-disagreement`, `card-fidelity`,
+`citation-support` and `unsupported-claim`.
+
+Import a local ares study to build the same packet as a direct build from its
+study directory:
+
+```sh
+arev import --from ares study --profile paper --out paper-review
+arev import --from ares study --profile material --out material-review
+```
+
+Paper reads `paper/build/manuscript.md` and `paper/build/evidence.json`.
+Material reads `literature/candidates.json` and any `literature/cards/*.json`,
+in filename order. The import writes the packet event to the
+study directory's project ledger. It resolves the output directory relative to
+the invoking directory.
 
 ### `arev gate`
 

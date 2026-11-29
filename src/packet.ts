@@ -6,15 +6,16 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { isDenied } from "@staix/agent-mem/platform";
 import { deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
-import { githubRepository, secretShaped, shown, stringsIn, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { githubRepository, secretShaped, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
 import { readAttributes, readRules, renderRules, type RuleMissing, type RuleText } from "./rules.ts";
 
 type FileProfileRequest = {
   kind: "file-set";
-  profile: "paper" | "rubric";
+  profile: "paper" | "rubric" | "document";
   paths: readonly string[];
   evidenceFile?: string;
+  sources?: readonly { label: DocumentSourceLabel; path: string }[];
 };
 
 export type PacketRequest =
@@ -40,9 +41,10 @@ export interface PacketUnit { path: string; status: string; insertions: number; 
 export interface PacketExcluded { path: string; reason: "generated" | "binary" | "denied" | "too large" }
 export interface ReviewPacket {
   id: string;
-  profile: "code" | "paper" | "rubric";
+  profile: "code" | "paper" | "rubric" | "document";
   subjectHashes?: NonNullable<PacketBlock["subjectHashes"]>;
   rubric?: RubricBinding;
+  checklistItems?: number[];
   subject: PacketSubject;
   units: PacketUnit[];
   excluded: PacketExcluded[];
@@ -400,11 +402,34 @@ function rubricCriteria(value: unknown): RubricBinding["criteria"] {
   });
 }
 
+/** Only unindented ordered-list markers outside fenced examples define checklist kinds. */
+function checklistItemNumbers(text: string): number[] {
+  const items = new Set<number>();
+  let fence: string | undefined;
+  for (const line of text.split(/\r\n|\n|\r/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence !== undefined) {
+      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (marker && (marker[1]![0] === "~" || !marker[2]!.includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
+    const item = /^([0-9]{1,9})\.(?:[ \t]|$)/.exec(line);
+    if (item) items.add(Number(item[1]));
+  }
+  return [...items].sort((a, b) => a - b);
+}
+
 function buildFileProfile(cwd: string, request: FileProfileRequest, options: PacketBuildOptions): PacketBundle {
-  const { profile, paths, evidenceFile } = request;
-  if (!paths.length || paths.length > MAX_FILES || (profile === "paper" && paths.length !== 1) ||
-      (profile === "rubric" && (options.contractFile === undefined || evidenceFile !== undefined))) {
-    throw new Error("Paper needs one manuscript. Rubric needs one or more artifacts and a rubric contract.");
+  const { profile, paths, evidenceFile, sources = [] } = request;
+  if (!paths.length || paths.length + sources.length > MAX_FILES || (profile === "paper" && paths.length !== 1) ||
+      (profile === "rubric" && options.contractFile === undefined) ||
+      (profile !== "paper" && evidenceFile !== undefined) || (profile !== "document" && sources.length > 0)) {
+    throw new Error("Select up to 500 drafts and sources. Paper needs one manuscript, rubric needs a rubric contract, and only document accepts labelled sources.");
   }
 
   const gitRoot = reviewGit(cwd, ["rev-parse", "--show-toplevel"]);
@@ -413,17 +438,20 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
   const commit = gitHead?.status === 0 ? gitHead.stdout.trim() : undefined;
   const selected: { file: string; role: SubjectHash["role"] }[] = paths.map(file => ({ file, role: "artifact" }));
   if (evidenceFile !== undefined) selected.push({ file: evidenceFile, role: "evidence" });
+  for (const { label, path } of sources) selected.push({ file: path, role: `source:${label}` });
   if (options.contractFile !== undefined) selected.push({ file: options.contractFile, role: "contract" });
 
   const units: PacketUnit[] = [], excluded: PacketExcluded[] = [], subjectHashes: SubjectHash[] = [];
   const sections: string[] = [], seen = new Set<string>();
-  let contract: ContractArtifact | undefined, rubric: RubricBinding | undefined, totalBytes = 0;
+  let contract: ContractArtifact | undefined, rubric: RubricBinding | undefined, checklistItems: number[] | undefined, totalBytes = 0;
   const inputs = selected.map(({ file, role }) => ({ path: repositoryPath(cwd, root, file), role }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   for (const { path, role } of inputs) {
     if (seen.has(path)) throw new Error("Select each profile input only once.");
     seen.add(path);
+    const isSource = role.startsWith("source:");
     if (deniedReportPath(path) || secretShaped(path)) {
+      if (isSource) throw new Error("A document source is denied. Select a permitted source.");
       excluded.push({ path: shown(path), reason: "denied" });
       continue;
     }
@@ -435,6 +463,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     catch { throw new Error("A selected profile input cannot be read."); }
     const actualPath = repositoryPath(root, root, actual);
     if (deniedReportPath(actualPath) || secretShaped(actualPath)) {
+      if (isSource) throw new Error("A document source is denied. Select a permitted source.");
       excluded.push({ path, reason: "denied" });
       continue;
     }
@@ -452,11 +481,13 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     subjectHashes.push({ path, role, sha256 });
     if (role === "contract") {
       if (profile === "rubric") rubric = { sha256, criteria: rubricCriteria(parseProfileJson(text, "rubric")) };
+      if (profile === "document") checklistItems = checklistItemNumbers(text);
       contract = contractArtifact("brief", path, [contractSection(profile === "rubric" ? "Rubric" : "Local checklist", text)]);
     } else {
       if (role === "evidence") parseProfileJson(text, "evidence");
-      else units.push({ path, status: "A", insertions: 0, deletions: 0 });
-      sections.push(role === "evidence" ? "Evidence:" : "Artifact:", frame(path), framed);
+      if (role === "artifact") units.push({ path, status: "A", insertions: 0, deletions: 0 });
+      const heading = isSource ? `Source (${role.slice("source:".length)}):` : role === "evidence" ? "Evidence:" : "Artifact:";
+      sections.push(heading, frame(path), framed);
     }
   }
   if (units.length === 0 || (profile === "rubric" && !rubric)) {
@@ -474,6 +505,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     diffSha256: createHash("sha256").update(diff).digest("hex"),
     rules: ruleSet?.rules.map(({ text: _text, ...rule }) => rule) ?? [],
     ...(rubric === undefined ? {} : { rubric }),
+    ...(checklistItems === undefined ? {} : { checklistItems }),
     ...(contract === undefined ? {} : { contract: contract.metadata }),
   };
   const packet = { id: createHash("sha256").update(canonicalJson(body)).digest("hex"), ...body };

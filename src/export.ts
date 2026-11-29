@@ -63,7 +63,7 @@ function boundHubFindings<T>(findings: T[], filled: FilledRationale[]): T[] {
  * field as untrusted text, within that field's bound.
  */
 function hubFinding(finding: EffectiveFinding, filled: FilledRationale[]) {
-  const { text, evidence: _evidence, ...args } = finding;
+  const { text, evidence: _evidence, kind: _kind, ...args } = finding;
   if (finding.rationale !== undefined || text === undefined) return args;
   const generated = { ...args, rationale: framedRationale(text) };
   filled.push(generated);
@@ -84,7 +84,7 @@ function exportHub(event: RecordEvent, view: ReviewView): unknown {
       const previous = baseline.get(current.id);
       if (!item || !previous) return hubFinding(current, filled);
       return {
-        ...item,
+        ...Object.fromEntries(Object.entries(item).filter(([key]) => key !== "kind")),
         ...(previous.term === current.pass ? {} : { pass: current.pass }),
         ...((previous.severity === "blocking" ? "important" : "nit") === current.severity ? {} : { severity: current.severity }),
         ...(previous.disposition === current.disposition ? {} : { disposition: current.disposition }),

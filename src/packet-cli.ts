@@ -3,7 +3,7 @@ import { dirname, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { deniedReportPath } from "./deny.ts";
-import { Refusal, appendEvent, comparablePath } from "./ledger.ts";
+import { Refusal, appendEvent, comparablePath, type DocumentSourceLabel } from "./ledger.ts";
 import { buildPacket, packetBrief, packetResult, repositoryPath, type PacketBundle, type PacketRequest } from "./packet.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
@@ -43,7 +43,7 @@ function packetArgs(args: readonly string[]) {
       tokens: true,
       options: {
         pr: { type: "string" }, from: { type: "string" }, to: { type: "string" },
-        commit: { type: "string" }, workspace: { type: "boolean" }, files: { type: "boolean" },
+        commit: { type: "string" }, workspace: { type: "boolean" }, files: { type: "boolean" }, sources: { type: "boolean" },
         profile: { type: "string" }, evidence: { type: "string" }, contract: { type: "string" }, json: { type: "boolean" }, out: { type: "string" },
       },
     });
@@ -53,21 +53,35 @@ function packetArgs(args: readonly string[]) {
 }
 
 export function runPacket(cwd: string, args: readonly string[]): number | void {
-  const { values, positionals, tokens } = packetArgs(args);
+  const { values, tokens } = packetArgs(args);
   const seen = new Set<string>();
-  let takingFiles = false;
+  const paths: string[] = [];
+  const sources: { label: DocumentSourceLabel; path: string }[] = [];
+  let taking: "files" | "sources" | undefined;
   for (const token of tokens) {
     if (token.kind === "option") {
       if (seen.has(token.name)) throw new PacketUsageError("A packet option was repeated. Use each option once.");
       seen.add(token.name);
-      takingFiles = token.name === "files";
-    } else if (token.kind === "positional" && !takingFiles) {
-      throw new PacketUsageError("Unexpected packet path. Place each path after --files.");
+      taking = token.name === "files" || token.name === "sources" ? token.name : undefined;
+    } else if (token.kind === "positional") {
+      if (taking === "files") paths.push(token.value);
+      else if (taking === "sources") {
+        const separator = token.value.indexOf("=");
+        const label = token.value.slice(0, separator);
+        const path = token.value.slice(separator + 1);
+        if (separator < 1 || !path || (label !== "material" && label !== "vault" && label !== "instructions")) {
+          throw new PacketUsageError("Use material=PATH, vault=PATH or instructions=PATH after --sources.");
+        }
+        sources.push({ label, path });
+      } else throw new PacketUsageError("Unexpected packet path. Place drafts after --files and labelled sources after --sources.");
     }
   }
   const profile = values.profile ?? "code";
-  if (profile !== "code" && profile !== "paper" && profile !== "rubric") {
-    throw new PacketUsageError("Unsupported profile. Use code, paper or rubric.");
+  if (profile !== "code" && profile !== "paper" && profile !== "rubric" && profile !== "document") {
+    throw new PacketUsageError("Unsupported profile. Use code, paper, rubric or document.");
+  }
+  if (values.sources && (profile !== "document" || sources.length === 0)) {
+    throw new PacketUsageError("Pass --sources LABEL=PATH... only with --profile document.");
   }
   if (values.evidence !== undefined && (profile !== "paper" || values.evidence === "")) {
     throw new PacketUsageError("Pass --evidence FILE only with --profile paper.");
@@ -76,7 +90,7 @@ export function runPacket(cwd: string, args: readonly string[]): number | void {
   if (values.contract === "" || (values.contract !== undefined && values.pr !== undefined)) {
     throw new PacketUsageError("Pass --contract FILE only without --pr.");
   }
-  if (values.files && !positionals.length) throw new PacketUsageError("No file scope given. Pass paths after --files.");
+  if (values.files && !paths.length) throw new PacketUsageError("No file scope given. Pass paths after --files.");
   if (values.pr !== undefined && !/^[1-9][0-9]*$/.test(values.pr)) {
     throw new PacketUsageError("Invalid PR number. Pass a positive integer to --pr.");
   }
@@ -86,18 +100,19 @@ export function runPacket(cwd: string, args: readonly string[]): number | void {
   if (subjects > 1) throw new PacketUsageError("Multiple packet subjects supplied. Choose one subject.");
   let request: PacketRequest;
   if (profile !== "code") {
-    if (!values.files || values.out === undefined || (profile === "paper" && positionals.length !== 1) ||
+    if (!values.files || values.out === undefined || (profile === "paper" && paths.length !== 1) ||
         (profile === "rubric" && values.contract === undefined)) {
-      throw new PacketUsageError("Use --profile paper --files MANUSCRIPT --out DIR or --profile rubric --files ARTIFACT... --contract RUBRIC --out DIR.");
+      throw new PacketUsageError("Use --files PATH... and --out DIR for a file profile. Paper takes one manuscript and rubric requires --contract RUBRIC.");
     }
-    request = { kind: "file-set", profile, paths: positionals,
+    request = { kind: "file-set", profile, paths,
+      ...(sources.length === 0 ? {} : { sources }),
       ...(values.evidence === undefined ? {} : { evidenceFile: values.evidence }) };
   } else if (values.pr !== undefined) request = { kind: "pr", number: values.pr };
   else if (values.from !== undefined || values.to !== undefined) {
     if (!values.from || !values.to) throw new PacketUsageError("A range needs both endpoints. Pass --from A --to B.");
     request = { kind: "range", base: values.from, head: values.to };
   } else if (values.commit !== undefined) request = { kind: "commit", commit: values.commit };
-  else if (values.files) request = { kind: "files", paths: positionals };
+  else if (values.files) request = { kind: "files", paths };
   else request = { kind: "workspace" };
 
   const root = request.kind === "file-set" ? cwd : repositoryRoot(cwd);

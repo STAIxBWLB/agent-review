@@ -25,7 +25,7 @@ const MAX_FINDINGS = MAX_ADVISORY_CAP, MAX_FINDING_BYTES = 64 * 1024;
 const MAX_ID = 96, MAX_PATH = 512, MAX_TEXT = 2048, MAX_REF = 512, MAX_NAME = 128, MAX_FAMILY = 64, MAX_EVIDENCE = 16;
 const TERMS = ["bugs", "security", "compliance"] as const, SEVERITIES = ["blocking", "advisory"] as const;
 const DISPOSITIONS = ["open", "fixed", "false_positive", "accepted"] as const, ORIGINS = ["introduced", "pre_existing", "indeterminate"] as const;
-const FINDING_FIELDS = ["id", "term", "severity", "path", "anchor", "text", "disposition", "rationale", "origin", "evidence"];
+const FINDING_FIELDS = ["id", "kind", "term", "severity", "path", "anchor", "text", "disposition", "rationale", "origin", "evidence"];
 const RECORD_FIELDS = ["v", "packet", "reviewer", "coverage", "findings", "verdict", "call", "rubricSha256", "rubricScores"];
 
 function refuse(message: string, next: string): never {
@@ -214,6 +214,19 @@ function validateRubricScores(row: Record<string, unknown>, packet: PacketBlock)
   return rubric.criteria.map(({ id }) => byId.get(id)!);
 }
 
+function findingKind(value: unknown, packet: PacketBlock, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  const profile = packet.profile;
+  const supportsClaims = profile === "document" || profile === "paper" || profile === "material";
+  if (supportsClaims && value === "unsupported-claim") return value;
+  if (profile === "document" && typeof value === "string" &&
+      packet.checklistItems?.some(number => value === `checklist-${number}`)) return value;
+  if (profile === "material" &&
+      (value === "screening-disagreement" || value === "card-fidelity" || value === "citation-support")) return value;
+  return refuse(`${field} is not allowed by the packet profile and checklist`,
+    `use a kind defined for this packet, or omit ${field}`);
+}
+
 function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecordV1 {
   const cap = options.maxAdvisories ?? DEFAULT_ADVISORY_CAP;
   if (!Number.isSafeInteger(cap) || cap < 0 || cap > MAX_FINDINGS) refuse(`the advisory cap ${cap} is not an integer in 0-${MAX_FINDINGS}`, `fix review.advisory_cap in the packet, or omit it for the default ${DEFAULT_ADVISORY_CAP}`);
@@ -321,8 +334,10 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     if (disposition === "false_positive" && !evidence?.length) {
       refuse(`${at} is a false_positive without evidence`, "add evidence (path:line or a command's output) that settles it, or record it as open");
     }
+    const kind = findingKind(finding.kind, options.packet, `${at}.kind`);
     return {
       id,
+      ...(kind === undefined ? {} : { kind }),
       term: oneOf(finding.term, TERMS, `${at}.term`),
       severity: oneOf(finding.severity, SEVERITIES, `${at}.severity`),
       disposition,
@@ -373,7 +388,7 @@ export interface ReviewView {
   call?: ReviewRecordV1["call"];
   /** The record's own lightness, so `arev show` echoes what `arev record --light` wrote. */
   light?: boolean;
-  findings: (ReviewFinding & { text?: string; evidence?: string[] })[];
+  findings: (ReviewFinding & { kind?: string; text?: string; evidence?: string[] })[];
   counts: ReviewFindingTally;
   openBlocking: string[];
 }
@@ -624,6 +639,7 @@ export function ledgerEventsView(
       ...(source?.path === undefined ? {} : { path: source.path }),
       ...(source?.anchor === undefined ? {} : { anchor: source.anchor as ReviewAnchor }),
       ...(source?.text === undefined ? {} : { text: source.text }),
+      ...(source?.kind === undefined ? {} : { kind: source.kind }),
       ...(evidence.has(finding.id) ? { evidence: evidence.get(finding.id)! } : {}),
     };
   });

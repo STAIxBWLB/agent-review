@@ -47,12 +47,15 @@ export interface RubricBinding {
 
 export interface RubricScore { id: string; score: boolean | number }
 
+export type DocumentSourceLabel = "material" | "vault" | "instructions";
+
 export interface PacketBlock {
   id: string;
   profile?: string;
   subject: { kind?: string; base?: string; head: string; mergeBase?: string; pr?: number; commit?: string };
-  subjectHashes?: { path: string; role: "artifact" | "evidence" | "contract"; sha256: string }[];
+  subjectHashes?: { path: string; role: "artifact" | "evidence" | "contract" | `source:${DocumentSourceLabel}`; sha256: string }[];
   rubric?: RubricBinding;
+  checklistItems?: number[];
   units?: { path: string; status?: string; insertions?: number; deletions?: number }[];
   excluded?: { path: string; reason?: string }[];
   rules?: { name: string; sha256?: string; appliesTo?: string[] }[];
@@ -65,6 +68,7 @@ export type FindingOrigin = "introduced" | "pre_existing" | "indeterminate";
 /** One finding of a `ReviewRecordV1`. `blocking`/`advisory` are the hub's `important`/`nit` in this vocabulary. */
 export interface RecordFinding {
   id: string;
+  kind?: string;
   term: "bugs" | "security" | "compliance";
   severity: "blocking" | "advisory";
   path?: string;

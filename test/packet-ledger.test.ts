@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readLedger, reviewProjectId } from "../src/ledger.ts";
@@ -474,7 +474,8 @@ esac
   expect(recorded.status, recorded.stderr).toBe(0);
 });
 
-test("a secret-shaped linked issue aborts the packet without writing any artifact or event", () => {
+// #71 replaced the refusal: a secret-shaped value in a prose contract is withheld so the packet still builds.
+test("a secret-shaped linked issue is withheld and never reaches the bundle, output or ledger", () => {
   const bin = mkdtempSync(join(tmpdir(), "arev-contract-secret-"));
   scratch.push(bin);
   const { dir, home, base, head, cli } = reviewedFlow("# Review\n", { PATH: `${bin}:${process.env.PATH ?? ""}` });
@@ -486,12 +487,21 @@ case "$1:$3" in
 esac
 `, { mode: 0o755 });
   const out = join(bin, "out");
-  const refused = cli("packet", "--pr", "7", "--out", out);
-  expect(refused.status).toBe(1);
-  expect(refused.stderr).toContain("Contract Issue #21 matches a secret pattern");
-  expect(refused.stderr).not.toContain("fixture-secret-value");
-  expect(existsSync(out)).toBe(false);
-  expect(readLedger(dir, { home })).toEqual([]);
+  const built = cli("packet", "--pr", "7", "--out", out);
+  expect(built.status, built.stderr).toBe(0);
+  expect(built.stderr).toContain("arev: 1 secret-shaped value in contract Issue #21 was withheld");
+  const contract = readFileSync(join(out, "contract.md"), "utf8");
+  expect(contract).toContain("> <withheld>");
+  const packet = JSON.parse(readFileSync(join(out, "packet.json"), "utf8"));
+  expect(packet.contract.sha256).toBe(createHash("sha256").update(contract).digest("hex"));
+  const json = cli("packet", "--pr", "7", "--json");
+  expect(json.status, json.stderr).toBe(0);
+  expect(JSON.parse(json.stdout).packet.id).toBe(packet.id);
+  expect(json.stderr).toContain("1 secret-shaped value in contract Issue #21");
+  for (const name of readdirSync(out)) expect(readFileSync(join(out, name), "utf8")).not.toContain("fixture-secret-value");
+  for (const text of [built.stdout, built.stderr, json.stdout, json.stderr, JSON.stringify(readLedger(dir, { home }))]) {
+    expect(text).not.toContain("fixture-secret-value");
+  }
 });
 
 test("a local --contract file is framed and is part of the packet identity", () => {
@@ -515,9 +525,23 @@ test("a local --contract file is framed and is part of the packet identity", () 
   expect(amended.packet.contract.sha256).not.toBe(before.contract.sha256);
   expect(amended.packet.id).not.toBe(before.id);
   expect(amended.contract).toContain("> ## Amended local fixture heading");
-  writeFileSync(file, "token: fixture-secret-value");
-  const refused = cli("packet", "--commit", head, "--contract", file, "--out", join(dir, "secret-out"));
-  expect(refused.status).toBe(1);
-  expect(refused.stderr).toContain("Contract file report.json");
-  expect(existsSync(join(dir, "secret-out"))).toBe(false);
+  // #71: a secret-shaped value in a --contract brief is withheld instead of refusing the packet.
+  writeFileSync(file, "token: fixture-secret-value\npassword = hunter2hunter2\n");
+  const withheld = cli("packet", "--commit", head, "--contract", file, "--out", join(dir, "secret-out"));
+  expect(withheld.status, withheld.stderr).toBe(0);
+  expect(withheld.stderr).toContain("arev: 2 secret-shaped values in contract file report.json were withheld");
+  const text = readFileSync(join(dir, "secret-out", "contract.md"), "utf8");
+  expect(text).toContain("## Local brief\n\n> <withheld>\n> <withheld>\n");
+  for (const name of readdirSync(join(dir, "secret-out"))) {
+    const body = readFileSync(join(dir, "secret-out", name), "utf8");
+    expect(body).not.toContain("fixture-secret-value");
+    expect(body).not.toContain("hunter2hunter2");
+  }
+  expect(withheld.stdout + withheld.stderr).not.toContain("fixture-secret-value");
+  // AC4: a contract without secret-shaped values builds the same packet id and prints no withheld line.
+  writeFileSync(file, "## Amended local fixture heading\n");
+  const again = cli("packet", "--from", base, "--to", head, "--contract", file, "--json");
+  expect(again.status, again.stderr).toBe(0);
+  expect(JSON.parse(again.stdout).packet.id).toBe(amended.packet.id);
+  expect(again.stderr).not.toContain("withheld");
 });

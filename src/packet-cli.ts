@@ -125,6 +125,9 @@ export function runPacket(cwd: string, args: readonly string[], buildOptions: Pa
   }
 
   const bundle = buildPacket(cwd, request, { ...buildOptions, contractFile: values.contract });
+  for (const { contract, count } of bundle.withheld ?? []) {
+    console.error(`arev: ${count} secret-shaped value${count === 1 ? "" : "s"} in contract ${contract} ${count === 1 ? "was" : "were"} withheld`);
+  }
   // `arev record` validates a report against the packet arev builds for that head, and the ledger's packet event is
   // where that packet is kept, so the event is written before this command returns, whatever it delivered. REVIEW.md's
   // settings are read from the whole merge-base rule text the packet was built from, and the cap is kept with the event

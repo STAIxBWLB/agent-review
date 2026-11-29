@@ -141,6 +141,17 @@ const URL_USERINFO = /\b[a-z][a-z0-9+.-]*:\/\/[^\s\/?#:@\"<>]*:[^\s\/?#@\"<>]+@/
 const SECRETS = [...SHAPE_SECRETS, URL_USERINFO];
 export const secretShaped = (text: string): boolean => SECRETS.some(re => re.test(text));
 /**
+ * The text with every match of the decoded-string screen replaced by `<withheld>`, and the number of replacements.
+ * It is built from `SECRETS`, the list `secretShaped` tests, so the two cannot drift apart.
+ */
+export function withholdSecrets(text: string): { text: string; count: number } {
+  let count = 0;
+  for (const re of SECRETS) {
+    text = text.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`), () => { count++; return "<withheld>"; });
+  }
+  return { text, count };
+}
+/**
  * The screen of a serialized event line: the shape patterns only. The URL class belongs to a single decoded string,
  * because a line is where two unrelated fields sit side by side.
  */

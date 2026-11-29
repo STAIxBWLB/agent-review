@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { deniedReportPath } from "./deny.ts";
 import { Refusal, appendEvent, comparablePath, type DocumentSourceLabel } from "./ledger.ts";
-import { buildPacket, packetBrief, packetResult, repositoryPath, type PacketBundle, type PacketRequest } from "./packet.ts";
+import { buildPacket, packetBrief, packetResult, repositoryPath, type PacketBuildOptions, type PacketBundle, type PacketRequest } from "./packet.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
 import { readRules, renderRules } from "./rules.ts";
@@ -52,7 +52,7 @@ function packetArgs(args: readonly string[]) {
   }
 }
 
-export function runPacket(cwd: string, args: readonly string[]): number | void {
+export function runPacket(cwd: string, args: readonly string[], buildOptions: PacketBuildOptions = {}): number | void {
   const { values, tokens } = packetArgs(args);
   const seen = new Set<string>();
   const paths: string[] = [];
@@ -77,8 +77,8 @@ export function runPacket(cwd: string, args: readonly string[]): number | void {
     }
   }
   const profile = values.profile ?? "code";
-  if (profile !== "code" && profile !== "paper" && profile !== "rubric" && profile !== "document") {
-    throw new PacketUsageError("Unsupported profile. Use code, paper, rubric or document.");
+  if (profile !== "code" && profile !== "paper" && profile !== "rubric" && profile !== "document" && profile !== "material") {
+    throw new PacketUsageError("Unsupported profile. Use code, paper, rubric, document or material.");
   }
   if (values.sources && (profile !== "document" || sources.length === 0)) {
     throw new PacketUsageError("Pass --sources LABEL=PATH... only with --profile document.");
@@ -124,7 +124,7 @@ export function runPacket(cwd: string, args: readonly string[]): number | void {
       "choose a directory outside the worktree"));
   }
 
-  const bundle = buildPacket(cwd, request, { contractFile: values.contract });
+  const bundle = buildPacket(cwd, request, { ...buildOptions, contractFile: values.contract });
   // `arev record` validates a report against the packet arev builds for that head, and the ledger's packet event is
   // where that packet is kept, so the event is written before this command returns, whatever it delivered. REVIEW.md's
   // settings are read from the whole merge-base rule text the packet was built from, and the cap is kept with the event

@@ -1,18 +1,17 @@
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { posix, resolve, win32 } from "node:path";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parseArgs } from "node:util";
-import { deniedReportPath, foldPathSegment } from "./deny.ts";
+import { assertSafeExchange, deniedReportPath } from "./deny.ts";
 import { appendEvent, readLedger, recordId, Refusal, secretShaped, shown, type LedgerEvent, type ReviewSource } from "./ledger.ts";
-import { PacketUsageError } from "./packet-cli.ts";
+import { PacketUsageError, runPacket } from "./packet-cli.ts";
 import { parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
+
+export { assertSafeExchange } from "./deny.ts";
 
 type Row = Record<string, unknown>;
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const MAX_SOURCE_BYTES = 128 * 1024;
-const SENSITIVE_KEY = /secret|password|passwd|token|apikey|privatekey|credential|authorization|oauth|^auth$/;
-const credentialKey = (key: string) => SENSITIVE_KEY.test(foldPathSegment(key).replace(/[^a-z0-9]/g, ""));
-
 function invalid(message: string): never {
   throw new Refusal(shown(message), "correct the input report and run arev import again");
 }
@@ -25,25 +24,6 @@ function requireRow(raw: unknown, field: string): Row {
 function requireRows(raw: unknown, field: string): unknown[] {
   if (!Array.isArray(raw)) invalid(`${field} must be an array`);
   return raw;
-}
-
-export function assertSafeExchange(value: unknown): void {
-  const pending = [value];
-  while (pending.length > 0) {
-    const item = pending.pop();
-    if (typeof item === "string") {
-      if (secretShaped(item) || deniedReportPath(item)) {
-        throw new Error("The review exchange contains a denied path or secret-shaped value. Remove it before exchanging the report.");
-      }
-    } else if (item && typeof item === "object") {
-      for (const [key, entry] of Object.entries(item)) {
-        if (credentialKey(key) && entry != null && entry !== "") {
-          throw new Error("The review exchange contains a credential field. Remove it before exchanging the report.");
-        }
-        pending.push(key, entry);
-      }
-    }
-  }
 }
 
 /** The brief host asks for prose. Import a findings section with explicit JSON review metadata above it. */
@@ -177,19 +157,71 @@ function coverageOf(report: Row): unknown {
   return { reviewed: report.reviewed_files, skipped: report.skipped_files };
 }
 
-export function importCommand(cwd: string, args: readonly string[]): void {
-  const usage = "Specify one report with arev import --from ocr|brief <file>.";
+function studyInput(study: string, path: string, producer: string, directory = false): string | undefined {
+  try {
+    const actual = realpathSync(join(study, path));
+    const target = relative(study, actual);
+    if (!target || target === ".." || target.startsWith(".." + sep) || isAbsolute(target)) throw new Error();
+    const stat = statSync(actual);
+    if (directory ? !stat.isDirectory() : !stat.isFile()) throw new Error();
+    return actual;
+  } catch (error) {
+    if (directory && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    const safePath = deniedReportPath(path) || /[\p{Cc}\p{Cf}]/u.test(path) ? "<withheld>" : shown(path);
+    throw new Refusal(`The ares study input ${safePath} is missing or unreadable`, `run ${producer} for the study and retry`);
+  }
+}
+
+function importStudy(cwd: string, directory: string, profile: "paper" | "material", out: string): number | void {
+  let study: string;
+  try {
+    study = realpathSync(resolve(cwd, directory));
+    if (!statSync(study).isDirectory()) throw new Error();
+  } catch {
+    throw new Refusal("The ares study directory is missing or unreadable", "pass the local ares study directory");
+  }
+  const args = ["--profile", profile, "--files"];
+  if (profile === "paper") {
+    const manuscript = "paper/build/manuscript.md", evidence = "paper/build/evidence.json";
+    studyInput(study, manuscript, "ares paper build");
+    studyInput(study, evidence, "ares paper build");
+    args.push(manuscript, "--evidence", evidence);
+  } else {
+    const candidates = "literature/candidates.json", cards = "literature/cards";
+    studyInput(study, candidates, "ares lit search");
+    args.push(candidates);
+    const cardDir = studyInput(study, cards, "ares lit card", true);
+    if (cardDir !== undefined) {
+      let names: string[];
+      try { names = readdirSync(cardDir).filter(name => name.endsWith(".json")).sort(); }
+      catch { throw new Refusal("The ares extraction cards cannot be read", "run ares lit card for the study and retry"); }
+      for (const name of names) {
+        const path = `${cards}/${name}`;
+        studyInput(study, path, "ares lit card");
+        args.push(path);
+      }
+    }
+  }
+  return runPacket(study, [...args, "--out", resolve(cwd, out)], { aresStudy: true });
+}
+
+export function importCommand(cwd: string, args: readonly string[]): number | void {
+  const usage = "Use arev import --from ocr|brief FILE or arev import --from ares STUDY --profile paper|material --out DIR.";
   let parsed;
   try {
-    parsed = parseArgs({ args: [...args], allowPositionals: true, tokens: true, options: { from: { type: "string" } } });
+    parsed = parseArgs({ args: [...args], allowPositionals: true, tokens: true,
+      options: { from: { type: "string" }, profile: { type: "string" }, out: { type: "string" } } });
   } catch {
     throw new PacketUsageError(usage);
   }
   const { values, positionals, tokens } = parsed;
-  if ((values.from !== "ocr" && values.from !== "brief") || positionals.length !== 1 ||
-      tokens.filter(token => token.kind === "option" && token.name === "from").length !== 1) {
-    throw new PacketUsageError(usage);
+  const flags = tokens.filter(token => token.kind === "option").map(token => token.name);
+  if (positionals.length !== 1 || flags.length !== new Set(flags).size) throw new PacketUsageError(usage);
+  if (values.from === "ares") {
+    if ((values.profile !== "paper" && values.profile !== "material") || !values.out) throw new PacketUsageError(usage);
+    return importStudy(cwd, positionals[0]!, values.profile, values.out);
   }
+  if ((values.from !== "ocr" && values.from !== "brief") || flags.length !== 1) throw new PacketUsageError(usage);
   const file = positionals[0]!;
   const { id, head } = importReviewFile(cwd, file, values.from);
   console.log(`Imported review ${id} for head ${head}.`);

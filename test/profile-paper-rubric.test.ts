@@ -224,6 +224,28 @@ test("denied inputs are excluded, and a secret-bearing input never produces a bu
   expect(f.events()).toHaveLength(1);
 });
 
+test("a secret-shaped rubric is still refused, and a local checklist withholds the value (#71)", () => {
+  const f = fixture();
+  const canary = "fixture-secret-value";
+  f.write("candidate.md", "candidate");
+  f.write("rubric.json", rubricJson.replace("}]", `, "note": "token: ${canary}"}]`));
+  const rubric = f.run(["packet", "--profile", "rubric", "--files", "candidate.md", "--contract", "rubric.json", "--out", "rubric-out"]);
+  expect(rubric.code).not.toBe(0);
+  expect(rubric.stderr).toContain("matches a secret pattern");
+  expect(rubric.stdout + rubric.stderr).not.toContain(canary);
+  expect(existsSync(join(f.cwd, "rubric-out"))).toBe(false);
+  expect(f.events()).toHaveLength(0);
+
+  f.write("manuscript.md", "# Manuscript\n");
+  f.write("checklist.md", `# Checklist\n\ntoken: ${canary}\n`);
+  const built = f.run(["packet", "--profile", "paper", "--files", "manuscript.md", "--contract", "checklist.md", "--out", "paper-out"]);
+  expect(built.code, built.stderr).toBe(0);
+  expect(built.stderr).toContain("1 secret-shaped value in contract checklist checklist.md was withheld");
+  expect(f.read("paper-out/contract.md")).toContain("> <withheld>");
+  for (const name of ["packet.json", "brief.md", "contract.md"]) expect(f.read(join("paper-out", name))).not.toContain(canary);
+  expect(built.stdout + built.stderr + JSON.stringify(f.events())).not.toContain(canary);
+});
+
 test("rubric criteria are closed and must have distinct identifiers", () => {
   const f = fixture();
   f.write("candidate.md", "candidate");

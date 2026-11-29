@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { isDenied } from "@staix/agent-mem/platform";
 import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
-import { githubRepository, secretShaped, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { githubRepository, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
 import { readAttributes, readRules, renderRules, type RuleMissing, type RuleText } from "./rules.ts";
 
@@ -59,10 +59,13 @@ export interface PacketBundle {
   rulesMissing: RuleMissing[];
   brief: string;
   contractText?: string;
+  /** Prose contracts in which secret-shaped values were replaced with `<withheld>`: the label and the count, never a value. */
+  withheld?: ContractWithheld[];
 }
+export interface ContractWithheld { contract: string; count: number }
 
 export interface PacketBuildOptions { contractFile?: string; aresStudy?: boolean }
-interface ContractArtifact { metadata: NonNullable<ReviewPacket["contract"]>; text: string }
+interface ContractArtifact { metadata: NonNullable<ReviewPacket["contract"]>; text: string; withheld: ContractWithheld[] }
 
 const MAX_FILES = 500;
 export const MAX_MATERIAL_CARDS = 500;
@@ -89,7 +92,17 @@ interface WorkspaceInventory {
 const MAX_CONTRACT_BYTES = 128 * 1024;
 const GH_REVIEW_TIMEOUT = 15_000;
 
-function contractSection(label: string, content: string, description = label): string {
+/**
+ * A prose contract (a PR body, a linked issue, a --contract brief, a local checklist) has every secret-shaped value
+ * replaced with `<withheld>` before it is framed, and the count goes to `withheld`. The rubric is structured data a
+ * replacement would corrupt, so it passes no `withheld` and is refused as before. The framed text is screened again.
+ */
+function contractSection(label: string, content: string, description = label, withheld?: ContractWithheld[]): string {
+  if (withheld !== undefined) {
+    const result = withholdSecrets(content);
+    if (result.count > 0) withheld.push({ contract: description, count: result.count });
+    content = result.text;
+  }
   const framed = frame(content);
   if (secretShaped(content) || secretShaped(framed)) {
     throw new Error(`Contract ${description} matches a secret pattern. Remove the sensitive value and rebuild the packet.`);
@@ -97,12 +110,12 @@ function contractSection(label: string, content: string, description = label): s
   return `## ${label}\n\n${framed}\n`;
 }
 
-function contractArtifact(kind: "issue" | "brief", ref: string, sections: string[]): ContractArtifact {
+function contractArtifact(kind: "issue" | "brief", ref: string, sections: string[], withheld: ContractWithheld[] = []): ContractArtifact {
   const text = sections.join("\n");
   if (Buffer.byteLength(text) > MAX_CONTRACT_BYTES) {
     throw new Error("The framed contract exceeds 128 KiB. Shorten the contract text and rebuild the packet.");
   }
-  return { metadata: { kind, ref, sha256: createHash("sha256").update(text).digest("hex") }, text };
+  return { metadata: { kind, ref, sha256: createHash("sha256").update(text).digest("hex") }, text, withheld };
 }
 
 function localContract(cwd: string, file: string): ContractArtifact {
@@ -127,7 +140,8 @@ function localContract(cwd: string, file: string): ContractArtifact {
   let content: string;
   try { content = readFileSync(actual, "utf8"); }
   catch { throw new Error(`Cannot read local contract file ${shown(name)}. Check its permissions and retry.`); }
-  return contractArtifact("brief", name, [contractSection("Local brief", content, `file ${shown(name)}`)]);
+  const withheld: ContractWithheld[] = [];
+  return contractArtifact("brief", name, [contractSection("Local brief", content, `file ${shown(name)}`, withheld)], withheld);
 }
 
 function reviewMetadata(cwd: string, repository: string, kind: "pr" | "issue", number: string, fields: string, deadline: number) {
@@ -170,20 +184,21 @@ function prRefs(cwd: string, number: string): { base: string; head: string; cont
 
   const label = `PR #${number}`;
   const prText = [typeof title === "string" ? title : "", typeof body === "string" ? body : ""].join("\n\n");
-  const sections = [contractSection(label, prText)];
+  const withheld: ContractWithheld[] = [];
+  const sections = [contractSection(label, prText, label, withheld)];
   const references = [...new Set([...prText.matchAll(/(?:^|[^\w/])#([1-9][0-9]*)\b/g)].map(match => match[1]!))];
   let bytes = Buffer.byteLength(sections[0]!);
   for (const issue of references) {
     if (bytes > MAX_CONTRACT_BYTES) throw new Error("The framed contract exceeds 128 KiB. Shorten the contract text and rebuild the packet.");
     const data = reviewMetadata(cwd, repository, "issue", issue, "body", deadline);
     if (typeof data.body !== "string") throw new Error(`Issue #${issue} has no readable body. Check the issue in gh and retry.`);
-    const section = contractSection(`Issue #${issue}`, data.body);
+    const section = contractSection(`Issue #${issue}`, data.body, `Issue #${issue}`, withheld);
     sections.push(section);
     bytes += Buffer.byteLength(section) + 1;
   }
   return {
     base: baseRefOid, head: headRefOid,
-    contract: contractArtifact(references.length ? "issue" : "brief", label, sections),
+    contract: contractArtifact(references.length ? "issue" : "brief", label, sections, withheld),
   };
 }
 
@@ -551,7 +566,9 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
       assertSafeStudyContent(text, path);
       assertSafeStudyContent(framed, path);
     }
-    if (text.includes("\0") || (!studyInput && (secretShaped(text) || secretShaped(framed)))) {
+    // A local checklist is a prose contract: contractSection withholds its secret-shaped values and screens it again.
+    const proseContract = role === "contract" && profile !== "rubric";
+    if (text.includes("\0") || (!studyInput && !proseContract && (secretShaped(text) || secretShaped(framed)))) {
       throw new Error("A selected profile input is binary or matches a secret pattern. Remove the sensitive value.");
     }
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -559,7 +576,11 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     if (role === "contract") {
       if (profile === "rubric") rubric = { sha256, criteria: rubricCriteria(parseProfileJson(text, "rubric")) };
       if (profile === "document") checklistItems = checklistItemNumbers(text);
-      contract = contractArtifact("brief", path, [contractSection(profile === "rubric" ? "Rubric" : "Local checklist", text)]);
+      if (profile === "rubric") contract = contractArtifact("brief", path, [contractSection("Rubric", text)]);
+      else {
+        const withheld: ContractWithheld[] = [];
+        contract = contractArtifact("brief", path, [contractSection("Local checklist", text, `checklist ${shown(path)}`, withheld)], withheld);
+      }
     } else {
       if (role === "evidence") {
         if (options.aresStudy) {
@@ -616,7 +637,8 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     ]),
   ].filter(Boolean).join("\n\n");
   return { packet, diff, rules, rulesMissing: ruleSet?.missing ?? [], brief,
-    ...(contract === undefined ? {} : { contractText: contract.text }) };
+    ...(contract === undefined ? {} : { contractText: contract.text }),
+    ...(contract === undefined || contract.withheld.length === 0 ? {} : { withheld: contract.withheld }) };
 }
 
 export function buildPacket(cwd: string, request: PacketRequest, options: PacketBuildOptions = {}): PacketBundle {
@@ -635,6 +657,7 @@ export function buildPacket(cwd: string, request: PacketRequest, options: Packet
   }
   const attachContract = (bundle: PacketBundle): PacketBundle => contract === undefined ? bundle : {
     ...bundle, packet: bindPacketContract(bundle.packet, contract.metadata), contractText: contract.text,
+    ...(contract.withheld.length === 0 ? {} : { withheld: contract.withheld }),
   };
   ensureBaseAttributes(root);
   const driverOptions = diffDriverOverrides(root);

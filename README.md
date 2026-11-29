@@ -24,6 +24,7 @@ bun add -g @staix/agent-review
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev resolve`: Settle a recorded finding as fixed, false_positive or accepted
 - `arev show`: Show the recorded review for a head
+- `arev evidence`: Request, attach or list evidence for unsupported claims
 - `arev gate`: Answer whether this exact head is reviewed, and post the status with --post
 - `arev mcp`: Serve the review tools over MCP on stdio
 - `arev setup`: Register arev mcp with a coding host and install the review skill
@@ -101,6 +102,25 @@ run gated.
 GitHub lists open pull requests for this endpoint only while the commit is
 outside the default branch, so a head already on `main` has no open pull
 request for a status to leak onto.
+
+### Evidence for unsupported claims
+
+```sh
+arev evidence request --finding compliance:claim --out request.json
+arev evidence attach compliance:claim --reference candidate.json --passage excerpt.md
+arev evidence list
+```
+
+The request includes all open unsupported claims by default. Use `--finding`
+once per ID to select a subset. The reference is one candidate JSON object
+verified by `ares lit verify`. The ledger stores its identifier and hashes of
+the reference and optional passage. `arev show` and `arev evidence list` show
+`needs_evidence` before attachment and `evidence_attached` after attachment.
+An open unsupported claim blocks the gate at any severity until the reviewer
+records a disposition with `arev resolve`.
+
+For a local file-set check, pass the packet's content head to
+`arev gate --head SHA`. GitHub status posting requires a branch review.
 
 ### `arev host`
 

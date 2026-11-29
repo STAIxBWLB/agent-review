@@ -30,6 +30,7 @@ export type LedgerEvent =
   | { v: 1; type: "packet"; at: string; packet: PacketBlock; review?: { advisory_cap?: number } }
   | { v: 1; type: "record"; at: string; id: string; record: ReviewRecordV1; source?: ReviewSource }
   | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted"; pr?: number; evidence?: string[]; rationale?: string }
+  | { v: 1; type: "evidence.attached"; at: string; findingId: string; packetId: string; head: string; referenceSha256: string; identifier: string; passageSha256?: string }
   | { v: 1; type: "gate"; at: string; head: string; base?: string; ok: boolean; record?: string; open?: string[] }
   | { v: 1; type: "post"; at: string; head: string; record: string; status: "success" };
 

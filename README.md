@@ -84,8 +84,8 @@ includes the optional kind.
 A material packet reads the ares candidate array and optional extraction cards.
 It includes screening reasons, verification metadata and abstracts for included
 and excluded candidates. The candidate list may be up to 8 MiB and each card up
-to 256 KiB. Cards, evidence, contract and sources share a combined 8 MiB limit
-separate from the candidate list. A material packet accepts up to 500 cards.
+to 256 KiB. The cards and the contract share a combined 8 MiB limit, separate
+from the candidate list. A material packet accepts up to 500 cards.
 Material finding kinds are `screening-disagreement`, `card-fidelity`,
 `citation-support` and `unsupported-claim`.
 

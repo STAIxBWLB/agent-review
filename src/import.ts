@@ -4,6 +4,7 @@ import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:pat
 import { parseArgs } from "node:util";
 import { assertSafeExchange, deniedReportPath } from "./deny.ts";
 import { appendEvent, readLedger, recordId, Refusal, secretShaped, shown, type LedgerEvent, type ReviewSource } from "./ledger.ts";
+import { MAX_MATERIAL_CARDS } from "./packet.ts";
 import { PacketUsageError, runPacket } from "./packet-cli.ts";
 import { parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
 
@@ -195,6 +196,10 @@ function importStudy(cwd: string, directory: string, profile: "paper" | "materia
       let names: string[];
       try { names = readdirSync(cardDir).filter(name => name.endsWith(".json")).sort(); }
       catch { throw new Refusal("The ares extraction cards cannot be read", "run ares lit card for the study and retry"); }
+      if (names.length > MAX_MATERIAL_CARDS) {
+        throw new Refusal(`The study exceeds the ${MAX_MATERIAL_CARDS}-card limit for a material packet`,
+          "run arev packet --profile material from the study directory with a smaller selection of cards");
+      }
       for (const name of names) {
         const path = `${cards}/${name}`;
         studyInput(study, path, "ares lit card");

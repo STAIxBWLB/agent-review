@@ -4,7 +4,7 @@ import { closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDenied } from "@staix/agent-mem/platform";
-import { assertSafeExchange, deniedReportPath } from "./deny.ts";
+import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
 import { githubRepository, secretShaped, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
@@ -65,6 +65,7 @@ export interface PacketBuildOptions { contractFile?: string; aresStudy?: boolean
 interface ContractArtifact { metadata: NonNullable<ReviewPacket["contract"]>; text: string }
 
 const MAX_FILES = 500;
+export const MAX_MATERIAL_CARDS = 500;
 const MAX_PATCH_BYTES = 256 * 1024;
 const MAX_PACKET_BYTES = 8 * 1024 * 1024;
 const LOCKFILES = new Set(["bun.lock", "bun.lockb", "package-lock.json", "yarn.lock",
@@ -398,9 +399,16 @@ function materialObject(value: unknown, path: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function parseStudyJson(text: string, path: string): unknown {
+  let value: unknown;
+  try { value = JSON.parse(text); }
+  catch { throw new Error(`The ares study file ${shown(path)} must contain valid JSON.`); }
+  assertSafeStudyContent(value, path);
+  return value;
+}
+
 function frameMaterial(text: string, path: string, candidates: boolean): string {
-  const value = parseProfileJson(text, `material file ${shown(path)}`);
-  assertSafeExchange(value);
+  const value = parseStudyJson(text, path);
   if (!candidates) {
     const card = materialObject(value, path);
     if (typeof card.id !== "string" || typeof card.summary !== "string") {
@@ -465,7 +473,10 @@ function checklistItemNumbers(text: string): number[] {
 
 function buildFileProfile(cwd: string, request: FileProfileRequest, options: PacketBuildOptions): PacketBundle {
   const { profile, paths, evidenceFile, sources = [] } = request;
-  if (!paths.length || paths.length + sources.length > MAX_FILES || (profile === "paper" && paths.length !== 1) ||
+  if (profile === "material" && paths.length > MAX_MATERIAL_CARDS + 1) {
+    throw new Error(`A material packet accepts up to ${MAX_MATERIAL_CARDS} extraction cards. Select fewer cards and retry.`);
+  }
+  if (!paths.length || (profile !== "material" && paths.length + sources.length > MAX_FILES) || (profile === "paper" && paths.length !== 1) ||
       (profile === "rubric" && options.contractFile === undefined) ||
       (profile !== "paper" && evidenceFile !== undefined) || (profile !== "document" && sources.length > 0)) {
     throw new Error("Select up to 500 drafts and sources. Paper needs one manuscript, rubric needs a rubric contract, and only document accepts labelled sources.");
@@ -491,7 +502,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     const cardsDir = repositoryPath(cwd, root, "literature/cards");
     if (!artifacts.some(input => input.path === candidatesPath) || artifacts.some(({ path }) =>
       path !== candidatesPath && (dirname(path) !== cardsDir || !path.endsWith(".json")))) {
-      throw new Error("Select literature/candidates.json and optional literature/cards/*.json for a material packet.");
+      throw new Error("Run from the study directory with literature/candidates.json and optional literature/cards/*.json, or use arev import --from ares.");
     }
   }
   for (const { path, role } of inputs) {
@@ -523,7 +534,12 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
     catch { throw new Error("A selected profile input must be UTF-8 text."); }
     const framed = frame(text);
-    if (text.includes("\0") || secretShaped(text) || secretShaped(framed)) {
+    const studyInput = (profile === "material" && role === "artifact") || (options.aresStudy && role === "evidence");
+    if (studyInput) {
+      assertSafeStudyContent(text, path);
+      assertSafeStudyContent(framed, path);
+    }
+    if (text.includes("\0") || (!studyInput && (secretShaped(text) || secretShaped(framed)))) {
       throw new Error("A selected profile input is binary or matches a secret pattern. Remove the sensitive value.");
     }
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -534,14 +550,15 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
       contract = contractArtifact("brief", path, [contractSection(profile === "rubric" ? "Rubric" : "Local checklist", text)]);
     } else {
       if (role === "evidence") {
-        const evidence = parseProfileJson(text, "evidence");
         if (options.aresStudy) {
-          assertSafeExchange(evidence);
+          const evidence = parseStudyJson(text, path);
           const version = evidence && typeof evidence === "object" && !Array.isArray(evidence)
             ? (evidence as Record<string, unknown>).v : undefined;
           if (version !== 1 && version !== 2 && version !== 3) {
             throw new Error("paper/build/evidence.json has an unsupported version. Rebuild it with ares paper build.");
           }
+        } else {
+          parseProfileJson(text, "evidence");
         }
       }
       if (role === "artifact") units.push({ path, status: "A", insertions: 0, deletions: 0 });

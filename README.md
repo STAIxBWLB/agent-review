@@ -83,7 +83,7 @@ includes the optional kind.
 A material packet reads the ares candidate array and optional extraction cards.
 It includes screening reasons, verification metadata and abstracts for included
 and excluded candidates. The candidate list may be up to 8 MiB and each card up
-to 256 KiB. Material finding kinds are `screening-disagreement`, `card-fidelity`,
+to 256 KiB. A material packet accepts up to 500 cards. Material finding kinds are `screening-disagreement`, `card-fidelity`,
 `citation-support` and `unsupported-claim`.
 
 Import a local ares study to build the same packet as a direct build from its
@@ -96,8 +96,9 @@ arev import --from ares study --profile material --out material-review
 
 Paper reads `paper/build/manuscript.md` and `paper/build/evidence.json`.
 Material reads `literature/candidates.json` and any `literature/cards/*.json`,
-in filename order. The import reads local study files and writes the output
-directory relative to the invoking directory.
+in filename order. The import writes the packet event to the
+study directory's project ledger. It resolves the output directory relative to
+the invoking directory.
 
 ### `arev gate`
 

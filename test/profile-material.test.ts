@@ -32,6 +32,9 @@ function studyFixture() {
 
 test("material import matches direct build, frames screening data and cards, and exports finding kinds", () => {
   const f = studyFixture();
+  const candidatesWithProse = candidateFixture.replace("Included abstract fixture.",
+    "Included abstract fixture. .env files are common under credentials/ in this example.");
+  f.write(join("study", candidates), candidatesWithProse);
   const direct = f.inStudy("packet", ...material, candidates, ...[...cards].reverse(), "--out", "../direct");
   expect(direct.stderr).toBe("");
   expect(direct.status).toBe(0);
@@ -43,7 +46,7 @@ test("material import matches direct build, frames screening data and cards, and
   expect(packet.profile).toBe("material");
   expect(packet.units.map(unit => unit.path)).toEqual([candidates, ...cards].map(path => "study/" + path));
   expect(packet.subjectHashes?.find(item => item.path.endsWith(candidates))?.sha256)
-    .toBe(createHash("sha256").update(candidateFixture).digest("hex"));
+    .toBe(createHash("sha256").update(candidatesWithProse).digest("hex"));
   const brief = readFileSync(join(f.dir, "imported", "brief.md"), "utf8");
   expect(brief).toContain('> {"id":"doi:10.1234/included","title":"Included fixture study","year":2024');
   expect(brief).toContain('"verify":{"syntax":"ok","exists":"yes","match":"yes","via":"crossref"');
@@ -51,6 +54,7 @@ test("material import matches direct build, frames screening data and cards, and
     "Included abstract fixture.", "Excluded abstract fixture.", "Included extraction fixture.", "Excluded extraction fixture."]) {
     expect(brief).toContain(fragment);
   }
+  expect(brief).toContain(".env files are common under credentials/");
   expect(brief).not.toContain("Unscreened abstract fixture.");
   expect(brief.indexOf("Candidates:")).toBeLessThan(brief.indexOf("Extraction card:"));
   expect(brief.indexOf("Included extraction fixture.")).toBeLessThan(brief.indexOf("Excluded extraction fixture."));
@@ -116,6 +120,8 @@ test("material refuses malformed or unsupported files without writing a packet",
   const secretCard = f.inStudy("packet", ...material, candidates, cards[0]!, "--out", "../bad");
   expect(secretCard.status).not.toBe(0);
   expect(secretCard.stdout + secretCard.stderr).not.toContain(canary);
+  expect(secretCard.stderr).toContain(cards[0]!);
+  expect(secretCard.stderr).toContain("regenerate the study input");
 
   symlinkSync("missing.json", join(f.study, "literature/cards/broken.json"));
   const missingCard = f.cli("import", "--from", "ares", "study", "--profile", "material", "--out", "bad");
@@ -137,4 +143,22 @@ test("material permits an 8 MiB candidate file alongside a card and enforces bot
   const card = JSON.stringify({ id: "fixture", summary: "Card" });
   f.write(join("study", cards[0]!), card.padEnd(256 * 1024 + 1, " "));
   expect(f.inStudy("packet", ...material, candidates, cards[0]!, "--out", "../too-large").status).not.toBe(0);
+});
+
+
+test("ares import names the card limit and directs a direct build to the study directory", () => {
+  const f = studyFixture();
+  for (let index = 0; index < 499; index++) {
+    f.write(`study/literature/cards/fixture-${index}.json`, "{}");
+  }
+  const imported = f.cli("import", "--from", "ares", "study", "--profile", "material", "--out", "too-many");
+  expect(imported.status).not.toBe(0);
+  expect(imported.stderr).toContain("500-card limit");
+  expect(imported.stderr).toContain("smaller selection of cards");
+  expect(existsSync(join(f.dir, "too-many"))).toBe(false);
+
+  const wrongDirectory = f.cli("packet", ...material, "study/" + candidates, "--out", "wrong-directory");
+  expect(wrongDirectory.status).not.toBe(0);
+  expect(wrongDirectory.stderr).toContain("Run from the study directory");
+  expect(wrongDirectory.stderr).toContain("arev import --from ares");
 });

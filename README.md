@@ -50,24 +50,34 @@ GitHub access. For a local subject, use `--contract FILE` to embed a local brief
 Contract-bearing `--json` and MCP results return the packet and its framed
 `contract` text together. Plain CLI output includes the contract below the brief.
 
-For a manuscript or a rubric review, build a file-set packet:
+Build a file-set packet for a manuscript, rubric review or document check:
 
 ```sh
 arev packet --profile paper --files manuscript.md --evidence evidence.json --contract checklist.md --out paper-review
 arev packet --profile rubric --files candidate-a.md candidate-b.md --contract rubric.json --out rubric-review
+arev packet --profile document --files draft.md --sources material=source.md vault=summary.md instructions=feedback.md --contract checklist.md --out document-review
 ```
 
 Paper takes one manuscript with optional JSON evidence and a checklist. Rubric
 takes one or more text artifacts and a v1 JSON rubric with 1-20 criteria. Each
 criterion has `id`, `description`, a `scale` of `binary` or `ordinal-1-5`, and
-an optional boolean `blocking`. Select inputs within the Git worktree or, for
-a standalone review, within the current directory.
+an optional boolean `blocking`. Document takes one or more drafts. Each
+optional source uses a `material`, `vault` or `instructions` label. A label
+can repeat, and every source digest is bound to the packet. Select inputs
+within the Git worktree or, for a standalone review, within the current
+directory.
 
 These packets bind each included input's SHA-256 and carry the current commit
 as context when available. The report copies the packet ID and file-set head
 from `packet.json`. For rubric reports, also supply `rubricSha256` from
 `packet.rubric.sha256` and `rubricScores` with one `{id, score}` per criterion.
 Binary scores are booleans and ordinal scores are integers from 1 through 5.
+
+Document findings can set `kind` to `unsupported-claim` or `checklist-N` for
+an unindented `N.` item in the captured checklist outside fenced blocks.
+Paper findings can set `kind` to `unsupported-claim`. The finding's `term`
+still classifies it as `bugs`, `security` or `compliance`. The ares receipt
+includes the optional kind.
 
 ### `arev gate`
 

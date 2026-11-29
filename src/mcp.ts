@@ -154,9 +154,15 @@ export function mcpHandlers(cwd: string): Record<McpToolName, Handler> {
 const REPORT_SCHEMA = {
   type: "object",
   description: "The report body you wrote for this packet, as JSON. arev checks it field by field against the packet.",
-  // Advertise rubric report fields while leaving the rest of the report envelope open. Only parseReviewRecord knows
-  // the packet's criterion IDs, scales and digest, so it performs the authoritative validation.
+  // Leave the report envelope open. parseReviewRecord performs the packet-dependent validation of finding kinds
+  // and rubric criterion IDs, scales and digest.
   properties: {
+    findings: {
+      type: "array",
+      items: { type: "object", additionalProperties: {}, properties: {
+        kind: { type: "string", description: "Optional finding kind allowed by the packet profile and checklist." },
+      } },
+    },
     rubricSha256: { type: "string", description: "SHA-256 of the rubric bound in the packet." },
     rubricScores: {
       type: "array", maxItems: 20,

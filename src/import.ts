@@ -72,10 +72,12 @@ function markdownBrief(metadata: Row, markdown: string): Row {
     const disposition = /\bdisposition:[ \t]*`?(open|fixed|false_positive|accepted)\b/i.exec(block)?.[1];
     const origin = /\borigin:[ \t]*`?(introduced|pre[-_]existing|indeterminate)\b/i.exec(block)?.[1];
     const category = /\bcategory:[ \t]*`?(bug|security|compliance)\b/i.exec(block)?.[1];
+    const kind = /^kind:[ \t]*([^\r\n]*)/im.exec(block)?.[1]?.trim();
     const rationale = /^rationale:[ \t]*(.+)$/im.exec(block)?.[1];
     const evidence = [...block.matchAll(/^evidence:[ \t]*(.+)$/gim)].map(match => match[1]!);
     return [{ priority, title, text: block, location, id, category: category?.toLowerCase(),
       disposition: disposition?.toLowerCase(), origin: origin?.toLowerCase(), rationale,
+      ...(kind === undefined ? {} : { kind }),
       ...(evidence.length ? { evidence } : {}) }];
   });
   if (!findings.length && empty.size !== 4) invalid("Mark all four priorities None to import a finding-free Markdown brief");
@@ -151,6 +153,7 @@ function mapFinding(raw: unknown, format: ReviewSource["format"]): Row {
   const id = item.id ?? `${term}:${createHash("sha256").update(JSON.stringify([path ?? "", item.title ?? text])).digest("hex").slice(0, 24)}`;
   return {
     id, term, severity, text, origin, disposition,
+    ...(item.kind === undefined ? {} : { kind: item.kind }),
     ...(path === undefined ? {} : { path }),
     ...(anchor === undefined ? {} : { anchor }),
     ...(item.rationale === undefined ? {} : { rationale: item.rationale }),

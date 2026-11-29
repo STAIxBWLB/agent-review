@@ -113,10 +113,12 @@ function keywordSecretPattern(boundary: string): RegExp {
 
 const PROSE_BOUNDARY = String.raw`\s|$`;
 const SHAPE_SECRETS = [...COMMON_SECRET_SHAPES, keywordSecretPattern(PROSE_BOUNDARY)];
-// A closing JSON quote or an escaped newline, carriage return or tab stands for a decoded prose boundary.
+// Every JSON escape for a character matched by ECMAScript \s. Only the hex digits ignore case.
+const JSON_WHITESPACE_ESCAPE = /\\(?:[fnrt]|u(?i:000[9a-d]|0020|00a0|1680|200[0-9a]|202[89f]|205f|3000|feff))/;
+// A closing JSON quote or an escaped whitespace character marks a decoded prose boundary.
 const LINE_SHAPE_SECRETS = [
   ...COMMON_SECRET_SHAPES,
-  keywordSecretPattern(String.raw`${PROSE_BOUNDARY}|"|\\[nrt]`),
+  keywordSecretPattern(String.raw`${PROSE_BOUNDARY}|"|${JSON_WHITESPACE_ESCAPE.source}`),
 ];
 
 /**

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ledgerPath } from "../src/ledger.ts";
+import { appendEvent, ledgerPath, readLedger } from "../src/ledger.ts";
 import type { ReviewPacket } from "../src/packet.ts";
 import { recordReview } from "../src/record.ts";
 import { fixture } from "./packet-fixture.ts";
@@ -117,4 +117,77 @@ test("a self-recorded paper receipt omits runner attestation", () => {
   expect(receipt).not.toHaveProperty("rubricScores");
   expect(receipt.reviewer).not.toHaveProperty("model");
   expect(cli("export", "--to", "ares").stdout).toBe(result.stdout);
+});
+
+test("ares exports a single selected record and applies only its later dispositions", () => {
+  const { dir, home, cli, write } = fixture();
+  write("paper.md", "# Paper\n");
+  const built = cli("packet", "--profile", "paper", "--files", "paper.md", "--out", "bundle");
+  expect(built.status, built.stderr).toBe(0);
+  const packet = JSON.parse(readFileSync(join(dir, "bundle", "packet.json"), "utf8")) as ReviewPacket;
+  const head = packet.subject.head;
+  const exportArgs = ["export", "--to", "ares", "--head", head];
+  const report = reportFor(packet);
+  write("report.json", JSON.stringify(report));
+  expect(cli("record", "report.json").status).toBe(0);
+  const first = readLedger(dir, { home }).findLast(event => event.type === "record")!;
+  const automatic = cli(...exportArgs);
+  expect(automatic.status, automatic.stderr).toBe(0);
+  expect(cli(...exportArgs, "--record", first.id).stdout).toBe(automatic.stdout);
+
+  write("report.json", JSON.stringify({
+    ...report,
+    reviewer: { id: "other-reviewer", modelFamily: "other-family", started: "manual", sameFamilyFallback: false },
+    findings: [{ ...report.findings[0]!, id: "bugs:methods", text: "Explain the methods." }],
+  }));
+  expect(cli("record", "report.json").status).toBe(0);
+  const second = readLedger(dir, { home }).findLast(event => event.type === "record")!;
+  const resolved = cli("resolve", "bugs:clarity", "--as", "fixed", "--head", head, "--rationale", "The claim was clarified.");
+  expect(resolved.status, resolved.stderr).toBe(0);
+
+  const refusal = cli(...exportArgs);
+  expect(refusal.status).toBe(1);
+  expect(refusal.stdout).toBe("");
+  for (const { id, record } of [first, second]) {
+    expect(refusal.stderr).toContain(`${id} (${record.reviewer.id}, ${record.reviewer.modelFamily})`);
+    expect(refusal.stderr).toContain(`arev export --to ares --head ${head} --record ${id}`);
+  }
+
+  const firstReceipt = cli(...exportArgs, "--record", first.id);
+  expect(firstReceipt.status, firstReceipt.stderr).toBe(0);
+  expect(JSON.parse(firstReceipt.stdout)).toMatchObject({
+    packetId: packet.id, profile: "paper", subjectHashes: packet.subjectHashes!,
+    reviewer: { id: report.reviewer.id, modelFamily: report.reviewer.modelFamily },
+    ledgerEntrySha256: sha256(JSON.stringify(first)),
+    findings: [{ id: "bugs:clarity", disposition: "fixed", rationale: "> The claim was clarified." }],
+  });
+  const secondReceipt = cli("export", "--to", "ares", "--record", second.id.slice(0, 8));
+  expect(secondReceipt.status, secondReceipt.stderr).toBe(0);
+  expect(JSON.parse(secondReceipt.stdout)).toMatchObject({
+    reviewer: { id: "other-reviewer", modelFamily: "other-family" },
+    ledgerEntrySha256: sha256(JSON.stringify(second)),
+    findings: [{ id: "bugs:methods", disposition: "open" }],
+  });
+
+  const unknown = cli(...exportArgs, "--record", "0".repeat(64));
+  expect(unknown.status).toBe(1);
+  expect(unknown.stdout).toBe("");
+  expect(unknown.stderr).toContain("No review record matches --record");
+
+  // Simulate a hash-prefix collision without changing either report's contents.
+  const prefix = first.id.slice(0, 8);
+  const otherId = prefix + (first.id[8] === "0" ? "1" : "0").repeat(56);
+  appendEvent(dir, { ...second, id: otherId }, { home });
+  const ambiguous = cli(...exportArgs, "--record", prefix);
+  expect(ambiguous.status).toBe(1);
+  expect(ambiguous.stdout).toBe("");
+  expect(ambiguous.stderr).toContain("The record prefix is ambiguous");
+  expect(cli(...exportArgs, "--record", first.id).stdout).toBe(firstReceipt.stdout);
+
+  for (const target of ["hub", "markdown"]) {
+    const usage = cli("export", "--to", target, "--record", first.id);
+    expect(usage.status).toBe(2);
+    expect(usage.stdout).toBe("");
+    expect(usage.stderr).toContain("Use --record only with --to ares");
+  }
 });

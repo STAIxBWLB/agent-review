@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { PacketUsageError } from "./packet-cli.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
-import { readLedger, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
+import { readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
 import { PR_NUMBER, ledgerEventsView, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
 import { commitOid } from "./review-git.ts";
 
@@ -119,7 +119,56 @@ function frameReceiptFinding(finding: EffectiveFinding): EffectiveFinding {
   };
 }
 
-function exportAres(event: RecordEvent, view: ReviewView) {
+function selectAresRecord(
+  events: readonly LedgerEvent[], head: string | undefined, thread: ThreadSelector | undefined, selector: string | undefined,
+): RecordEvent {
+  const records = events.filter((event): event is RecordEvent => event.type === "record");
+  const inScope = records.filter(({ record: { packet: { subject } } }) =>
+    (head === undefined || subject.head === head) &&
+    (thread === undefined || subject.pr === (thread === "none" ? undefined : thread)));
+  if (selector !== undefined) {
+    const prefix = selector.toLowerCase();
+    const matches = new Map(inScope.filter(event => event.id.startsWith(prefix)).map(event => [event.id, event]));
+    if (matches.size > 1) throw new Error("The record prefix is ambiguous. Pass the full record id to --record.");
+    const event = matches.values().next().value;
+    if (event) return event;
+    throw new Error("No review record matches --record. Check the record id and the selected head or PR.");
+  }
+  const newest = inScope.at(-1);
+  if (!newest) throw new Error("No review record matches the head. Import or record a review first.");
+  const target = newest.record.packet.subject.head;
+  const candidates = records.filter(event => event.record.packet.subject.head === target);
+  if (candidates.length > 1) {
+    const commands = candidates.map(({ id, record }) =>
+      `${shown(id)} (${shown(record.reviewer.id)}, ${shown(record.reviewer.modelFamily)}): arev export --to ares --head ${shown(target)} --record ${shown(id)}`);
+    throw new Error(["Multiple review records match the head. Choose a record:", ...commands].join("\n"));
+  }
+  return newest;
+}
+
+function selectedRecordFindings(events: readonly LedgerEvent[], event: RecordEvent): EffectiveFinding[] {
+  const { head, pr } = event.record.packet.subject;
+  const findings = ledgerEventsView([event], head, pr ?? "none", { includeSettled: true }).findings;
+  const resolutions = new Map<string, Extract<LedgerEvent, { type: "resolve" }>>();
+  for (const later of events.slice(events.lastIndexOf(event) + 1)) {
+    if (later.type === "resolve" && later.pr === pr && (pr !== undefined || later.head === head)) {
+      resolutions.set(later.finding, later);
+    }
+  }
+  return findings.map(finding => {
+    const resolution = resolutions.get(finding.id);
+    if (!resolution) return finding;
+    const { evidence: _evidence, ...reported } = finding;
+    return {
+      ...reported,
+      disposition: resolution.as,
+      ...(resolution.rationale === undefined ? {} : { rationale: resolution.rationale }),
+      ...(resolution.evidence?.length ? { evidence: resolution.evidence } : {}),
+    };
+  });
+}
+
+function exportAres(event: RecordEvent, findings: EffectiveFinding[]) {
   const { packet, reviewer, rubricScores } = event.record;
   const { id, modelFamily, model, started, sameFamilyFallback } = reviewer;
   let attestation: { packetSha256: string; host: string; model: string; started: "run" } | undefined;
@@ -138,7 +187,7 @@ function exportAres(event: RecordEvent, view: ReviewView) {
     subjectHashes: packet.subjectHashes ?? [],
     reviewer: { id, modelFamily, ...(model === undefined ? {} : { model }), started, sameFamilyFallback },
     ...(attestation === undefined ? {} : { attestation }),
-    findings: view.findings,
+    findings,
     ...(rubricScores === undefined ? {} : { rubricScores }),
     ledgerEntrySha256,
   };
@@ -187,11 +236,11 @@ function renderMarkdown(record: ReviewRecordV1, view: ReviewView, source?: Recor
 }
 
 export function exportCommand(cwd: string, args: readonly string[]): void {
-  const usage = "Choose arev export --to hub|markdown|ares [--head SHA] [--pr N|none].";
+  const usage = "Choose arev export --to hub|markdown|ares [--head SHA] [--pr N|none] [--record ID].";
   let parsed;
   try {
     parsed = parseArgs({ args: [...args], allowPositionals: true, tokens: true,
-      options: { to: { type: "string" }, head: { type: "string" }, pr: { type: "string" } } });
+      options: { to: { type: "string" }, head: { type: "string" }, pr: { type: "string" }, record: { type: "string" } } });
   } catch {
     throw new PacketUsageError(usage);
   }
@@ -201,6 +250,13 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
       flags.length !== new Set(flags).size) {
     throw new PacketUsageError(usage);
   }
+  const record = values.record;
+  if (record !== undefined && values.to !== "ares") {
+    throw new PacketUsageError("Use --record only with --to ares.");
+  }
+  if (record !== undefined && !/^[a-f0-9]{8,64}$/i.test(record)) {
+    throw new PacketUsageError("Pass a full record id or at least 8 hexadecimal characters to --record.");
+  }
   const pr = values.pr;
   if (pr !== undefined && pr !== "none" && (!PR_NUMBER.test(pr) || !Number.isSafeInteger(Number(pr)))) {
     throw new PacketUsageError("Pass a positive integer to --pr, or none for a review with no PR.");
@@ -209,6 +265,17 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
   const events = readLedger(cwd);
   const head = values.head === undefined ? undefined
     : /^[a-f0-9]{4,64}$/.test(values.head) ? resolveHead(cwd, values.head) : commitOid(cwd, values.head);
+  if (values.to === "ares") {
+    const event = selectAresRecord(events, head, thread, record);
+    const subject = event.record.packet.subject;
+    const findings = record === undefined
+      ? ledgerEventsView(events, subject.head, subject.pr ?? "none", { includeSettled: true }).findings
+      : selectedRecordFindings(events, event);
+    const receipt = exportAres(event, findings);
+    assertSafeExchange(receipt);
+    console.log(JSON.stringify(receipt, null, 2));
+    return;
+  }
   const view = ledgerEventsView(events, head, thread, { includeSettled: true });
   const event = events.findLast((item): item is RecordEvent =>
     item.type === "record" && item.id === view.record && item.record.packet.subject.head === view.head);
@@ -217,10 +284,6 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
     const output = exportHub(event, view);
     assertSafeExchange(output);
     console.log(JSON.stringify(output, null, 2));
-  } else if (values.to === "ares") {
-    const receipt = exportAres(event, view);
-    assertSafeExchange(receipt);
-    console.log(JSON.stringify(receipt, null, 2));
   } else {
     assertSafeExchange({ reviewer: event.record.reviewer, call: event.record.call,
       coverage: event.record.coverage, findings: view.findings });

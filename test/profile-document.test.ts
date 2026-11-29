@@ -122,7 +122,8 @@ test("record, import and both exports respect document finding kinds", () => {
   expect(imported.stderr).toBe("");
   expect(imported.status).toBe(0);
   const args = ["--head", packet.subject.head];
-  const ares = f.cli("export", "--to", "ares", ...args);
+  const importedRecord = readLedger(f.dir, { home: f.home }).findLast(event => event.type === "record")!;
+  const ares = f.cli("export", "--to", "ares", ...args, "--record", importedRecord.id);
   expect(ares.status).toBe(0);
   expect(JSON.parse(ares.stdout).findings).toMatchObject([{ kind: "checklist-3", pass: "bugs" }]);
   const hub = f.cli("export", "--to", "hub", ...args);

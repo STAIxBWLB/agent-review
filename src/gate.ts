@@ -15,6 +15,7 @@ import { readRules } from "./rules.ts";
 /** One gate evaluation: what was gated, what the ledger says, and each condition still open. */
 export interface GateResult {
   head: string;
+  subjectKind?: "file-set";
   /** The record's own base: what its packet was built from. */
   base?: string;
   /** The merge base the gate checked the record against: the origin default branch's, right now. */
@@ -119,22 +120,29 @@ const ghDetail = (call: GhCall, maxBuffer: number): string =>
       : shown((call.stderr || call.stdout || "").trim().split("\n").filter(Boolean)[0] ?? `gh exited ${call.status}`);
 
 
-/**
- * The gate's decision, with no output and no side effect. `head` defaults to the repository's current HEAD, and `pr`
- * names the review thread when more than one PR was reviewed at that head; `"none"` names the thread with no PR, which
- * is the exact-head review a packet built without `--pr` produces.
- */
+function defaultGateHead(cwd: string, events: readonly LedgerEvent[]): string {
+  try { return commitOid(cwd, "HEAD"); }
+  catch (error) {
+    const lastRecord = events.findLast(event => event.type === "record");
+    if (lastRecord?.record.packet.subject.kind === "file-set") return lastRecord.record.packet.subject.head;
+    throw error;
+  }
+}
+
+/** Evaluate a branch review, or a file-set review selected by its content head. */
 export function gateReport(cwd: string, options: { head?: string; pr?: number | "none"; home?: string } = {}): GateResult {
-  const head = options.head ?? commitOid(cwd, "HEAD");
-  if (!FULL_OID.test(head)) throw new Refusal(`--head must be a full commit SHA${shownHead(head)}`, "pass the full 40-character head SHA");
-  const mergeBase = currentMergeBase(cwd, head);
   const events = readLedger(cwd, { home: options.home });
+  const head = options.head ?? defaultGateHead(cwd, events);
+  if (!FULL_OID.test(head)) throw new Refusal(`--head must be a full commit SHA${shownHead(head)}`, "pass the full 40-character head SHA");
   // The view owns the choice of review thread, and it refuses a head two PRs share unless `--pr` names one: a gate that
   // picked the newest record at the head would pass a PR on another PR's review of the same commit.
   const view = ledgerEventsView(events, head, options.pr);
   const recordEvent = view.record === undefined ? undefined : events.find((event): event is Extract<LedgerEvent, { type: "record" }> =>
     event.type === "record" && event.id === view.record);
-  const base = recordEvent ? ruleBase(recordEvent.record) : undefined;
+  const packet = recordEvent?.record.packet;
+  const fileSet = packet?.subject.kind === "file-set";
+  const mergeBase = fileSet ? undefined : currentMergeBase(cwd, head);
+  const base = fileSet ? packet?.subject.commit : recordEvent ? ruleBase(recordEvent.record) : undefined;
   const open: string[] = [];
 
   if (!recordEvent) {
@@ -147,11 +155,11 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     // AC4 gates the head *and* the base: a record built against a base the branch no longer merges into reviewed a
     // different change, and a workspace or commit record reviewed something that is not this branch.
     const kind = record.packet.subject.kind;
-    if (kind === undefined || !BRANCH_KINDS.includes(kind)) {
+    if (!fileSet && (kind === undefined || !BRANCH_KINDS.includes(kind))) {
       open.push(`record subject is ${kind ?? "(unstated)"}; record a range or PR review`);
     }
     const recordedBase = record.packet.subject.mergeBase;
-    if (recordedBase !== mergeBase) {
+    if (!fileSet && recordedBase !== mergeBase) {
       open.push(`record made against merge base ${recordedBase ?? "(none)"}; current merge base is ${mergeBase}; rerun arev packet`);
     }
     // One read of the base-tree rules: the [gate] settings and the REVIEW.md presence check both come from it (AC2).
@@ -170,6 +178,11 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     if (reviewer.sameFamilyFallback && !allowed && !selfReview) {
       open.push(`the reviewer ${reviewer.id} declares a same-family fallback and REVIEW.md does not set [gate] same_family = "allow"`);
     }
+    for (const { findingId, status } of view.evidenceStates ?? []) {
+      if (status === "needs_evidence" || status === "evidence_attached") {
+        open.push(`unsupported claim ${findingId} is open (${status}); run arev evidence list --head ${head}`);
+      }
+    }
     if (view.openBlocking.length) open.push(`blocking findings are open: ${view.openBlocking.join(", ")}`);
     if (!record.call.ok) open.push(`the reviewer call failed${record.call.error ? `: ${record.call.error}` : ""}`);
     // `--light` belongs to the record (spec #1, Decisions 2026-11-26): the reviewer states it, the gate reads it.
@@ -181,7 +194,8 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
   return {
     head,
     ...(base === undefined ? {} : { base }),
-    mergeBase,
+    ...(mergeBase === undefined ? {} : { mergeBase }),
+    ...(fileSet ? { subjectKind: "file-set" as const } : {}),
     ...(recordEvent ? {
       record: recordEvent.id,
       verdict: recordEvent.record.verdict,
@@ -355,9 +369,12 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
       ...(parsed.flags["--head"]?.at(-1) === undefined ? {} : { head: parsed.flags["--head"]!.at(-1)! }),
       ...(prFlag === undefined ? {} : { pr: prFlag === "none" ? "none" : Number(prFlag) }),
     });
+    if (parsed.flags["--post"] !== undefined && result.subjectKind === "file-set") {
+      throw new Refusal("A file-set review cannot post a GitHub commit status", "run arev gate without --post for this file set");
+    }
     // The spec's ledger has a `gate` event, so every evaluation is recorded: never inside the pure decision, and before
     // the post preflight, so an evaluation the preflight refuses is still an answer the ledger holds. The decision reads
-    // only record, resolve and packet events, so writing it changes no later answer.
+    // review and evidence events, so writing it changes no later answer.
     appendEvent(cwd, {
       v: 1, type: "gate", at: new Date().toISOString(), head: result.head,
       ...(result.mergeBase === undefined ? {} : { base: result.mergeBase }),

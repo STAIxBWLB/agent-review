@@ -18,6 +18,8 @@ export const commands = [
     syntax: "resolve <finding-id> --as fixed|false_positive|accepted [--evidence REF]... [--rationale TEXT] [--head SHA] [--pr N|none] [--json]" },
   { name: "show", aliases: [], description: "Show the recorded review for a head",
     syntax: "show [--head SHA] [--pr N|none] [--json]" },
+  { name: "evidence", aliases: [], description: "Request, attach or list evidence for unsupported claims",
+    syntax: "evidence request [--head SHA] [--finding ID...] --out FILE | attach ID --reference FILE [--passage FILE] | list [--head SHA]" },
   { name: "gate", aliases: [], description: "Answer whether this exact head is reviewed, and post the status with --post",
     syntax: "gate [--head SHA] [--pr N|none] [--post] [--json]" },
   { name: "mcp", aliases: [], description: "Serve the review tools over MCP on stdio", syntax: "mcp [--run DIR]" },

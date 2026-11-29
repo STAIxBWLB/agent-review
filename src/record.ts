@@ -376,6 +376,11 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
 }
 
 /** What `arev show` prints and `arev gate` reads (V1 T4). Evidence rides beside the lifecycle, which has no field for it. */
+export interface EvidenceState {
+  findingId: string;
+  status: "needs_evidence" | "evidence_attached" | Exclude<RecordFinding["disposition"], "open">;
+}
+
 export interface ReviewView {
   head?: string;
   /** The review thread the view was scoped to, so a caller that passed `--pr N` reads which thread it got. */
@@ -389,6 +394,7 @@ export interface ReviewView {
   /** The record's own lightness, so `arev show` echoes what `arev record --light` wrote. */
   light?: boolean;
   findings: (ReviewFinding & { kind?: string; text?: string; evidence?: string[] })[];
+  evidenceStates?: EvidenceState[];
   counts: ReviewFindingTally;
   openBlocking: string[];
 }
@@ -626,7 +632,8 @@ export function ledgerEventsView(
     }
   }
 
-  const findings = findingsForHead(sets, target, options.includeSettled).map(finding => {
+  const effective = findingsForHead(sets, target, options.includeSettled);
+  const findings = effective.map(finding => {
     // The lifecycle merges a carried id across every record, so its path and anchor can describe a later head than the
     // one shown. Path, anchor and text all come from the last record at or before this head, like the evidence beside
     // them; only the disposition comes from the replay.
@@ -647,6 +654,17 @@ export function ledgerEventsView(
   // same thread the view reports.
   const subject = recordedPacket?.subject ?? (packetEvent?.type === "packet" ? packetEvent.packet.subject : undefined);
   const packetId = recordedPacket?.id ?? (packetEvent?.type === "packet" ? packetEvent.packet.id : undefined);
+  const evidenceStates: EvidenceState[] = [];
+  if (recordedPacket && [...shownRecord.values()].some(finding => finding.kind === "unsupported-claim")) {
+    const attached = new Set(events.flatMap(event => event.type === "evidence.attached" &&
+      event.packetId === packetId && event.head === target ? [event.findingId] : []));
+    const claims = options.includeSettled ? effective : findingsForHead(sets, target, true);
+    for (const { id, disposition } of claims) {
+      if (shownRecord.get(id)?.kind !== "unsupported-claim") continue;
+      evidenceStates.push({ findingId: id, status: disposition === "open"
+        ? attached.has(id) ? "evidence_attached" : "needs_evidence" : disposition });
+    }
+  }
   return {
     ...(target === undefined ? {} : { head: target }),
     ...(thread === undefined ? {} : { pr: thread }),
@@ -657,6 +675,7 @@ export function ledgerEventsView(
     ...(recordEvent?.type === "record" ? { verdict: recordEvent.record.verdict, call: recordEvent.record.call } : {}),
     ...(recordEvent?.type === "record" && recordEvent.record.light ? { light: true } : {}),
     findings,
+    ...(evidenceStates.length === 0 ? {} : { evidenceStates }),
     counts: findingTally(findings),
     openBlocking: findings.filter(blocksApproval).map(finding => finding.id),
   };
@@ -898,6 +917,7 @@ export function showCommand(cwd: string, args: readonly string[]): number {
       const oneLine = finding.text ?? "";
       console.log(`  ${finding.severity === "important" ? "!" : "-"} ${finding.id} ${finding.disposition}${finding.path ? ` ${finding.path}` : ""}${oneLine ? `: ${oneLine.replace(/\s+/g, " ").slice(0, 160)}` : ""}`);
     }
+    for (const entry of view.evidenceStates ?? []) console.log(`  evidence ${entry.findingId} ${entry.status}`);
     if (view.openBlocking.length) console.log(`gate: fails while these are open: ${view.openBlocking.join(", ")}`);
     return EXIT.ok;
   } catch (error) {

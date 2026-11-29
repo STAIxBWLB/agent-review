@@ -11,6 +11,7 @@ import { PacketUsageError, runPacket, runRules } from "./packet-cli.ts";
 import { recordCommand, resolveCommand, showCommand } from "./record.ts";
 import { importCommand } from "./import.ts";
 import { exportCommand } from "./export.ts";
+import { evidenceCommand } from "./evidence.ts";
 
 type Runner = (cwd: string, args: readonly string[]) => number | void | Promise<number>;
 const RUN = {
@@ -23,6 +24,7 @@ const RUN = {
   record: recordCommand,
   resolve: resolveCommand,
   show: showCommand,
+  evidence: evidenceCommand,
   gate: gateCommand,
   mcp: mcpCommand,
   setup: setupCommand,

@@ -4,6 +4,21 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { canonicalJson, comparablePath, ledgerPath, lineShaped, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 
+test("keyword screening exempts only a whole lowercase word with one closing mark", () => {
+  for (const mark of ".,;:)") {
+    expect(lineShaped("special TOKEN: representations" + mark)).toBe(false);
+  }
+  for (const text of [
+    "token: abcdefgh12", "password = hunter2hunter2", "api_key: Zx9_aaaaaaaa",
+    "token: abcdefghij", "secret: correct-horse-battery.", "token: fixture-secret-value",
+    "token: Representations,", "token: representations,,", 'token: "representations,"',
+    "special token: representations, then password: abcdefgh12",
+  ]) {
+    expect(lineShaped(text)).toBe(true);
+    expect(secretShaped(text)).toBe(true);
+  }
+});
+
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { canonicalJson, comparablePath, ledgerPath, lineShaped, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
+import { canonicalJson, comparablePath, ledgerPath, lineShaped, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 
 test("keyword screening exempts only a whole lowercase word with one closing mark", () => {
   for (const mark of ".,;:)") {
@@ -478,4 +478,31 @@ test("the record id is the sha256 of the canonical JSON, so key order does not c
   expect(canonicalJson({ b: 1, a: [2, { d: 3, c: 4 }] })).toBe('{"a":[2,{"c":4,"d":3}],"b":1}');
   expect(recordId(record([]))).toBe(recordId(reordered));
   expect(recordId(record([]))).toMatch(/^[a-f0-9]{64}$/);
+});
+
+test("both append paths refuse a missing final newline without changing bytes or mode", () => {
+  const { repo, home } = fixture();
+  const file = ledgerPath(repo, { home });
+  const event = resolveEvent();
+  expect(existsSync(file)).toBe(false);
+  appendEvent(repo, event, { home });
+  expect(readFileSync(file, "utf8")).toBe(JSON.stringify(event) + "\n");
+
+  const incomplete = JSON.stringify(event);
+  writeFileSync(file, incomplete);
+  const mode = statSync(file).mode;
+  for (const append of [() => appendEvent(repo, event, { home }), () => appendEventAt(file, event, { home })]) {
+    let refusal: unknown;
+    try { append(); } catch (error) { refusal = error; }
+    expect(refusal).toBeInstanceOf(Refusal);
+    expect((refusal as Refusal).message).toContain("missing its final newline");
+    expect((refusal as Refusal).next).toContain("restore an intact copy");
+    expect(readFileSync(file, "utf8")).toBe(incomplete);
+    expect(statSync(file).mode).toBe(mode);
+  }
+
+  writeFileSync(file, "");
+  appendEventAt(file, event, { home });
+  expect(readFileSync(file, "utf8")).toBe(incomplete + "\n");
+  expect(statSync(file).mode).toBe(mode);
 });

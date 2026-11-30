@@ -7,7 +7,7 @@
  * path, the same shape amem falls back to.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { reviewGit } from "./review-git.ts";
@@ -356,10 +356,27 @@ function ledgerEventLine(event: LedgerEvent): string {
   return line + "\n";
 }
 
+function requireFinalNewline(fd: number): void {
+  const { size } = fstatSync(fd);
+  if (size === 0) return;
+  const last = Buffer.alloc(1);
+  if (readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== 10) {
+    throw new Refusal("The ledger is missing its final newline, so no event was appended.",
+      "Inspect the ledger and restore an intact copy before retrying.");
+  }
+}
+
 /** One line per event, appended. The file is never rewritten, truncated or reordered. */
 export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: string } = {}): void {
   const line = ledgerEventLine(event);
   const path = ledgerPath(cwd, options);
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try { requireFinalNewline(fd); }
+    finally { closeSync(fd); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   appendFileSync(path, line, { mode: 0o600 });
 }
@@ -437,6 +454,7 @@ export function appendEventAt(file: string, event: LedgerEvent, options: { home:
     if (options.revision !== undefined && ledgerRevision(readFileSync(fd)) !== options.revision) {
       throw new Refusal("The ledger changed after preview.", "Refresh the review and preview the disposition again.");
     }
+    requireFinalNewline(fd);
     appendFileSync(fd, line);
   });
 }

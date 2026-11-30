@@ -29,6 +29,13 @@ function conflict(path: string): Refusal {
     "Check that folder, move or delete it, then run the command again.");
 }
 
+function cleanupCopy(path: string, remove: () => void): void {
+  try { remove(); }
+  catch {
+    console.error(`arev: could not remove the reviewed copy folder ${shown(path)}. Check that folder and delete it by hand.`);
+  }
+}
+
 /** Match exactly the expected bytes through a regular, bounded, non-symlink file read. */
 function matchesFile(path: string, expected: Buffer): boolean {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -116,8 +123,10 @@ export function writePacketCopy(cwd: string, packetId: string, inputs: readonly 
       return reused;
     }
     return { manifestSha256, discard() {
-      const current = entry(path);
-      if (current?.dev === staged.dev && current.ino === staged.ino) rmSync(path, { recursive: true });
+      cleanupCopy(path, () => {
+        const current = entry(path);
+        if (current?.dev === staged.dev && current.ino === staged.ino) rmSync(path, { recursive: true });
+      });
       prune();
     } };
   } catch (error) {
@@ -125,7 +134,8 @@ export function writePacketCopy(cwd: string, packetId: string, inputs: readonly 
     throw new Refusal(`Cannot write the reviewed copy at ${shown(path)}.`,
       "Check that the review folder is writable, then run the command again.");
   } finally {
-    if (temporary !== undefined) rmSync(temporary, { recursive: true, force: true });
+    const leftover = temporary;
+    if (leftover !== undefined) cleanupCopy(leftover, () => rmSync(leftover, { recursive: true, force: true }));
     // Pruning is deferred for a committed copy until its caller rolls back.
     if (!installed) prune();
   }

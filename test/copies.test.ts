@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 import { writePacketCopy } from "../src/copies.ts";
-import { ledgerPath, readLedger, type LedgerEvent } from "../src/ledger.ts";
+import { ledgerPath, readLedger, Refusal, type LedgerEvent } from "../src/ledger.ts";
 import { packetSettings, writePacketBundle } from "../src/packet-cli.ts";
 import { buildPacket, type ReviewPacket } from "../src/packet.ts";
 import { fixture } from "./packet-fixture.ts";
@@ -139,10 +139,15 @@ test("denied paths, withheld contracts and text needing cleanup are never copied
   f.write(".env", "Denied input.\n");
   const canary = "ghp_" + "x".repeat(36);
   f.write("checklist.md", "1. A private value: " + canary + "\n");
-  const result = f.cli(...document("bundle", "clean.md", "windows.md", "escape.md", "hub.md", ".env"),
-    "--contract", "checklist.md", "--keep-copy");
+  const files = ["clean.md", "windows.md", "escape.md", "hub.md", ".env"];
+  const plain = f.cli(...document("plain", ...files), "--contract", "checklist.md");
+  expect(plain.status, plain.stderr).toBe(0);
+  expect(plain.stderr).toBe("arev: 1 secret-shaped value in contract checklist checklist.md was withheld\n");
+  const result = f.cli(...document("bundle", ...files), "--contract", "checklist.md", "--keep-copy");
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stderr).toBe("arev: kept 1 input file(s), skipped 5 (1 excluded, 1 secret pattern, 3 text would change).\n");
+  const summary = "arev: kept 1 input file(s), skipped 5 (1 excluded, 1 secret pattern, 3 text would change).\n";
+  expect(result.stderr).toBe(plain.stderr + summary);
+  expect(result.stdout + result.stderr + plain.stdout + plain.stderr).not.toContain(canary);
   const { manifest } = verifyCopy(f, packetPath(f, "bundle"));
   expect(manifest.files.map(file => file.path)).toEqual(["clean.md"]);
   expect(fs.readFileSync(join(f.dir, "bundle", "contract.md"), "utf8")).not.toContain(canary);
@@ -189,14 +194,21 @@ test("matching copies are reused and mismatched contents or symlinks are refused
   expect(fs.existsSync(join(f.dir, "bad"))).toBe(false);
   expect(fs.readFileSync(book(f))).toEqual(ledger);
 
-  const outside = join(f.home, "unrelated");
-  fs.renameSync(copyRoot(f), outside);
-  fs.symlinkSync(outside, copyRoot(f));
-  const symlinkRoot = run("linked");
-  expect(symlinkRoot.status).toBe(1);
-  expect(symlinkRoot.stderr).toContain("must be a real directory");
-  expect(fs.existsSync(join(f.dir, "linked"))).toBe(false);
-  expect(fs.readFileSync(book(f))).toEqual(ledger);
+  fs.writeFileSync(stored, "Reusable copy.\n");
+  for (const [index, target] of [stored, folder, copyRoot(f), dirname(book(f))].entries()) {
+    const outside = join(f.home, `unrelated-${index}`);
+    fs.renameSync(target, outside);
+    fs.symlinkSync(outside, target);
+    const symlink = run("linked");
+    expect(symlink.status).toBe(1);
+    expect(symlink.stderr).toContain(index < 2 ? "does not match this packet" : "must be a real directory");
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(join(f.dir, "linked"))).toBe(false);
+    fs.unlinkSync(target);
+    fs.renameSync(outside, target);
+    expect(fs.readFileSync(stored, "utf8")).toBe("Reusable copy.\n");
+    expect(fs.readFileSync(book(f))).toEqual(ledger);
+  }
 });
 
 test("a competing copy is verified after rename and is never removed by this run", () => {
@@ -274,6 +286,92 @@ test("bundle delivery keeps the bytes already read even if the input changes", (
     expect(fs.readFileSync(join(copyRoot(f), bundle.packet.id, hash(original)))).toEqual(original);
     expect(latest(f).copy?.manifestSha256).toBe(hash(fs.readFileSync(join(copyRoot(f), bundle.packet.id, "manifest.json"))));
   } finally {
+    if (previous === undefined) delete process.env.AGENTHUB_HOME;
+    else process.env.AGENTHUB_HOME = previous;
+  }
+});
+
+test("copy cleanup failures preserve the bundle or ledger error and remove the output folder", () => {
+  for (const step of ["bundle", "ledger"]) {
+    const f = fixture();
+    f.write("draft.md", "Cleanup failure fixture.\n");
+    const previous = process.env.AGENTHUB_HOME;
+    process.env.AGENTHUB_HOME = f.home;
+    const bundle = buildPacket(f.dir, { kind: "file-set", profile: "document", paths: ["draft.md"] }, { keepCopy: true });
+    const folder = join(copyRoot(f), bundle.packet.id);
+    const output = join(f.dir, "output");
+    const ledger = book(f);
+    if (step === "ledger") {
+      fs.mkdirSync(dirname(ledger), { recursive: true });
+      fs.writeFileSync(ledger, '{"torn":');
+    }
+
+    const remove = fs.rmSync, open = fs.openSync;
+    const rm = spyOn(fs, "rmSync").mockImplementation((path, options) => {
+      if (path === folder) throw Object.assign(new Error("injected copy cleanup failure"), { code: "EACCES" });
+      remove(path, options);
+    });
+    const openFile = spyOn(fs, "openSync").mockImplementation((path, flags, mode) => {
+      if (step === "bundle" && path === join(output, "diff.patch")) {
+        throw Object.assign(new Error("injected bundle write failure"), { code: "EACCES" });
+      }
+      return open(path, flags, mode);
+    });
+    const warnings: string[] = [];
+    const stderr = spyOn(console, "error").mockImplementation((line: unknown) => warnings.push(String(line)));
+    try {
+      let failure: unknown;
+      try { writePacketBundle(f.dir, bundle, packetSettings(f.dir, bundle), output); }
+      catch (error) { failure = error; }
+      if (step === "ledger") {
+        expect(failure).toBeInstanceOf(Refusal);
+        expect((failure as Refusal).message).toContain("missing its final newline");
+        expect((failure as Refusal).next).toContain(ledger);
+        expect(fs.readFileSync(ledger, "utf8")).toBe('{"torn":');
+      } else {
+        expect((failure as Error).message).toBe("Cannot write packet files. Choose a writable output directory without existing packet files.");
+        expect(fs.existsSync(ledger)).toBe(false);
+      }
+      expect(warnings).toEqual([`arev: could not remove the reviewed copy folder ${folder}. Check that folder and delete it by hand.`]);
+      expect(fs.existsSync(folder)).toBe(true);
+      expect(fs.existsSync(output)).toBe(false);
+    } finally {
+      stderr.mockRestore();
+      openFile.mockRestore();
+      rm.mockRestore();
+      if (previous === undefined) delete process.env.AGENTHUB_HOME;
+      else process.env.AGENTHUB_HOME = previous;
+    }
+  }
+});
+
+test("temporary cleanup failure leaves a validated racing copy reusable", () => {
+  const f = fixture();
+  const packetId = "2".repeat(64), bytes = Buffer.from("Racing copy.\n");
+  const previous = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = f.home;
+  let staged: string | undefined;
+  const rename = spyOn(fs, "renameSync").mockImplementation((source, destination) => {
+    if (typeof source !== "string" || typeof destination !== "string") throw new Error("expected copy paths");
+    staged = source;
+    fs.cpSync(source, destination, { recursive: true });
+    throw Object.assign(new Error("injected competing rename"), { code: "EEXIST" });
+  });
+  const remove = fs.rmSync;
+  const rm = spyOn(fs, "rmSync").mockImplementation((path, options) => {
+    if (path === staged) throw Object.assign(new Error("injected temporary cleanup failure"), { code: "EACCES" });
+    remove(path, options);
+  });
+  const stderr = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const copy = writePacketCopy(f.dir, packetId, [{ path: "draft.md", role: "artifact", sha256: hash(bytes), bytes }]);
+    copy.discard();
+    expect(fs.readFileSync(join(copyRoot(f), packetId, hash(bytes)))).toEqual(bytes);
+    expect(stderr.mock.calls.flat().join("\n")).toContain(staged!);
+  } finally {
+    stderr.mockRestore();
+    rm.mockRestore();
+    rename.mockRestore();
     if (previous === undefined) delete process.env.AGENTHUB_HOME;
     else process.env.AGENTHUB_HOME = previous;
   }

@@ -133,7 +133,7 @@ export function runPacket(cwd: string, args: readonly string[], buildOptions: Pa
   const bundle = buildPacket(cwd, request, {
     ...buildOptions, contractFile: values.contract, ...(values["keep-copy"] ? { keepCopy: true } : {}),
   });
-  for (const { contract, count } of bundle.copySelection ? [] : bundle.withheld ?? []) {
+  for (const { contract, count } of bundle.withheld ?? []) {
     console.error(`arev: ${count} secret-shaped value${count === 1 ? "" : "s"} in contract ${contract} ${count === 1 ? "was" : "were"} withheld`);
   }
   // `arev record` validates a report against the packet arev builds for that head, and the ledger's packet event is
@@ -184,13 +184,14 @@ export function writePacketBundle(
     for (const path of created.splice(0)) {
       try { unlinkSync(path); } catch { /* Preserve the original failure. */ }
     }
-    copy?.discard();
-    if (createdRoot === undefined) return;
-    for (let dir = destination; ; dir = dirname(dir)) {
-      try { rmdirSync(dir); } catch { break; }
-      if (dir === createdRoot) break;
+    if (createdRoot !== undefined) {
+      for (let dir = destination; ; dir = dirname(dir)) {
+        try { rmdirSync(dir); } catch { break; }
+        if (dir === createdRoot) break;
+      }
+      createdRoot = undefined;
     }
-    createdRoot = undefined;
+    copy?.discard();
   }
   try {
     createdRoot = mkdirSync(destination, { recursive: true });

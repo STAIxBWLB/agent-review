@@ -13,7 +13,7 @@
  * registrations, removed one at a time.
  */
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { EXIT } from "@staix/cli-output";
@@ -124,7 +124,7 @@ function parseReceipt<T>(text: string, path: string): T {
     return JSON.parse(text) as T;
   } catch {
     throw new Refusal(`the arev setup receipt at ${path} is not valid JSON`,
-      "restore an intact copy of the receipt, or inspect and remove the registration by hand");
+      "restore an intact copy of the receipt, or inspect and remove the registration by hand and then remove the receipt");
   }
 }
 
@@ -227,21 +227,17 @@ function rollback(target: SetupHost, before: string | null, installed: readonly 
 
 /**
  * `dev` and `ino` are decimal strings read from a bigint stat: an inode above 2^53 - 1 rounds as a number, and two
- * different inodes could then look the same to the check that decides what `--undo` and rollback remove.
+ * different inodes could then look the same to the check that decides what `--undo` and rollback remove. Bun returns
+ * bigint stat values as signed 64-bit integers, so a value of 2^63 or more is negative: still exact and distinct, and
+ * stored and compared in that same signed form.
  */
 interface ConsolePath { path: string; dev: string; ino: string }
 type ConsoleReceipt = Pick<Receipt, "v" | "host" | "config"> & { created: ConsolePath[] };
 
 const consolePath = (path: string, { dev, ino }: { dev: bigint; ino: bigint }): ConsolePath => ({ path, dev: String(dev), ino: String(ino) });
-const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
+const DECIMAL = /^(?:0|-?[1-9][0-9]*)$/;
 const sameConsolePath = ({ path, dev, ino }: ConsolePath): boolean => {
-  const entry = attempt(() => {
-    try { return lstatSync(path, { bigint: true }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
-    }
-  }, path, "inspect");
+  const entry = consoleEntry(path, true);
   return entry !== undefined && String(entry.dev) === dev && String(entry.ino) === ino;
 };
 
@@ -255,9 +251,11 @@ function removeConsoleDirectories(created: ConsolePath[]): void {
 
 const TARGET_NAMES = [...HOST_NAMES, "console"] as const;
 
-function consoleEntry(path: string) {
+function consoleEntry(path: string): Stats | undefined;
+function consoleEntry(path: string, bigint: true): BigIntStats | undefined;
+function consoleEntry(path: string, bigint = false): Stats | BigIntStats | undefined {
   return attempt(() => {
-    try { return lstatSync(path); }
+    try { return bigint ? lstatSync(path, { bigint: true }) : lstatSync(path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;

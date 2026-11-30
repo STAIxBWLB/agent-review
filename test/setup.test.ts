@@ -434,6 +434,21 @@ test("console undo accepts the receipt --apply wrote for an inode above 2^53 - 1
   } finally { stat.mockRestore(); }
 });
 
+test("console undo accepts the receipt --apply wrote for an inode of 2^63 or more that Bun reports as negative (#85 AC2)", () => {
+  const consoleDir = join(state, "console"), plugins = join(consoleDir, "plugins"), setupDir = join(state, "setup");
+  // Bun returns bigint stat values as signed 64-bit integers, so an inode of 2^63 + 5 comes back as this value.
+  const negative = BigInt.asIntN(64, 2n ** 63n + 5n);
+  expect(negative < 0n).toBe(true);
+  const stat = largeInodes(new Map([[consoleDir, negative - 2n], [plugins, negative], [setupDir, negative - 4n]]));
+  try {
+    expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+    const saved = JSON.parse(readFileSync(join(setupDir, receipts()[0]!), "utf8"));
+    expect(saved.created.find((dir: { path: string }) => dir.path === plugins).ino).toBe(String(negative));
+    expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+    expect(readdirSync(state)).toEqual([]);
+  } finally { stat.mockRestore(); }
+});
+
 test("two inodes that round to the same number are different, so a replaced directory is kept (#85 AC2)", () => {
   const plugins = join(state, "console", "plugins");
   const big = 2n ** 60n;
@@ -460,7 +475,7 @@ test("a console receipt that is not valid JSON is refused by its path and cause,
   const result = refusal(() => setupCommand(home, ["console", "--undo"]));
   expect(result.code).toBe(1);
   expect(result.text).toContain(`the arev setup receipt at ${path} is not valid JSON`);
-  expect(result.text).toContain("restore an intact copy of the receipt");
+  expect(result.text).toContain("restore an intact copy of the receipt, or inspect and remove the registration by hand and then remove the receipt");
   expect(result.text).not.toContain("fixture-receipt-secret-value");
   expect(result.text).not.toContain("permissions");
   expect(snapshot(state)).toEqual(before);
@@ -475,6 +490,7 @@ test("a host receipt that is not valid JSON is refused by host --undo and host -
     const result = refusal(() => setupCommand(home, ["kimi", mode]));
     expect(result.code).toBe(1);
     expect(result.text).toContain(`the arev setup receipt at ${path} is not valid JSON`);
+    expect(result.text).toContain("restore an intact copy of the receipt, or inspect and remove the registration by hand and then remove the receipt");
     expect(result.text).not.toContain("fixture-receipt-secret-value");
     expect(result.text).not.toContain("permissions");
     expect({ home: snapshot(home), state: snapshot(state) }).toEqual(before);

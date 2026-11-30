@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The console plugin shows a repository named `ledger.jsonl` under its own
+  project name, with its reviews, inbox items, detail view and dispositions.
+  The parent path no longer appears as an unavailable project. A symlink
+  named `ledger.jsonl` is still refused.
+  [Issue #87](https://github.com/STAIxBWLB/agent-review/issues/87)
+
 ## 0.4.0
 
 View local arev reviews in agent-console, confirm finding dispositions from

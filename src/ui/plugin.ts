@@ -42,7 +42,7 @@ function projectLedgers(review: string): ProjectLedger[] {
       exists = true;
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const path = join(dir, entry.name);
-        if (entry.name === "ledger.jsonl" && parts.length) {
+        if (entry.name === "ledger.jsonl" && parts.length && !entry.isDirectory()) {
           files.push({ file: path, project });
         } else if (entry.isDirectory()) {
           pending.push({ dir: path, parts: [...parts, entry.name] });

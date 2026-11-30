@@ -28,6 +28,16 @@ the report before recording. Then run `arev gate` for the reviewed head.
 3. Write the report as JSON: `packet` (`id` and `subject` copied from `DIR/packet.json`), `reviewer`, `coverage`
    (every unit path, or the reason it was skipped), `findings`, `verdict`, `call`. Name the implementer in the reviewer block
    or supply `--implementer` when recording so the gate can check independence.
+   Each finding needs a semantic `id`, `term` (bugs, security or compliance), `severity` (blocking or advisory),
+   `disposition` (open, fixed or false_positive), `origin` (introduced, pre_existing or indeterminate), and `text`.
+   `path` and `anchor` are optional and their paths must match when both are present. Put line numbers only in
+   `anchor.selectors` using `lineRange`. Omit `anchor` when the line is unknown. The only other optional fields are
+   `evidence` (an array of strings) and `rationale`. `false_positive` requires `evidence`. An unknown field such as
+   `line` makes arev refuse the whole report.
+
+   Finding format example (do not copy into the report)
+
+   `{"id":"bugs:missing-input-check","term":"bugs","severity":"blocking","disposition":"open","origin":"introduced","text":"The handler dereferences the input before checking it.","path":"src/a.ts","anchor":{"path":"src/a.ts","side":"head","selectors":[{"kind":"lineRange","startLine":12,"endLine":12}]}}`
 4. `arev record report.json --json`, then settle each finding: `arev resolve <id> --as fixed`, or `--as
    false_positive --evidence path:line`. `--as accepted` is the person's decision at their own terminal.
 5. `arev gate` reads only the ledger and git and names each open condition. `arev gate --post` sets the `arev/gate`

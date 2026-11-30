@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { readLedger } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
+import { parseReviewRecord } from "../src/record.ts";
 import { fixture } from "./packet-fixture.ts";
 
 const scratch: string[] = [];
@@ -391,11 +392,32 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   expect(prompt).toContain("exactly one fenced json block");
   expect(prompt).toContain("coverage.reviewed entry must be a string");
   const fence = String.fromCharCode(96).repeat(3);
-  const [sample] = prompt.split(fence + "json\n")[1]!.split("\n" + fence);
+  const sections = prompt.split(fence);
+  expect(sections).toHaveLength(3);
+  const [, fencedReport, afterReport] = sections;
+  expect(fencedReport).toStartWith("json\n");
+  const sample = fencedReport!.slice("json\n".length);
   const packet = JSON.parse(readFileSync(join(out, "packet.json"), "utf8"));
-  expect(JSON.parse(sample!)).toEqual({
+  expect(JSON.parse(sample)).toEqual({
     v: 1, packet: { id: packet.id, subject: packet.subject }, reviewer: {},
     coverage: { reviewed: ["example.ts"], skipped: [] }, findings: [], verdict: "approved", call: { ok: true },
+  });
+  expect(afterReport).toContain("Finding format example (do not copy into the report)");
+  expect(afterReport).toContain("path and anchor are optional. If both are present, path must match anchor.path.");
+  expect(afterReport).toContain("Put line numbers only in anchor.selectors using lineRange. Omit anchor when the line is unknown.");
+  expect(afterReport).toContain("evidence (an array of strings) and rationale. false_positive requires evidence.");
+  expect(afterReport).toContain("An unknown field such as line makes arev refuse the whole report.");
+  const finding = JSON.parse(afterReport!.split("\n").find(line => line.startsWith("{"))!);
+  const parsed = parseReviewRecord({
+    ...JSON.parse(sample),
+    reviewer: { id: "kimi", modelFamily: "kimi", started: "self", sameFamilyFallback: false },
+    coverage: { reviewed: packet.units.map((unit: { path: string }) => unit.path), skipped: [] },
+    findings: [finding],
+    verdict: "changes_requested",
+  }, { packet });
+  expect(parsed.findings[0]).toMatchObject({
+    path: "example.ts",
+    anchor: { path: "example.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] },
   });
   // The selected host's home reaches the reviewer and the capability probe, and only that host's home does.
   expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ KIMI_CODE_HOME: kimiHome });

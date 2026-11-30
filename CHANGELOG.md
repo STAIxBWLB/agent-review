@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.5.0
+
+Keep copies of reviewed files on request, and use them to show in
+agent-console where findings point.
+
 - Use `--keep-copy` with document or paper packets, including ares paper
   imports, to keep eligible reviewed file bytes beside the ledger.
   [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
@@ -9,6 +14,20 @@
 - Agent-console uses verified kept copies to place head anchors and show
   short excerpts in review details.
   [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.5.0`. Bun 1.4.4 or newer is required.
+
+If you registered the console plugin with an earlier version, run
+`arev setup console --undo` and then `arev setup console --apply`.
+Updating the package alone does not update the registration.
+
+Copies are only made with `--keep-copy`. They are not encrypted and stay until
+you delete them. Reviews with no kept copy still show their anchors as
+unavailable. See "Keeping reviewed copies" in the README.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.4.1...v0.5.0)
 
 ## 0.4.1
 

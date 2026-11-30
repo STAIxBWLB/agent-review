@@ -170,18 +170,19 @@ function anchorExcerpt(text: string, range: LineRange) {
   let endLine = Math.min(requestedEnd, startLine + MAX_EXCERPT_LINES - 1);
   let shortened = endLine < requestedEnd;
 
-  // If the context would include the whole file, omit context before shortening the selected text.
-  if (startLine === 1 && endLine === lines.length) {
+  const wholeRange = range.startLine === 1 && range.endLine === lines.length;
+  // Leave out context if it would expose the whole file.
+  if (!wholeRange && startLine === 1 && endLine === lines.length) {
     if (endLine > range.endLine) endLine--;
     else if (startLine < range.startLine) startLine++;
     shortened = true;
   }
-  let raw = lines.slice(startLine - 1, endLine).join("\n");
-  if (startLine === 1 && endLine === lines.length) raw = raw.replace(/[\s\S]$/u, "");
+  const raw = lines.slice(startLine - 1, endLine).join("\n");
   const plain = raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, character => character === "\n" ? character : "");
   if (!plain) return undefined;
 
   const framed = Buffer.from(prose(plain));
+  if (wholeRange && !shortened && framed.length <= MAX_EXCERPT_BYTES) return undefined;
   let size = Math.min(framed.length, MAX_EXCERPT_BYTES);
   if (size < framed.length) {
     shortened = true;

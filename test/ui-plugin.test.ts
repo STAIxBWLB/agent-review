@@ -660,31 +660,53 @@ test("kept anchors show placement status and excerpts only for usable line range
   expect(readFileSync(f.file)).toEqual(before);
 });
 
-test("excerpts cap lines and framed UTF-8 bytes, strip control characters and omit full-file text", async () => {
+test("excerpts cap lines and framed UTF-8 bytes and strip control characters", async () => {
   const long = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n");
   const multibyte = "한".repeat(2200);
-  const short = "Whole short file";
   const control = ["first", "trim\tme", "last", "private hidden"].join("\n");
   const f = copyFixture([
     { path: "long.md", text: long }, { path: "wide.md", text: multibyte },
-    { path: "short.md", text: short }, { path: "control.md", text: control },
+    { path: "control.md", text: control },
   ], [
     { path: "long.md", anchor: lineAnchor("long.md", long, 4, 59) },
     { path: "wide.md", anchor: lineAnchor("wide.md", multibyte, 1) },
-    { path: "short.md", anchor: lineAnchor("short.md", short, 1) },
     { path: "control.md", anchor: lineAnchor("control.md", control, 2) },
   ]);
-  const [lines, bytes, one, controls] = (await copyDetails(await f.open())).map(item => item.excerpt!);
+  const [lines, bytes, controls] = (await copyDetails(await f.open())).map(item => item.excerpt!);
   expect(lines).toMatchObject({ startLine: 2, endLine: 41, shortened: true });
   expect(lines!.text.split("\n")).toHaveLength(40);
   expect(Buffer.byteLength(bytes!.text)).toBeLessThanOrEqual(4096);
   expect(Buffer.byteLength(bytes!.text)).toBeGreaterThan(4092);
   expect(bytes!.text).toMatch(/^> 한+$/);
   expect(bytes!.shortened).toBe(true);
-  expect(one!.text).not.toContain(short);
-  expect(one!.shortened).toBe(true);
   expect(controls!.text).toContain("trimme");
   expect(controls!.text).not.toContain("\t");
+});
+
+test("whole-file ranges show an excerpt only when a line or byte limit cuts them", async () => {
+  const three = "Opening\nAmount: 1000\nClosing";
+  const sixty = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`);
+  const exact = "a".repeat(4094);
+  const over = exact + "Z";
+  const cases: { path: string; text: string; from: number; to: number; excerpt?: Excerpt }[] = [
+    { path: "amount.md", text: "Amount: 1000", from: 1, to: 1 },
+    { path: "amount-lf.md", text: "Amount: 1000\n", from: 1, to: 1 },
+    { path: "single.md", text: "x", from: 1, to: 1 },
+    { path: "three.md", text: three, from: 1, to: 3 },
+    { path: "middle.md", text: three, from: 2, to: 2,
+      excerpt: { startLine: 1, endLine: 2, text: "> Opening\n> Amount: 1000", shortened: true } },
+    { path: "sixty.md", text: sixty.join("\n"), from: 1, to: 60,
+      excerpt: { startLine: 1, endLine: 40, text: sixty.slice(0, 40).map(line => "> " + line).join("\n"), shortened: true } },
+    { path: "exact.md", text: exact, from: 1, to: 1 },
+    { path: "over.md", text: over, from: 1, to: 1,
+      excerpt: { startLine: 1, endLine: 1, text: "> " + exact, shortened: true } },
+  ];
+  const f = copyFixture(cases, cases.map(({ path, text, from, to }) => ({
+    path, anchor: lineAnchor(path, text, from, to),
+  })));
+  const findings = await copyDetails(await f.open());
+  expect(findings.map(item => item.anchorStatus)).toEqual(cases.map(() => "anchored"));
+  expect(findings.map(item => item.excerpt)).toEqual(cases.map(item => item.excerpt));
 });
 
 test("bad copy references and manifests leave the review available", async () => {

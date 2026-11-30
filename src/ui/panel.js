@@ -19,7 +19,7 @@ export default function reviewPanel(host) {
     ] : [];
     return ui.h("section", {},
       ui.h("h3", {}, finding.id),
-      ui.h("p", {}, [finding.severity === "important" ? "Blocking" : "Advisory", finding.disposition, finding.path]
+      ui.h("p", {}, [finding.blocking ? "Blocking" : finding.severity === "important" ? "Important" : "Advisory", finding.disposition, finding.path]
         .filter(Boolean).join(" · ")),
       finding.anchorStatus ? ui.chip(`Anchor: ${finding.anchorStatus}`, "neutral") : null,
       finding.text ? ui.h("pre", {}, finding.text) : null,

@@ -838,7 +838,7 @@ export function resolveFindingAt(file: string, id: string, options: Omit<Resolve
     return snapshot.events;
   };
   return resolveFindingCore(id, { ...options, person: true }, read, head => head,
-    event => appendEventAt(file, { ...event, actor: options.actor }, options), true);
+    event => appendEventAt(file, { actor: options.actor, ...event }, options), true);
 }
 
 function resolveFindingCore(id: string, options: ResolveOptions, read: () => LedgerEvent[],

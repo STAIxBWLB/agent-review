@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -282,4 +283,111 @@ test("a broken project is visible and cannot block a healthy project's confirmat
   }
   expect(await provider.action({ ...input, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
   expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", head });
+});
+
+test("file-set gate status ignores the packet's synthetic base and becomes stale after a later disposition", async () => {
+  for (const commit of [undefined, base]) {
+    const { home, file, record, open } = fixture();
+    const { base: _base, ...gate } = { head, base, record: record.id, v: 1, type: "gate", at } as const;
+    const target = "f".repeat(64);
+    writeFileSync(file, "");
+    appendEventAt(file, { ...record, record: { ...record.record, packet: {
+      ...record.record.packet, subject: { kind: "file-set", head: target, mergeBase: commit ?? target,
+        ...(commit === undefined ? {} : { commit }) },
+    } } }, { home });
+    const provider = await open();
+    const status = async () => (await provider.snapshot({ panel: "reviews", after: 0 })).rows;
+    appendEventAt(file, { ...gate, head: target, ok: true }, { home });
+    expect(await status()).toMatchObject([{ gate: "pass" }]);
+    appendEventAt(file, { ...gate, head: target, ok: false }, { home });
+    expect(await status()).toMatchObject([{ gate: "blocked" }]);
+    appendEventAt(file, { v: 1, type: "resolve", at, head: target, finding: "bugs:evidence", as: "fixed" }, { home });
+    expect(await status()).toMatchObject([{ gate: "stale" }]);
+  }
+
+  const { file, home, gate, open } = fixture();
+  appendEventAt(file, { ...gate, base: "e".repeat(40) }, { home });
+  expect((await (await open()).snapshot({ panel: "reviews", after: 0 })).rows).toMatchObject([{ gate: "stale" }]);
+});
+
+test("an unreadable or vanished directory is attributed without blocking healthy dispositions", async () => {
+  const { home, file, open } = fixture();
+  const broken = join(home, "review", "aaa-directory");
+  mkdirSync(broken);
+  const provider = await open();
+  // Inject the filesystem failures so the test exercises both errors even under root.
+  const readdir = fs.readdirSync;
+  let code = "EACCES";
+  const read = spyOn(fs, "readdirSync").mockImplementation(((path, options) => {
+    if (path === broken) throw Object.assign(new Error("test directory failure"), { code });
+    return Reflect.apply(readdir, fs, [path, options]);
+  }) as typeof fs.readdirSync);
+  try {
+    const rows = await provider.snapshot({ panel: "reviews", after: 0 });
+    expect(rows.rows).toMatchObject([{ project: "aaa-directory", unavailable: true,
+      message: expect.stringContaining("could not be read") }, { head }]);
+    code = "ENOENT";
+    const { items } = await provider.snapshot({ panel: "inbox", after: 0 });
+    const inbox = items as InboxItem[];
+    expect(inbox).toMatchObject([{ project: "aaa-directory", group: "alert",
+      detail: expect.stringContaining("disappeared during discovery") }, { group: "review" }]);
+    const input = { action: "resolve.fixed", id: inbox[1]!.id };
+    const preview = await provider.action(input, meta);
+    if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+    expect(await provider.action({ ...input, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+    expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", head });
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a harmless terminal keyword rationale confirms and a secret-shaped one is refused", async () => {
+  const { file, home, open } = fixture();
+  const provider = await open();
+  const { id } = await firstItem(provider);
+  const input = { action: "resolve.accepted", id };
+  expect(await provider.action({ ...input, reason: privateValue }, meta))
+    .toMatchObject({ ok: false, error: expect.stringContaining("secret pattern") });
+  const reason = "The reviewer misread the token:";
+  const preview = await provider.action({ ...input, reason }, meta);
+  if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+  expect(await provider.action({ ...input, reason, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", actor: identity, rationale: reason });
+});
+
+test("a symlinked review root is unavailable while a missing review root is empty", async () => {
+  const home = homeFixture();
+  const outside = fixture().home;
+  const provider = await plugin.open({ home, log() {} });
+  const reviews = { panel: "reviews", after: 0 };
+  const inbox = { panel: "inbox", after: 0 };
+  expect(await provider.snapshot(reviews)).toEqual({ rows: [] });
+  expect(await provider.snapshot(inbox)).toEqual({ items: [] });
+  symlinkSync(join(outside, "review"), join(home, "review"));
+  expect(await provider.snapshot(reviews)).toMatchObject({ rows: [
+    { project: "Review home", unavailable: true, message: expect.stringContaining("symlink") },
+  ] });
+  expect(await provider.snapshot(inbox)).toMatchObject({ items: [
+    { project: "Review home", group: "alert", detail: expect.stringContaining("Use a real directory") },
+  ] });
+});
+
+test("obsolete detail links point back to Reviews and open nonblocking findings are labelled by policy", async () => {
+  const { file, home, record, open } = fixture();
+  writeFileSync(file, "");
+  appendEventAt(file, { ...record, record: { ...record.record,
+    findings: [{ ...record.record.findings[0]!, origin: "pre_existing" }],
+  } }, { home });
+  const provider = await open();
+  const reviews = { panel: "reviews", after: 0 };
+  const snapshot = await provider.snapshot(reviews);
+  const { key } = (snapshot.rows as { key: string }[])[0]!;
+  expect(await provider.snapshot({ ...reviews, key })).toMatchObject({
+    detail: { openBlocking: 0, findings: [{ severity: "important", disposition: "open", blocking: false }] },
+  });
+  for (const obsolete of ["unknown", key.split(":")[0]!]) {
+    expect(await provider.snapshot({ ...reviews, key: obsolete })).toMatchObject({
+      detail: { unavailable: true, message: expect.stringContaining("Go back to Reviews") },
+    });
+  }
 });

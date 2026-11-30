@@ -24,22 +24,37 @@ const safe = (value: string): string => withholdSecrets(sanitize(value)).text;
 const safePath = (path: string): string => deniedReportPath(path) ? "<withheld>" : safe(path);
 const prose = (value: string): string => withholdSecrets(frame(safe(value))).text;
 
-function projectLedgers(review: string): { file: string; project: string }[] {
-  try { if (!lstatSync(review).isDirectory()) return []; }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-  const files: { file: string; project: string }[] = [];
+type ProjectLedger = { project: string } & ({ file: string; error?: never } | { error: Refusal; file?: never });
+const reviewRootProject = ".";
+
+function projectLedgers(review: string): ProjectLedger[] {
+  const files: ProjectLedger[] = [];
   const pending = [{ dir: review, parts: [] as string[] }];
   while (pending.length) {
     const { dir, parts } = pending.pop()!;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) pending.push({ dir: path, parts: [...parts, entry.name] });
-      else if (entry.isFile() && entry.name === "ledger.jsonl" && parts.length) {
-        files.push({ file: path, project: parts.join("/") });
+    const project = parts.join("/") || reviewRootProject;
+    let exists = false;
+    try {
+      if (!lstatSync(dir).isDirectory()) {
+        throw new Refusal("The review directory must be a real directory, not a symlink or another file type.",
+          "Use a real directory under AGENTHUB_HOME/review and refresh Reviews.");
       }
+      exists = true;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.name === "ledger.jsonl" && parts.length) {
+          files.push({ file: path, project });
+        } else if (entry.isDirectory()) {
+          pending.push({ dir: path, parts: [...parts, entry.name] });
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!exists && project === reviewRootProject && code === "ENOENT") continue;
+      files.push({ project, error: error instanceof Refusal ? error : new Refusal(
+        code === "ENOENT" ? "The review directory disappeared during discovery." : "The review directory could not be read.",
+        "Check that the directory exists and is readable, then refresh Reviews.",
+      ) });
     }
   }
   return files.sort((a, b) => a.project.localeCompare(b.project));
@@ -101,7 +116,7 @@ function validEvent(event: LedgerEvent): boolean {
 
 function unavailableProject(project: string, error: unknown, at: string) {
   const key = projectKey(project);
-  const name = safe(project);
+  const name = project === reviewRootProject ? "Review home" : safe(project);
   const cause = error instanceof Refusal ? safe(error.message) : "The review ledger could not be read or projected.";
   const next = error instanceof Refusal && !error.next.includes("selected project")
     ? safe(error.next) : "Inspect this project's ledger.jsonl under AGENTHUB_HOME/review and refresh Reviews.";
@@ -114,10 +129,10 @@ function unavailableProject(project: string, error: unknown, at: string) {
 }
 
 function gateStatus(events: LedgerEvent[], event: RecordEvent): "pass" | "blocked" | "stale" {
-  const { head, pr, mergeBase } = event.record.packet.subject;
+  const { head, pr, mergeBase, kind } = event.record.packet.subject;
   const index = events.findLastIndex(item => item.type === "gate" && item.head === head && item.record === event.id);
   const gate = events[index];
-  if (gate?.type !== "gate" || index < events.lastIndexOf(event) || gate.base !== mergeBase) return "stale";
+  if (gate?.type !== "gate" || index < events.lastIndexOf(event) || gate.base !== (kind === "file-set" ? undefined : mergeBase)) return "stale";
   const changed = events.slice(index + 1).some(item => {
     if (item.type === "evidence.attached") return item.head === head && item.packetId === event.record.packet.id;
     const subject = item.type === "record" ? item.record.packet.subject : item.type === "resolve" ? item : undefined;
@@ -172,8 +187,9 @@ const plugin: ConsolePlugin = {
     const review = join(reviewHome(home), "review");
     const key = randomBytes(32);
     const firstErrorAt = new Map<string, string>();
-    function load(file: string, project: string) {
+    function load({ file, project, error: discoveryError }: ProjectLedger) {
       try {
+        if (discoveryError !== undefined) throw discoveryError;
         const { events, revision } = readLedgerSnapshotAt(file, { home });
         const invalid = events.findIndex(event => !validEvent(event));
         if (invalid !== -1) {
@@ -186,7 +202,8 @@ const plugin: ConsolePlugin = {
           const eligible = newest.get(threadKey(event.record.packet.subject)) === event;
           const { reviewed, skipped } = event.record.coverage;
           const findings = view.findings.map(finding => ({
-            ...findingDetails(finding, key), canResolve: eligible && finding.disposition === "open",
+            ...findingDetails(finding, key), blocking: view.openBlocking.includes(finding.id),
+            canResolve: eligible && finding.disposition === "open",
           }));
           return { event, eligible, view, row, detail: { ...row, coverage: {
             reviewed: reviewed.map(safePath),
@@ -194,7 +211,7 @@ const plugin: ConsolePlugin = {
           }, findings } };
         });
         firstErrorAt.delete(project);
-        return { events, revision, reviews };
+        return { file, events, revision, reviews };
       } catch (error) {
         const at = firstErrorAt.get(project) ?? new Date().toISOString();
         firstErrorAt.set(project, at);
@@ -207,9 +224,9 @@ const plugin: ConsolePlugin = {
       async snapshot(input) {
         const rows = [], items: InboxItem[] = [];
         const target = typeof input.key === "string" ? input.key : undefined;
-        for (const { file, project } of projectLedgers(review)) {
-          if (target !== undefined && target.split(":")[0] !== projectKey(project)) continue;
-          const result = load(file, project);
+        for (const ledger of projectLedgers(review)) {
+          if (target !== undefined && ledger.project !== reviewRootProject && target.split(":")[0] !== projectKey(ledger.project)) continue;
+          const result = load(ledger);
           if (result.unavailable) {
             const { alert, ...row } = result.unavailable;
             if (target !== undefined) return { detail: row };
@@ -236,6 +253,9 @@ const plugin: ConsolePlugin = {
           }
         }
         if (input.panel === "inbox") return { items };
+        if (target !== undefined) return { detail: {
+          unavailable: true, message: "This review is no longer available. Go back to Reviews and choose a recorded head.",
+        } };
         return { rows };
       },
       async action(input, meta) {
@@ -248,11 +268,11 @@ const plugin: ConsolePlugin = {
           return fail("The rationale is too long or matches a secret pattern. Shorten it or remove the sensitive value.");
         }
         try {
-          for (const { file, project } of projectLedgers(review)) {
-            if (input.id.split(":")[0] !== projectKey(project)) continue;
-            const result = load(file, project);
+          for (const ledger of projectLedgers(review)) {
+            if (ledger.project !== reviewRootProject && input.id.split(":")[0] !== projectKey(ledger.project)) continue;
+            const result = load(ledger);
             if (result.unavailable) return fail(result.unavailable.message);
-            const { revision } = result;
+            const { file, revision } = result;
             for (const { event, eligible, row, view } of result.reviews) {
               const finding = view.findings.find(item => findingKey(row.key, item.id) === input.id);
               if (!finding || finding.disposition !== "open") continue;

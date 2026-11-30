@@ -1,0 +1,163 @@
+# Changelog
+
+## Unreleased
+
+## 0.4.0
+
+View local arev reviews in agent-console, confirm finding dispositions from
+its inbox, and export an ares receipt for a specific review record.
+
+- The agent-console plugin lists recorded heads, review coverage, findings,
+  and local gate status. It shows same-family fallback as a warning and
+  lists each open blocker once per review thread. Dispositions require a
+  preview and confirmation and record the verified console actor. Both
+  steps enforce the same rationale length limit. A reopened finding gets
+  the time of its new report. Anchor positions show as `unavailable` in
+  this release. [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
+- Run `arev setup console` to preview registration, then
+  `arev setup console --apply` to install the hash-pinned manifest.
+  `arev setup console --undo` removes an unchanged registration using its
+  receipt. After upgrading, run undo and then apply to register the new
+  version. Setup gives recovery guidance for invalid receipts and preserves
+  replacement directories during cleanup.
+- `arev export --to ares --head SHA --record ID` selects one review by its
+  full record ID or a unique prefix of at least eight hex characters.
+  Its receipt carries that review's metadata and findings, with later
+  dispositions applied. For a head with multiple records, the command lists
+  a selection command for each record.
+- Packet generation replaces secret-shaped text in prose contracts with
+  `<withheld>` and reports a count. Rubric contracts still refuse matching
+  values. The serialized ledger screen also recognizes JSON-escaped
+  whitespace after the existing prose exemption.
+- Ledger appends refuse a nonempty ledger missing its final newline and
+  preserve its bytes. `arev gate` gives a record-and-retry hint for an
+  unknown file-set head. In a SHA-256 repository, an unresolved 64-character
+  head may also be a commit that has yet to be fetched. The console displays
+  file-set gate results and isolates unavailable ledgers by project, with
+  alerts for unreadable paths and version guidance for unknown events.
+- The ledger has no write lock. A CLI, MCP, or console process can write
+  between a revision check and an append. A disposition can therefore follow
+  a record the person confirming it did not preview.
+
+### Known issues
+
+- The console omits reviews for a repository named `ledger.jsonl`. [#87](https://github.com/STAIxBWLB/agent-review/issues/87)
+- A finding that starts as advisory and later becomes blocking can show its
+  earlier time in the inbox. [#88](https://github.com/STAIxBWLB/agent-review/issues/88)
+
+Update with `bun add -g @staix/agent-review@0.4.0`. Bun 1.4.4 or newer is required.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.3.0...v0.4.0)
+
+## 0.3.0
+
+`arev` can now review documents and literature material, track evidence for
+claims a review leaves unsupported, and build packets straight from an
+`agent-research` (`ares`) study directory.
+
+- `arev packet --profile document` reviews a draft against labelled sources
+  (`--sources label=path ...`) and an optional checklist contract. Each source
+  is framed and its hash binds into the packet id. Document findings can set
+  `kind` to `unsupported-claim` or to `checklist-N` for a numbered item in
+  the contract, and `arev record` validates the kind.
+- `arev packet --profile material` reviews an ares candidate list and its
+  extraction cards. It includes screening reasons, verification metadata and
+  abstracts. Material findings use the kinds `screening-disagreement`,
+  `card-fidelity`, `citation-support` and `unsupported-claim`, and
+  `arev export --to ares` carries the kind in the receipt.
+- `arev import --from ares <study> --profile paper|material --out DIR` builds
+  the same packet, with the same id, as a direct `arev packet` run over the
+  study's files. A missing input names the ares command that produces it.
+- `arev evidence request|attach|list` tracks support for an open
+  `unsupported-claim` finding offline. `arev show` and `arev evidence list`
+  show it as `needs_evidence` before an attachment and `evidence_attached`
+  after one, and `arev gate` fails until the finding is resolved, at either
+  severity.
+- The secret screen no longer refuses prose such as
+  `special token: representations,`. The exemption covers only a whole
+  lowercase word followed by one closing mark, in a decoded string and in a
+  serialized ledger line. A value with a digit, an uppercase letter, a
+  hyphen, another symbol or a quote is still refused, and so is every
+  existing secret fixture.
+- An oversized profile input is refused with its role and limit, for example
+  "The manuscript exceeds the 256 KiB profile input limit". A malformed ares
+  study file is refused with a next step: the ares command that regenerates
+  it, or a check that it is ares 0.6.0 output. In a material packet, the
+  cards and the contract share one 8 MiB limit, which is separate from the
+  candidate list.
+- `@staix/mcp-stdio` is pinned to 0.5.0, and the lockfile resolves
+  `@staix/agent-mem` 0.43.0 with one copy of each `@staix` package. An MCP
+  refusal for an unknown argument now lists the accepted fields.
+
+Update with `bun add -g @staix/agent-review@0.3.0`. Bun 1.4.4 or newer is required.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.2.0...v0.3.0)
+
+## 0.2.0
+
+`arev` can now review manuscripts and rubric-scored outputs as well as Git
+changes, and hand the recorded result to `agent-research` (`ares`) as an
+attested receipt.
+
+- `arev packet --profile paper|rubric` builds a packet from files instead of
+  a pull request. The subject is a content-addressed file set: the same
+  files get the same head with or without Git, and the Git commit is kept
+  as context. Rubric packets bind the rubric JSON, and a recorded review
+  must score every criterion on its scale.
+- `arev export --to ares` writes one JSON receipt per recorded review with
+  the packet id, the reviewer, the current finding dispositions, the rubric
+  scores and the ledger entry hash. A review that `arev run` started also
+  carries an attestation with the `packet.json` hash, host and model. Self or
+  manual reviews export without one.
+- `arev host` reports the Claude model from the top-level `model` in
+  `settings.json` (or `CLAUDE_CONFIG_DIR`). A value that is not a plain model
+  identifier reads as `unknown`, and no other setting reaches the output.
+- `@staix/agent-mem` is now declared as `>=0.40.0 <1.0.0`, so an install
+  picks the newest compatible 0.x release; the repository lockfile resolves
+  0.42.0. `@staix/cli-output` 0.1.4 and `@staix/mcp-stdio` 0.4.0 are pinned
+  exactly. With mcp-stdio 0.4.0, a client can initialize after a rejected
+  stateless request.
+
+Update with `bun add -g @staix/agent-review@0.2.0`. Bun 1.4.4 or newer is required.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.1.1...v0.2.0)
+
+## 0.1.1
+
+`arev run` can now record reviews with Codex, Claude and Kimi in the
+real-host parity fixture.
+
+- Codex can submit a report over MCP without an interactive approval.
+  Approval is limited to the four tools of the run-scoped server.
+- Claude runs in plan mode without user plugins and hooks. The checkout
+  still has to pass the same clean-state check before a report is recorded.
+- Kimi's JSON fallback prompt shows the exact report shape. The runner
+  handles a bullet added before the opening JSON fence, and the report
+  still passes the existing validator.
+
+The real-host check recorded the same synthetic Git change through Codex
+MCP and through Claude and Kimi's JSON output.
+
+Update with `bun add -g @staix/agent-review@0.1.1`. Bun 1.4.4 or newer is required.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.1.0...v0.1.1)
+
+## 0.1.0
+
+`arev` brings the review workflow into one CLI. You can build a packet for a
+Git change, run a reviewer, and check whether the recorded review passes
+the gate for that exact head.
+
+- Build review packets with merge-base rules and a content-bound packet ID.
+  Record and resolve findings in an append-only ledger, gate the reviewed
+  head, and exchange reports through import and export.
+- Select a reviewer by pull request number and implementer identity. PR
+  packets carry the PR description and referenced issue text as framed
+  contract data.
+- Run a reviewer against a detached checkout. Supported hosts submit one
+  report over scoped MCP stdio, and the runner records it after checking
+  that the checkout is clean. JSON output and brief import are available
+  as fallbacks.
+- Use `arev setup` to register the MCP server and install the review skill.
+
+Install with `bun add -g @staix/agent-review` on Bun 1.4.4 or newer.

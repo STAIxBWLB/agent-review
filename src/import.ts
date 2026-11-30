@@ -173,7 +173,7 @@ function studyInput(study: string, path: string, producer: string, directory = f
   }
 }
 
-function importStudy(cwd: string, directory: string, profile: "paper" | "material", out: string): number | void {
+function importStudy(cwd: string, directory: string, profile: "paper" | "material", out: string, keepCopy: boolean): number | void {
   let study: string;
   try {
     study = realpathSync(resolve(cwd, directory));
@@ -207,7 +207,7 @@ function importStudy(cwd: string, directory: string, profile: "paper" | "materia
       }
     }
   }
-  return runPacket(study, [...args, "--out", resolve(cwd, out)], { aresStudy: true });
+  return runPacket(study, [...args, "--out", resolve(cwd, out), ...(keepCopy ? ["--keep-copy"] : [])], { aresStudy: true });
 }
 
 export function importCommand(cwd: string, args: readonly string[]): number | void {
@@ -215,16 +215,19 @@ export function importCommand(cwd: string, args: readonly string[]): number | vo
   let parsed;
   try {
     parsed = parseArgs({ args: [...args], allowPositionals: true, tokens: true,
-      options: { from: { type: "string" }, profile: { type: "string" }, out: { type: "string" } } });
+      options: { from: { type: "string" }, profile: { type: "string" }, out: { type: "string" }, "keep-copy": { type: "boolean" } } });
   } catch {
     throw new PacketUsageError(usage);
   }
   const { values, positionals, tokens } = parsed;
   const flags = tokens.filter(token => token.kind === "option").map(token => token.name);
   if (positionals.length !== 1 || flags.length !== new Set(flags).size) throw new PacketUsageError(usage);
+  if (values["keep-copy"] && (values.from !== "ares" || values.profile !== "paper")) {
+    throw new PacketUsageError("Use --keep-copy only with arev import --from ares --profile paper.");
+  }
   if (values.from === "ares") {
     if ((values.profile !== "paper" && values.profile !== "material") || !values.out) throw new PacketUsageError(usage);
-    return importStudy(cwd, positionals[0]!, values.profile, values.out);
+    return importStudy(cwd, positionals[0]!, values.profile, values.out, values["keep-copy"] === true);
   }
   if ((values.from !== "ocr" && values.from !== "brief") || flags.length !== 1) throw new PacketUsageError(usage);
   const file = positionals[0]!;

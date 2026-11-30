@@ -12,6 +12,10 @@
   same head or a new one, instead of the earlier advisory report's time.
   [Issue #88](https://github.com/STAIxBWLB/agent-review/issues/88)
 
+- Use `--keep-copy` with document or paper packets, including ares paper
+  imports, to keep eligible reviewed file bytes beside the ledger.
+  [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
+
 ## 0.4.0
 
 View local arev reviews in agent-console, confirm finding dispositions from

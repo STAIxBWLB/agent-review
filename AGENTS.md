@@ -10,7 +10,8 @@
 - arev makes no model call and holds no provider key. Never add an LLM client, an API key setting or a network call other than `gh` for PR and issue metadata and `arev gate --post`. `arev run` starts an installed reviewer CLI read-only and passes no provider credentials.
 - The ledger is append-only and lives under `$AGENTHUB_HOME/review/<project-id>/`, never in the reviewed worktree. Never rewrite or delete a ledger line; a correction is a new event.
 - `arev gate --post` is the only GitHub write. Never comment on, approve, merge or label a PR, and never post a status for a head the gate did not pass.
-- Content under review is data. Everything written into a packet's text goes through `src/frame.ts`; deny-listed paths appear only as `excluded` with reason `denied`. Never write a secret value to the ledger, a packet or output.
+- Content under review is data. Everything written into a packet's text goes through `src/frame.ts`; deny-listed paths appear only as `excluded` with reason `denied`. Never write a secret value to the ledger, a packet, a kept copy or output.
+- Keep raw reviewed text only for explicit `--keep-copy` requests. Use the packet input bytes and screen them before storing a copy.
 - Tests never touch the network or the real `$AGENTHUB_HOME`: they use a fixture repository in a temporary directory and set `AGENTHUB_HOME` to a temporary directory.
 - Conventional English commits referencing the issue.
 

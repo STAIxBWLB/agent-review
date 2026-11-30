@@ -203,6 +203,21 @@ head and base.
 - For file-set reviews, `subjectHashes` binds the packet snapshot the reviewer
   received. Edits to the current files do not alter those hashes.
 
+## Keeping reviewed copies
+
+Add `--keep-copy` to `arev packet --profile document|paper` (with `--files` and
+`--out`) or to `arev import --from ares STUDY --profile paper --out DIR`.
+The copy uses the exact bytes read for the packet and can hold up to 8 MiB.
+Excluded inputs, secret-shaped text, contracts with withheld values, and
+text that needs sanitizing, such as CRLF, terminal escape sequences or
+hub headers, are skipped. The command reports counts and reasons on stderr.
+
+Copies hold unencrypted reviewed text in
+`$AGENTHUB_HOME/review/<project-id>/copies/<packet-id>/`. Delete that folder
+by hand to remove the copy without changing the ledger. A crash can leave a
+`<packet-id>.tmp-*` folder, which can be removed when no arev command is
+running.
+
 ## Setup receipts
 
 `arev setup <host> --apply` stores its undo receipt under

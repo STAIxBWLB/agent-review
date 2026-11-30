@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDenied } from "@staix/agent-mem/platform";
 import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
-import { frame } from "./frame.ts";
+import { frame, safeCopyText } from "./frame.ts";
+import type { CopyInput } from "./copies.ts";
 import { githubRepository, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
 import { readAttributes, readRules, renderRules, type RuleMissing, type RuleText } from "./rules.ts";
@@ -61,10 +62,11 @@ export interface PacketBundle {
   contractText?: string;
   /** Prose contracts in which secret-shaped values were replaced with `<withheld>`: the label and the count, never a value. */
   withheld?: ContractWithheld[];
+  copySelection?: { files: CopyInput[]; secret: number; changed: number };
 }
 export interface ContractWithheld { contract: string; count: number }
 
-export interface PacketBuildOptions { contractFile?: string; aresStudy?: boolean }
+export interface PacketBuildOptions { contractFile?: string; aresStudy?: boolean; keepCopy?: boolean }
 interface ContractArtifact { metadata: NonNullable<ReviewPacket["contract"]>; text: string; withheld: ContractWithheld[] }
 
 const MAX_FILES = 500;
@@ -514,6 +516,8 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
 
   const units: PacketUnit[] = [], excluded: PacketExcluded[] = [], subjectHashes: SubjectHash[] = [];
   const sections: string[] = [], seen = new Set<string>();
+  const copySelection = options.keepCopy && (profile === "document" || profile === "paper")
+    ? { files: [] as CopyInput[], secret: 0, changed: 0 } : undefined;
   let contract: ContractArtifact | undefined, rubric: RubricBinding | undefined, checklistItems: number[] | undefined, totalBytes = 0;
   const inputs = selected.map(({ file, role }) => ({ path: repositoryPath(cwd, root, file), role }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
@@ -602,6 +606,15 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
         sections.push(heading, frame(path), framed);
       }
     }
+    if (copySelection) {
+      if (secretShaped(text) || secretShaped(framed) || (role === "contract" && contract?.withheld.length)) {
+        copySelection.secret++;
+      } else if (!safeCopyText(text)) {
+        copySelection.changed++;
+      } else {
+        copySelection.files.push({ path, role, sha256, bytes });
+      }
+    }
   }
   if (candidatesPath !== undefined && !units.some(unit => unit.path === candidatesPath)) {
     throw new Error("The material candidate file is denied. Select a study with a permitted literature/candidates.json.");
@@ -638,7 +651,8 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
   ].filter(Boolean).join("\n\n");
   return { packet, diff, rules, rulesMissing: ruleSet?.missing ?? [], brief,
     ...(contract === undefined ? {} : { contractText: contract.text }),
-    ...(contract === undefined || contract.withheld.length === 0 ? {} : { withheld: contract.withheld }) };
+    ...(contract === undefined || contract.withheld.length === 0 ? {} : { withheld: contract.withheld }),
+    ...(copySelection === undefined ? {} : { copySelection }) };
 }
 
 export function buildPacket(cwd: string, request: PacketRequest, options: PacketBuildOptions = {}): PacketBundle {

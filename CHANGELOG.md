@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use `--keep-copy` with document or paper packets, including ares paper
+  imports, to keep eligible reviewed file bytes beside the ledger.
+  [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
+
 ## 0.4.1
 
 Fix two agent-console problems: a repository named `ledger.jsonl` was

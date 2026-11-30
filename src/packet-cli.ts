@@ -2,8 +2,9 @@ import { closeSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync } 
 import { dirname, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine } from "@staix/cli-output";
+import { writePacketCopy } from "./copies.ts";
 import { deniedReportPath } from "./deny.ts";
-import { Refusal, appendEvent, comparablePath, type DocumentSourceLabel } from "./ledger.ts";
+import { Refusal, appendEvent, comparablePath, type DocumentSourceLabel, type LedgerEvent } from "./ledger.ts";
 import { buildPacket, packetBrief, packetResult, repositoryPath, type PacketBuildOptions, type PacketBundle, type PacketRequest } from "./packet.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
@@ -16,9 +17,11 @@ export function packetSettings(cwd: string, bundle: PacketBundle): ReviewMdSetti
   return parseReviewMd(readRules(repositoryRoot(cwd), subject.mergeBase, []).rules);
 }
 
-export function appendPacketEvent(cwd: string, bundle: PacketBundle, settings: ReviewMdSettings): void {
+export function appendPacketEvent(
+  cwd: string, bundle: PacketBundle, settings: ReviewMdSettings, copy?: Extract<LedgerEvent, { type: "packet" }>["copy"],
+): void {
   appendEvent(cwd, { v: 1, type: "packet", at: new Date().toISOString(), packet: bundle.packet,
-    review: { advisory_cap: settings.advisoryCap } });
+    review: { advisory_cap: settings.advisoryCap }, ...(copy === undefined ? {} : { copy }) });
 }
 
 export class PacketUsageError extends Error {}
@@ -44,7 +47,7 @@ function packetArgs(args: readonly string[]) {
       options: {
         pr: { type: "string" }, from: { type: "string" }, to: { type: "string" },
         commit: { type: "string" }, workspace: { type: "boolean" }, files: { type: "boolean" }, sources: { type: "boolean" },
-        profile: { type: "string" }, evidence: { type: "string" }, contract: { type: "string" }, json: { type: "boolean" }, out: { type: "string" },
+        "keep-copy": { type: "boolean" }, profile: { type: "string" }, evidence: { type: "string" }, contract: { type: "string" }, json: { type: "boolean" }, out: { type: "string" },
       },
     });
   } catch {
@@ -79,6 +82,9 @@ export function runPacket(cwd: string, args: readonly string[], buildOptions: Pa
   const profile = values.profile ?? "code";
   if (profile !== "code" && profile !== "paper" && profile !== "rubric" && profile !== "document" && profile !== "material") {
     throw new PacketUsageError("Unsupported profile. Use code, paper, rubric, document or material.");
+  }
+  if (values["keep-copy"] && profile !== "document" && profile !== "paper") {
+    throw new PacketUsageError("Use --keep-copy only with --profile document or --profile paper.");
   }
   if (values.sources && (profile !== "document" || sources.length === 0)) {
     throw new PacketUsageError("Pass --sources LABEL=PATH... only with --profile document.");
@@ -124,7 +130,9 @@ export function runPacket(cwd: string, args: readonly string[], buildOptions: Pa
       "choose a directory outside the worktree"));
   }
 
-  const bundle = buildPacket(cwd, request, { ...buildOptions, contractFile: values.contract });
+  const bundle = buildPacket(cwd, request, {
+    ...buildOptions, contractFile: values.contract, ...(values["keep-copy"] ? { keepCopy: true } : {}),
+  });
   for (const { contract, count } of bundle.withheld ?? []) {
     console.error(`arev: ${count} secret-shaped value${count === 1 ? "" : "s"} in contract ${contract} ${count === 1 ? "was" : "were"} withheld`);
   }
@@ -143,6 +151,11 @@ export function runPacket(cwd: string, args: readonly string[], buildOptions: Pa
   const json = JSON.stringify(bundle.packet, null, 2);
   if (values.out !== undefined) {
     writePacketBundle(cwd, bundle, settings, resolve(cwd, values.out));
+    if (bundle.copySelection) {
+      const { files, secret, changed } = bundle.copySelection;
+      const excluded = bundle.packet.excluded.length;
+      console.error(`arev: kept ${files.length} input file(s), skipped ${excluded + secret + changed} (${excluded} excluded, ${secret} secret pattern, ${changed} text would change).`);
+    }
     return;
   }
   appendPacketEvent(cwd, bundle, settings);
@@ -162,6 +175,8 @@ export function writePacketBundle(
   cwd: string, bundle: PacketBundle, settings: ReviewMdSettings, destination: string,
 ): void {
   const json = JSON.stringify(bundle.packet, null, 2);
+  const inputs = bundle.copySelection?.files;
+  const copy = inputs?.length ? writePacketCopy(cwd, bundle.packet.id, inputs) : undefined;
   // Removes exactly what this call created, so a bundle is never left behind without the event that describes it.
   const created: string[] = [];
   let createdRoot: string | undefined;
@@ -169,12 +184,14 @@ export function writePacketBundle(
     for (const path of created.splice(0)) {
       try { unlinkSync(path); } catch { /* Preserve the original failure. */ }
     }
-    if (createdRoot === undefined) return;
-    for (let dir = destination; ; dir = dirname(dir)) {
-      try { rmdirSync(dir); } catch { break; }
-      if (dir === createdRoot) break;
+    if (createdRoot !== undefined) {
+      for (let dir = destination; ; dir = dirname(dir)) {
+        try { rmdirSync(dir); } catch { break; }
+        if (dir === createdRoot) break;
+      }
+      createdRoot = undefined;
     }
-    createdRoot = undefined;
+    copy?.discard();
   }
   try {
     createdRoot = mkdirSync(destination, { recursive: true });
@@ -200,7 +217,7 @@ export function writePacketBundle(
   // holds too - an event that cannot be written takes the bundle with it, because nobody could record a report for it
   // and a retry would find the exclusive files already there.
   try {
-    appendPacketEvent(cwd, bundle, settings);
+    appendPacketEvent(cwd, bundle, settings, copy === undefined ? undefined : { manifestSha256: copy.manifestSha256 });
   } catch (error) {
     discard();
     throw error;

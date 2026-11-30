@@ -1,6 +1,6 @@
 /**
  * `arev setup claude|codex|kimi|pi|qwen|jcode|agy [--apply|--undo]`: register `arev mcp` with a coding host and install
- * the `arev-review` skill. Preview by default, as the sibling family CLIs behave: nothing is written until `--apply`.
+ * the `arev-review` skill. The console target registers the review plugin. All targets preview by default.
  *
  * ponytail: the host table is hand-written because `@staix/agent-hosts` is not released. Ceiling: a host that moves its
  * config file or renames its server key needs this table edited, and the skill directory for pi, jcode and agy is the
@@ -13,7 +13,7 @@
  * registrations, removed one at a time.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { EXIT } from "@staix/cli-output";
@@ -211,19 +211,154 @@ function rollback(target: SetupHost, before: string | null, installed: readonly 
   return left;
 }
 
+interface ConsolePath { path: string; dev: number; ino: number }
+type ConsoleReceipt = Pick<Receipt, "v" | "host" | "config"> & { created: ConsolePath[] };
+
+const consolePath = (path: string, { dev, ino }: { dev: number; ino: number }): ConsolePath => ({ path, dev, ino });
+const sameConsolePath = ({ path, dev, ino }: ConsolePath): boolean => {
+  const entry = consoleEntry(path);
+  return entry?.dev === dev && entry.ino === ino;
+};
+
+function removeConsoleDirectories(created: ConsolePath[]): void {
+  for (const dir of [...created].reverse()) {
+    try {
+      if (sameConsolePath(dir)) rmdirSync(dir.path);
+    } catch { /* A nonempty or inaccessible directory stays. */ }
+  }
+}
+
+const TARGET_NAMES = [...HOST_NAMES, "console"] as const;
+
+function consoleEntry(path: string) {
+  return attempt(() => {
+    try { return lstatSync(path); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }, path, "inspect");
+}
+
+function consoleDirectory(path: string, secure = false): void {
+  const entry = consoleEntry(path);
+  if (!entry) return;
+  if (!entry.isDirectory()) {
+    throw new Refusal(`${path} is not a directory`, "select a real setup directory under AGENTHUB_HOME and retry");
+  }
+  if (secure && (entry.mode & 0o022) !== 0) {
+    const quoted = "'" + path.replaceAll("'", "'\"'\"'") + "'";
+    throw new Refusal(`${path} is group- or world-writable`, `run chmod 700 ${quoted}, then retry arev setup console`);
+  }
+  if (secure && typeof process.getuid === "function" && entry.uid !== process.getuid()) {
+    throw new Refusal(`${path} is owned by another user`, "select a console plugin directory owned by the current user and retry");
+  }
+}
+
+function setupConsole(mode: "preview" | "apply" | "undo"): number {
+  const home = reviewHome();
+  const consoleDir = join(home, "console"), plugins = join(consoleDir, "plugins");
+  const manifest = join(plugins, "arev.json"), receipt = receiptPath("console", manifest);
+  if (mode === "preview") {
+    console.log(`console: register the hash-pinned review plugin in ${manifest}`);
+    console.log(`console: store an undo receipt in ${receipt}`);
+    console.log("Preview only. Run arev setup console --apply to write these changes.");
+    return EXIT.ok;
+  }
+
+  const setupDir = dirname(receipt);
+  consoleDirectory(consoleDir);
+  consoleDirectory(plugins, true);
+  consoleDirectory(setupDir);
+
+  const removable = new Set<string>();
+  for (const leaf of [plugins, setupDir]) {
+    for (let dir = leaf; dirname(dir) !== dir; dir = dirname(dir)) removable.add(dir);
+  }
+  const manifestEntry = consoleEntry(manifest), receiptEntry = consoleEntry(receipt);
+  if (mode === "undo") {
+    if (!receiptEntry?.isFile()) {
+      throw new Refusal(`there is no regular arev setup receipt at ${receipt}`,
+        "run arev setup console --apply first, or manage the manifest by hand");
+    }
+    const saved = attempt(() => JSON.parse(readFileSync(receipt, "utf8")) as ConsoleReceipt, receipt, "read the receipt in");
+    if (saved?.v !== 2 || saved.host !== "console" || saved.config?.path !== manifest || saved.config.before !== null ||
+        typeof saved.config.after !== "string" || !Array.isArray(saved.created) || saved.created.some(dir =>
+          !dir || !removable.has(dir.path) || !Number.isSafeInteger(dir.dev) || !Number.isSafeInteger(dir.ino))) {
+      throw new Refusal(`the arev setup receipt at ${receipt} does not match this registration`,
+        "inspect the receipt and manifest before removing the registration by hand");
+    }
+    if (manifestEntry && (!manifestEntry.isFile() || (manifestEntry.mode & 0o022) !== 0 ||
+        !attempt(() => readFileSync(manifest).equals(Buffer.from(saved.config.after)), manifest, "read"))) {
+      throw new Refusal(`${manifest} changed since arev setup wrote it`,
+        "restore arev's original manifest and permissions, or remove the changed manifest by hand");
+    }
+    if (manifestEntry) attempt(() => unlinkSync(manifest), manifest, "remove");
+    attempt(() => unlinkSync(receipt), receipt, "remove the receipt at");
+    removeConsoleDirectories(saved.created);
+    console.log(`arev setup console: undone; removed the registration at ${manifest}`);
+    return EXIT.ok;
+  }
+
+  if (manifestEntry || receiptEntry) {
+    throw new Refusal(`${manifestEntry ? manifest : receipt} already exists, and arev setup will not overwrite it`,
+      receiptEntry ? "run arev setup console --undo or inspect the existing receipt"
+        : "move the existing manifest aside or keep managing it by hand");
+  }
+  const source = join(import.meta.dir, "ui", "plugin.ts");
+  const module = attempt(() => realpathSync(source), source, "resolve the installed plugin at");
+  const sha = attempt(() => sha256(readFileSync(module)), module, "hash the installed plugin at");
+  const after = `${JSON.stringify({ api: 1, tool: SERVER, module, sha256: sha }, null, 2)}\n`;
+  const created: ConsolePath[] = [], written: ConsolePath[] = [];
+  const writeExclusive = (path: string, bytes: string) => attempt(() => {
+    const fd = openSync(path, "wx", 0o600);
+    try {
+      written.push(consolePath(path, fstatSync(fd)));
+      writeFileSync(fd, bytes);
+    } finally { closeSync(fd); }
+  }, path, "write");
+  try {
+    for (const dir of new Set([...missingDirectories(plugins), ...missingDirectories(setupDir)])) {
+      attempt(() => {
+        mkdirSync(dir, { mode: 0o700 });
+        created.push(consolePath(dir, lstatSync(dir)));
+      }, dir, "create");
+    }
+    writeExclusive(manifest, after);
+    const saved: ConsoleReceipt = { v: 2, host: "console", config: { path: manifest, before: null, after }, created };
+    writeExclusive(receipt, `${JSON.stringify(saved, null, 2)}\n`);
+  } catch (error) {
+    const left: string[] = [];
+    for (const entry of written.reverse()) {
+      try { if (sameConsolePath(entry)) unlinkSync(entry.path); }
+      catch (cause) { if ((cause as NodeJS.ErrnoException).code !== "ENOENT") left.push(entry.path); }
+    }
+    removeConsoleDirectories(created);
+    if (left.length > 0) {
+      throw new Refusal(`arev setup did not finish, and could not take back ${left.join(", ")}`,
+        "inspect those paths before running arev setup console again");
+    }
+    throw error;
+  }
+  console.log(`arev setup console: applied; ${manifest} registers the review plugin`);
+  console.log("Run arev setup console --undo to remove the registration.");
+  return EXIT.ok;
+}
+
 export function setupCommand(cwd: string, args: readonly string[]): number {
   const host = args.find(argument => !argument.startsWith("-"));
   const flags = args.filter(argument => argument.startsWith("-"));
   const unknown = flags.filter(flag => flag !== "--apply" && flag !== "--undo");
   try {
     if (unknown.length || flags.length !== new Set(flags).size || (flags.includes("--apply") && flags.includes("--undo"))) {
-      throw new Refusal("setup takes a host and at most one of --apply or --undo", "run arev setup claude|codex|kimi|pi|qwen|jcode|agy [--apply|--undo]");
+      throw new Refusal("setup takes a target and at most one of --apply or --undo", "run arev setup claude|codex|kimi|pi|qwen|jcode|agy|console [--apply|--undo]");
     }
     if (host === undefined) {
-      throw new Refusal(`setup needs a host: ${HOST_NAMES.join(", ")}`, "run arev setup <host> to preview, then arev setup <host> --apply");
+      throw new Refusal(`setup needs a target: ${TARGET_NAMES.join(", ")}`, "run arev setup <host|console> to preview, then add --apply");
     }
+    if (host === "console") return setupConsole(flags.includes("--undo") ? "undo" : flags.includes("--apply") ? "apply" : "preview");
     if (!HOST_NAMES.includes(host as SetupHostName)) {
-      throw new Refusal(`setup does not know a host named ${host}`, `pass one of ${HOST_NAMES.join(", ")}`);
+      throw new Refusal(`setup does not know a target named ${host}`, `pass one of ${TARGET_NAMES.join(", ")}`);
     }
     const name = host as SetupHostName, hosts = setupHosts(cwd), target = hosts[name];
     const receipt = receiptPath(name, target.config);

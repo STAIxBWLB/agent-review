@@ -367,7 +367,7 @@ function requireFinalNewline(fd: number, location: string): void {
 }
 
 /**
- * Appends one line per event without a lock. The ledger is never rewritten or truncated.
+ * Appends one line per event without a lock. The ledger is never rewritten, truncated or reordered.
  * A caller that reads before appending, such as `arev resolve`, has the same gap as `appendEventAt`.
  */
 export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: string } = {}): void {

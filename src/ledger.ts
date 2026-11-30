@@ -7,7 +7,7 @@
  * path, the same shape amem falls back to.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { reviewGit } from "./review-git.ts";
@@ -29,7 +29,7 @@ export interface ReviewSource {
 export type LedgerEvent =
   | { v: 1; type: "packet"; at: string; packet: PacketBlock; review?: { advisory_cap?: number } }
   | { v: 1; type: "record"; at: string; id: string; record: ReviewRecordV1; source?: ReviewSource }
-  | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted"; pr?: number; evidence?: string[]; rationale?: string }
+  | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted"; pr?: number; evidence?: string[]; rationale?: string; actor?: string }
   | { v: 1; type: "evidence.attached"; at: string; findingId: string; packetId: string; head: string; referenceSha256: string; identifier: string; passageSha256?: string }
   | { v: 1; type: "gate"; at: string; head: string; base?: string; ok: boolean; record?: string; open?: string[] }
   | { v: 1; type: "post"; at: string; head: string; record: string; status: "success" };
@@ -340,8 +340,7 @@ export function* stringsIn(value: unknown): Generator<string> {
   }
 }
 
-/** One line per event, appended. The file is never rewritten, truncated or reordered. */
-export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: string } = {}): void {
+function ledgerEventLine(event: LedgerEvent): string {
   const line = JSON.stringify(event);
   const cap = eventCap(event.type);
   if (cap !== undefined && Buffer.byteLength(line) > cap) throw new Refusal(`the ${event.type} event exceeds ${cap} bytes; shorten its text`, "arev show");
@@ -354,20 +353,18 @@ export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: s
     throw new Refusal(`the ${event.type} event matches a secret pattern and was not written`,
       "remove the secret value from the report or rationale and retry");
   }
-  const path = ledgerPath(cwd, options);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  appendFileSync(path, line + "\n", { mode: 0o600 });
+  return line + "\n";
 }
 
-/** Every event in file order. A malformed line is reported, never skipped or repaired. */
-export function readLedger(cwd: string, options: { home?: string } = {}): LedgerEvent[] {
-  let text: string;
-  try {
-    text = readFileSync(ledgerPath(cwd, options), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
+/** One line per event, appended. The file is never rewritten, truncated or reordered. */
+export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: string } = {}): void {
+  const line = ledgerEventLine(event);
+  const path = ledgerPath(cwd, options);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  appendFileSync(path, line, { mode: 0o600 });
+}
+
+function ledgerEvents(text: string, next: string): LedgerEvent[] {
   const events: LedgerEvent[] = [];
   text.split("\n").forEach((line, index) => {
     if (!line.trim()) return;
@@ -375,10 +372,73 @@ export function readLedger(cwd: string, options: { home?: string } = {}): Ledger
       events.push(JSON.parse(line) as LedgerEvent);
     } catch {
       throw new Refusal(`ledger line ${index + 1} is not valid JSON; the ledger is append-only and is not repaired`,
-        `inspect ${ledgerPath(cwd, options)}`);
+        next);
     }
   });
   return events;
+}
+
+/** Every event in file order. A malformed line is reported, never skipped or repaired. */
+export function readLedger(cwd: string, options: { home?: string } = {}): LedgerEvent[] {
+  const file = ledgerPath(cwd, options);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return ledgerEvents(text, `inspect ${file}`);
+}
+
+function withReviewLedger<T>(file: string, home: string, flags: number, use: (fd: number) => T): T {
+  const review = join(reviewHome(home), "review");
+  const path = resolve(file);
+  const refusePath = () => new Refusal("The ledger must be a regular file inside review home.",
+    "Select an existing project ledger under AGENTHUB_HOME/review.");
+  if (path !== file || !path.startsWith(review + sep) || basename(path) !== "ledger.jsonl") throw refusePath();
+  const segments = path.slice(review.length + 1).split(sep);
+  if (segments.length < 2 || segments.some(segment => !segment || segment === "." || segment === "..")) throw refusePath();
+  const root = join(realpathSync(reviewHome(home)), "review");
+  const target = join(root, ...segments);
+  const contained = () => {
+    if (realpathSync(root) !== root || realpathSync(target) !== target || !lstatSync(target).isFile()) throw refusePath();
+  };
+  contained();
+  const fd = openSync(target, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const actual = fstatSync(fd);
+    contained();
+    const named = lstatSync(target);
+    if (!actual.isFile() || named.dev !== actual.dev || named.ino !== actual.ino) throw refusePath();
+    return use(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const ledgerRevision = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
+export function readLedgerSnapshotAt(file: string, { home }: { home: string }) {
+  return withReviewLedger(file, home, constants.O_RDONLY, fd => {
+    const bytes = readFileSync(fd);
+    return { events: ledgerEvents(bytes.toString("utf8"), "Inspect the selected project ledger."),
+      revision: ledgerRevision(bytes) };
+  });
+}
+
+export function readLedgerAt(file: string, options: { home: string }): LedgerEvent[] {
+  return readLedgerSnapshotAt(file, options).events;
+}
+
+export function appendEventAt(file: string, event: LedgerEvent, options: { home: string; revision?: string }): void {
+  const line = ledgerEventLine(event);
+  withReviewLedger(file, options.home, constants.O_RDWR | constants.O_APPEND, fd => {
+    if (options.revision !== undefined && ledgerRevision(readFileSync(fd)) !== options.revision) {
+      throw new Refusal("The ledger changed after preview.", "Refresh the review and preview the disposition again.");
+    }
+    appendFileSync(fd, line);
+  });
 }
 
 /** Sorted-key JSON, so two spellings of one value hash the same. */

@@ -15,7 +15,7 @@ import { parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "
 import { blocksApproval, findingTally, findingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
 import { deniedReportPath } from "./deny.ts";
 import { sanitize } from "./frame.ts";
-import { MAX_REPORT_BYTES, Refusal, appendEvent, lineShaped, readLedger, recordId, reviewProjectId, secretShaped, shown, stringsIn, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
+import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, type PacketRequest } from "./packet.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { reviewGit } from "./review-git.ts";
@@ -808,11 +808,43 @@ export function recordCommand(cwd: string, args: readonly string[]): number {
   }
 }
 
-/** Append a disposition using the same thread and authority checks as the CLI. */
-export function resolveFinding(cwd: string, id: string, options: {
+interface ResolveOptions {
   as: "fixed" | "false_positive" | "accepted"; evidence?: readonly string[];
   rationale?: string; head?: string; pr?: ThreadSelector; person: boolean;
+}
+
+/** Append a disposition using the CLI's repository and terminal authority. */
+export function resolveFinding(cwd: string, id: string, options: ResolveOptions) {
+  return resolveFindingCore(id, options, () => readLedger(cwd), head => resolveHead(cwd, head),
+    event => appendEvent(cwd, event));
+}
+
+/** The console supplies a confirmed, authenticated person and an exact ledger snapshot. */
+export function resolveFindingAt(file: string, id: string, options: Omit<ResolveOptions, "person" | "head"> & {
+  home: string; head: string; actor: string; confirmed: true; revision: string;
 }) {
+  if (options.confirmed !== true || !options.actor?.trim() || secretShaped(options.actor)) {
+    throw new Refusal("A confirmed person is required.", "Open the review in a verified console session and confirm the disposition.");
+  }
+  if (!FULL_OID.test(options.head)) throw new Refusal("A full review head is required.", "Open the recorded head and retry.");
+  if (options.as !== "fixed" && !options.rationale?.trim()) {
+    throw new Refusal("This disposition requires a rationale.", "Enter a reason and preview the disposition again.");
+  }
+  const read = () => {
+    const snapshot = readLedgerSnapshotAt(file, options);
+    if (snapshot.revision !== options.revision) {
+      throw new Refusal("The ledger changed after preview.", "Refresh the review and preview the disposition again.");
+    }
+    return snapshot.events;
+  };
+  return resolveFindingCore(id, { ...options, person: true }, read, head => head,
+    event => appendEventAt(file, { actor: options.actor, ...event }, options), true);
+}
+
+function resolveFindingCore(id: string, options: ResolveOptions, read: () => LedgerEvent[],
+  resolve: (head: string) => string, append: (event: Extract<LedgerEvent, { type: "resolve" }>) => void,
+  consoleRationale = false,
+) {
   const { as, rationale, head: headFlag, pr } = options;
   const visibleId = shown(id) === "<withheld>" ? "<withheld>" : echoName(id);
   const evidence = (options.evidence ?? []).map((ref, index) => cliText(ref, MAX_REF, `--evidence[${index}]`));
@@ -820,10 +852,10 @@ export function resolveFinding(cwd: string, id: string, options: {
     throw new Refusal("accepted is the person's decision and is refused outside an interactive terminal", `run arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" from your own terminal`);
   }
   if (as === "accepted" && rationale === undefined) throw new Refusal("--as accepted needs --rationale", `pass --rationale "<what was accepted>"`);
-  if (as === "false_positive" && evidence.length === 0) {
+  if (as === "false_positive" && !consoleRationale && evidence.length === 0) {
     throw new Refusal("--as false_positive needs --evidence", `pass --evidence path:line (or the command output) that settles ${visibleId}`);
   }
-  const events = readLedger(cwd);
+  const events = read();
   // `--pr N` resolves inside that thread, and without `--head` it reads that PR's newest record rather than the ledger's
   // newest: two PRs can share a head, and the newest record there belongs to whichever was recorded last. `--pr none`
   // is the thread with no PR, so it reads the newest record that names none.
@@ -831,7 +863,7 @@ export function resolveFinding(cwd: string, id: string, options: {
     && (pr === undefined || threadOf(event.record.packet.subject) === (pr === "none" ? undefined : pr)));
   const head = headFlag === undefined
     ? (newestRecord?.type === "record" ? newestRecord.record.packet.subject.head : undefined)
-    : resolveHead(cwd, headFlag);
+    : resolve(headFlag);
   if (!head) throw new Refusal("the ledger has no head to resolve against", "pass --head <sha> or record a review first");
   // The thread is the head's own: `--pr` when given, else the only thread that head carries, refused when it carries
   // more than one. The resolve states it on the event, and it refuses an id that thread never reported, so one PR's
@@ -852,7 +884,7 @@ export function resolveFinding(cwd: string, id: string, options: {
     ...(evidence.length ? { evidence } : {}),
     ...(rationale === undefined ? {} : { rationale: cliText(rationale, MAX_TEXT, "--rationale") }),
   };
-  appendEvent(cwd, event);
+  append(event);
   return { finding: id, as, head, ...(thread === undefined ? {} : { pr: thread }), evidence,
     ...(rationale === undefined ? {} : { rationale }) };
 }

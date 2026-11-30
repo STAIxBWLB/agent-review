@@ -129,6 +129,13 @@ function defaultGateHead(cwd: string, events: readonly LedgerEvent[]): string {
   }
 }
 
+/** Whether a packet or record event names `head` as its subject head. */
+function namesHead(event: LedgerEvent, head: string): boolean {
+  if (event.type === "packet") return event.packet.subject.head === head;
+  if (event.type === "record") return event.record.packet.subject.head === head;
+  return false;
+}
+
 /** Evaluate a branch review, or a file-set review selected by its content head. */
 export function gateReport(cwd: string, options: { head?: string; pr?: number | "none"; home?: string } = {}): GateResult {
   const events = readLedger(cwd, { home: options.home });
@@ -141,6 +148,14 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     event.type === "record" && event.id === view.record);
   const packet = recordEvent?.record.packet;
   const fileSet = packet?.subject.kind === "file-set";
+  // A 64-hex head no ledger event names and Git does not resolve to a commit is a file-set head nobody recorded: say so,
+  // instead of letting the merge-base step blame missing history. In a SHA-256 repository a commit head is 64-hex too,
+  // so a head that resolves to a commit keeps the commit path.
+  if (!recordEvent && head.length === 64 && !events.some(event => namesHead(event, head)) &&
+      reviewGit(cwd, ["cat-file", "-e", `${head}^{commit}`]).status !== 0) {
+    throw new Refusal(`no review is recorded for file-set head ${head}`,
+      "build the packet with `arev packet --files ...`, then record its report with `arev record <report.json>`");
+  }
   const mergeBase = fileSet ? undefined : currentMergeBase(cwd, head);
   const base = fileSet ? packet?.subject.commit : recordEvent ? ruleBase(recordEvent.record) : undefined;
   const open: string[] = [];

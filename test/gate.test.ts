@@ -207,6 +207,38 @@ test("a head with no record fails, and a record for an older head never passes",
   expect(gateReport(repo, { head: base, home })).toEqual({ head: base, base: older, mergeBase: older, record: id, verdict: "approved", ok: true, open: [] });
 });
 
+test("an unrecorded file-set head names the missing record, exits 1 and writes nothing (#74)", () => {
+  const { repo, home } = fixture();
+  const fileSetHead = "a".repeat(64);
+  const before = existsSync(ledgerPath(repo, { home })) ? readFileSync(ledgerPath(repo, { home }), "utf8") : undefined;
+  const result = run(repo, { AGENTHUB_HOME: home }, "gate", "--head", fileSetHead);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`no review is recorded for file-set head ${fileSetHead}`);
+  expect(result.stderr).toContain("arev packet --files ...");
+  expect(result.stderr).toContain("arev record <report.json>");
+  expect(result.stderr).not.toContain("No merge base found");
+  expect(result.stdout).toBe("");
+  const after = existsSync(ledgerPath(repo, { home })) ? readFileSync(ledgerPath(repo, { home }), "utf8") : undefined;
+  expect(after).toBe(before);
+  expect(gating(repo, home)).toEqual([]);
+});
+
+test("a 64-hex commit head in a SHA-256 repository keeps the commit path (#74)", () => {
+  const root = temp("arev-gate-sha256-");
+  const repo = join(root, "repo"), home = join(root, "agenthub");
+  mkdirSync(repo);
+  gitOut(repo, ["init", "-q", "--object-format=sha256", "-b", "main"]);
+  gitOut(repo, ["remote", "add", "origin", "https://github.com/owner/repo.git"]);
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  gitOut(repo, ["add", "a.txt"]);
+  gitOut(repo, ["-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "head"]);
+  const head = gitOut(repo, ["rev-parse", "HEAD"]).trim();
+  gitOut(repo, ["update-ref", "refs/remotes/origin/main", head]);
+  expect(head).toHaveLength(64);
+  expect(gateReport(repo, { head, home })).toMatchObject({ head, ok: false,
+    open: [`no record for head ${head}; run arev record with the report for this head`] });
+});
+
 test("an open blocking finding fails the gate by name until a disposition settles it", () => {
   const { repo, base, head } = fixture();
   const subject: Subject = { kind: "range", base, head, mergeBase: base };

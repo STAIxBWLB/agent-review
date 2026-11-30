@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Use `--keep-copy` with document or paper packets, including ares paper
+  imports, to keep eligible reviewed file bytes beside the ledger.
+  [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
+
+## 0.4.1
+
+Fix two agent-console problems: a repository named `ledger.jsonl` was
+missing, and a finding raised to blocking showed the wrong inbox time.
+
 - The console plugin shows a repository named `ledger.jsonl` under its own
   project name, with its reviews, inbox items, detail view and dispositions.
   The parent path no longer appears as an unavailable project. A symlink
@@ -12,9 +21,15 @@
   same head or a new one, instead of the earlier advisory report's time.
   [Issue #88](https://github.com/STAIxBWLB/agent-review/issues/88)
 
-- Use `--keep-copy` with document or paper packets, including ares paper
-  imports, to keep eligible reviewed file bytes beside the ledger.
-  [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.4.1`. Bun 1.4.4 or newer is required.
+
+If you registered the console plugin with an earlier version, run
+`arev setup console --undo` and then `arev setup console --apply`.
+Updating the package alone does not update the registration.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.4.0...v0.4.1)
 
 ## 0.4.0
 

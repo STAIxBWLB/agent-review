@@ -709,6 +709,28 @@ test("whole-file ranges show an excerpt only when a line or byte limit cuts them
   expect(findings.map(item => item.excerpt)).toEqual(cases.map(item => item.excerpt));
 });
 
+test("byte cuts omit incomplete line framing and uncut excerpts keep blank lines", async () => {
+  const lengths = [4094, 4093, 4092, 4091, 4090];
+  const cases = lengths.map(length => ({
+    path: `boundary-${length}.md`, text: "w".repeat(length) + "\nSECOND\nThird\nFourth\nFifth",
+  }));
+  const blank = { path: "blank.md", text: "First\nSecond\n\nOutside" };
+  const f = copyFixture([...cases, blank], [
+    ...cases.map(({ path, text }) => ({ path, anchor: lineAnchor(path, text, 1, 2) })),
+    { path: blank.path, anchor: lineAnchor(blank.path, blank.text, 1) },
+  ]);
+  const findings = await copyDetails(await f.open());
+  expect(findings.map(item => item.excerpt)).toEqual([
+    ...lengths.map(length => ({
+      startLine: 1,
+      endLine: length === 4090 ? 2 : 1,
+      shortened: true,
+      text: "> " + "w".repeat(length) + (length === 4090 ? "\n> S" : ""),
+    })),
+    { startLine: 1, endLine: 3, shortened: false, text: "> First\n> Second\n> " },
+  ]);
+});
+
 test("bad copy references and manifests leave the review available", async () => {
   const path = "draft.md", text = "Reference fixture.\n";
   const f = copyFixture([{ path, text }], [{ path, anchor: lineAnchor(path, text, 1) }]);

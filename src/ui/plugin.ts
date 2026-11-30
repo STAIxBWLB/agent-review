@@ -184,12 +184,14 @@ function anchorExcerpt(text: string, range: LineRange) {
   const framed = Buffer.from(prose(plain));
   if (wholeRange && !shortened && framed.length <= MAX_EXCERPT_BYTES) return undefined;
   let size = Math.min(framed.length, MAX_EXCERPT_BYTES);
-  if (size < framed.length) {
+  const byteCut = size < framed.length;
+  if (byteCut) {
     shortened = true;
     // Stop before any UTF-8 code point that crosses the byte limit.
     while ((framed[size]! & 0xc0) === 0x80) size--;
   }
-  const excerpt = withholdSecrets(framed.subarray(0, size).toString("utf8")).text;
+  const prefix = framed.subarray(0, size).toString("utf8");
+  const excerpt = withholdSecrets(byteCut ? prefix.replace(/\n(?:> ?)?$/, "") : prefix).text;
   return { startLine, endLine: startLine + excerpt.split("\n").length - 1, text: excerpt, shortened };
 }
 

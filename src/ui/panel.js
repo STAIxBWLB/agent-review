@@ -23,6 +23,11 @@ export default function reviewPanel(host) {
         .filter(Boolean).join(" · ")),
       finding.anchorStatus ? ui.chip(`Anchor: ${finding.anchorStatus}`, "neutral") : null,
       finding.text ? ui.h("pre", {}, finding.text) : null,
+      finding.excerpt ? ui.h("section", {},
+        ui.h("p", {}, `Reviewed lines ${finding.excerpt.startLine}–${finding.excerpt.endLine}`),
+        ui.h("pre", {}, finding.excerpt.text),
+        finding.excerpt.shortened ? ui.h("p", {}, "Excerpt shortened.") : null,
+      ) : null,
       ...actions,
     );
   }

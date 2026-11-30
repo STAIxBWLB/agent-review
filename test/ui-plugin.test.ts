@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { registerConsoleConformance } from "@staix/agent-console/conformance";
 import type { ActionMeta, InboxItem } from "@staix/agent-console/contract";
-import { appendEventAt, readLedgerAt, type LedgerEvent } from "../src/ledger.ts";
+import { appendEventAt, readLedgerAt, type LedgerEvent, type RecordFinding } from "../src/ledger.ts";
 import plugin from "@staix/agent-review/ui-plugin";
 
 const roots: string[] = [];
@@ -595,3 +596,312 @@ for (const [name, reports, expected] of inboxTimeCases) {
     else expect(items.map(item => item.at)).toEqual([expected]);
   });
 }
+
+const copyDigest = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
+type FixtureCopy = { path: string; text: string };
+const lineAnchor = (path: string, text: string, startLine: number, endLine = startLine) => ({
+  path, contentHash: copyDigest(text), selectors: [{ kind: "lineRange", startLine, endLine }],
+});
+
+function copyFixture(inputs: FixtureCopy[], anchors: { path: string; anchor: unknown }[]) {
+  const f = fixture();
+  const rows = inputs.map(({ path, text }) => ({ path, role: "artifact" as const, sha256: copyDigest(text), bytes: Buffer.byteLength(text) }));
+  const packet = { ...f.record.record.packet, profile: "document", subjectHashes: rows.map(({ bytes: _bytes, ...row }) => row) };
+  const findings: RecordFinding[] = anchors.map(({ path, anchor }, index) => ({
+    ...f.record.record.findings[0]!, path, anchor, id: `bugs:copy-${index}`,
+  }));
+  const event = { ...f.record, record: { ...f.record.record, findings, packet } };
+  const copies = join(dirname(f.file), "copies");
+  const folder = join(copies, packet.id);
+  mkdirSync(folder, { recursive: true });
+  for (const { text } of inputs) writeFileSync(join(folder, copyDigest(text)), text);
+  const manifest = { v: 1, packetId: packet.id, files: rows };
+  const writeManifest = (bytes = JSON.stringify(manifest)) => {
+    writeFileSync(join(folder, "manifest.json"), bytes);
+    appendEventAt(f.file, { v: 1, type: "packet", at, packet, copy: { manifestSha256: copyDigest(bytes) } }, { home: f.home });
+  };
+  writeFileSync(f.file, "");
+  writeManifest();
+  appendEventAt(f.file, event, { home: f.home });
+  return { ...f, packet, copies, folder, manifest, writeManifest, event };
+}
+
+type Excerpt = { startLine: number; endLine: number; text: string; shortened: boolean };
+type CopyFinding = { anchorStatus: string; excerpt?: Excerpt };
+async function copyDetails(provider: Awaited<ReturnType<typeof plugin.open>>): Promise<CopyFinding[]> {
+  const list = await provider.snapshot({ panel: "reviews", after: 0 });
+  const { key } = (list.rows as { key: string }[])[0]!;
+  const result = await provider.snapshot({ panel: "reviews", after: 0, key });
+  return (result.detail as { findings: CopyFinding[] }).findings;
+}
+
+test("kept anchors show placement status and excerpts only for usable line ranges", async () => {
+  const path = "draft.md";
+  const text = ["first private context", "second", "third", "<b>reviewed</b>", "fifth", "sixth", "last private context"].join("\n");
+  const range = lineAnchor(path, text, 4);
+  const f = copyFixture([{ path, text }], [
+    { path, anchor: range },
+    { path, anchor: { path, contentHash: "f".repeat(64), selectors: [
+      { kind: "textQuote", exact: "<b>reviewed</b>", prefix: "", suffix: "" },
+    ] } },
+    { path, anchor: { ...range, contentHash: "f".repeat(64) } },
+    { path, anchor: { ...range, projection: { name: "fixture", version: "1" } } },
+    { path, anchor: { ...range, side: "base" } },
+    { path, anchor: lineAnchor(path, text, 40) },
+    { path, anchor: { ...range, selectors: [...lineAnchor(path, text, 40).selectors, ...range.selectors] } },
+  ]);
+  const provider = await f.open();
+  const before = readFileSync(f.file);
+  const findings = await copyDetails(provider);
+  expect(findings.map(item => item.anchorStatus)).toEqual(["anchored", "moved", "outdated", "outdated", "unavailable", "anchored", "anchored"]);
+  const excerpt = { startLine: 2, endLine: 6, text: "> second\n> third\n> <b>reviewed</b>\n> fifth\n> sixth", shortened: false };
+  expect(findings.map(item => item.excerpt)).toEqual([excerpt, excerpt, undefined, undefined, undefined, undefined, excerpt]);
+  expect(JSON.stringify(findings)).not.toContain("private context");
+  expect(readFileSync(f.file)).toEqual(before);
+});
+
+test("excerpts cap lines and framed UTF-8 bytes and strip control characters", async () => {
+  const long = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n");
+  const multibyte = "한".repeat(2200);
+  const control = ["first", "trim\tme", "last", "private hidden"].join("\n");
+  const f = copyFixture([
+    { path: "long.md", text: long }, { path: "wide.md", text: multibyte },
+    { path: "control.md", text: control },
+  ], [
+    { path: "long.md", anchor: lineAnchor("long.md", long, 4, 59) },
+    { path: "wide.md", anchor: lineAnchor("wide.md", multibyte, 1) },
+    { path: "control.md", anchor: lineAnchor("control.md", control, 2) },
+  ]);
+  const [lines, bytes, controls] = (await copyDetails(await f.open())).map(item => item.excerpt!);
+  expect(lines).toMatchObject({ startLine: 2, endLine: 41, shortened: true });
+  expect(lines!.text.split("\n")).toHaveLength(40);
+  expect(Buffer.byteLength(bytes!.text)).toBeLessThanOrEqual(4096);
+  expect(Buffer.byteLength(bytes!.text)).toBeGreaterThan(4092);
+  expect(bytes!.text).toMatch(/^> 한+$/);
+  expect(bytes!.shortened).toBe(true);
+  expect(controls!.text).toContain("trimme");
+  expect(controls!.text).not.toContain("\t");
+});
+
+test("whole-file ranges show an excerpt only when a line or byte limit cuts them", async () => {
+  const three = "Opening\nAmount: 1000\nClosing";
+  const sixty = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`);
+  const exact = "a".repeat(4094);
+  const over = exact + "Z";
+  const cases: { path: string; text: string; from: number; to: number; excerpt?: Excerpt }[] = [
+    { path: "amount.md", text: "Amount: 1000", from: 1, to: 1 },
+    { path: "amount-lf.md", text: "Amount: 1000\n", from: 1, to: 1 },
+    { path: "single.md", text: "x", from: 1, to: 1 },
+    { path: "three.md", text: three, from: 1, to: 3 },
+    { path: "middle.md", text: three, from: 2, to: 2,
+      excerpt: { startLine: 1, endLine: 2, text: "> Opening\n> Amount: 1000", shortened: true } },
+    { path: "sixty.md", text: sixty.join("\n"), from: 1, to: 60,
+      excerpt: { startLine: 1, endLine: 40, text: sixty.slice(0, 40).map(line => "> " + line).join("\n"), shortened: true } },
+    { path: "exact.md", text: exact, from: 1, to: 1 },
+    { path: "over.md", text: over, from: 1, to: 1,
+      excerpt: { startLine: 1, endLine: 1, text: "> " + exact, shortened: true } },
+  ];
+  const f = copyFixture(cases, cases.map(({ path, text, from, to }) => ({
+    path, anchor: lineAnchor(path, text, from, to),
+  })));
+  const findings = await copyDetails(await f.open());
+  expect(findings.map(item => item.anchorStatus)).toEqual(cases.map(() => "anchored"));
+  expect(findings.map(item => item.excerpt)).toEqual(cases.map(item => item.excerpt));
+});
+
+test("byte cuts omit incomplete line framing and uncut excerpts keep blank lines", async () => {
+  const lengths = [4094, 4093, 4092, 4091, 4090];
+  const cases = lengths.map(length => ({
+    path: `boundary-${length}.md`, text: "w".repeat(length) + "\nSECOND\nThird\nFourth\nFifth",
+  }));
+  const blank = { path: "blank.md", text: "First\nSecond\n\nOutside" };
+  const f = copyFixture([...cases, blank], [
+    ...cases.map(({ path, text }) => ({ path, anchor: lineAnchor(path, text, 1, 2) })),
+    { path: blank.path, anchor: lineAnchor(blank.path, blank.text, 1) },
+  ]);
+  const findings = await copyDetails(await f.open());
+  expect(findings.map(item => item.excerpt)).toEqual([
+    ...lengths.map(length => ({
+      startLine: 1,
+      endLine: length === 4090 ? 2 : 1,
+      shortened: true,
+      text: "> " + "w".repeat(length) + (length === 4090 ? "\n> S" : ""),
+    })),
+    { startLine: 1, endLine: 3, shortened: false, text: "> First\n> Second\n> " },
+  ]);
+});
+
+test("bad copy references and manifests leave the review available", async () => {
+  const path = "draft.md", text = "Reference fixture.\n";
+  const f = copyFixture([{ path, text }], [{ path, anchor: lineAnchor(path, text, 1) }]);
+  const provider = await f.open();
+  const reference = (copy?: { manifestSha256: string }) => appendEventAt(f.file, {
+    v: 1, type: "packet", at, packet: f.packet, ...(copy ? { copy } : {}),
+  }, { home: f.home });
+  reference();
+  reference({ manifestSha256: "../other" });
+  expect((await copyDetails(provider))[0]?.anchorStatus).toBe("anchored");
+
+  for (const bytes of ["{", JSON.stringify({ ...f.manifest, v: 2 }), JSON.stringify({ ...f.manifest, packetId: "1".repeat(64) }),
+    " ".repeat(1024 * 1024 + 1)]) {
+    f.writeManifest(bytes);
+    expect((await copyDetails(provider))[0]).toMatchObject({ anchorStatus: "unavailable" });
+  }
+  f.writeManifest();
+  reference({ manifestSha256: "0".repeat(64) });
+  expect((await copyDetails(provider))[0]?.anchorStatus).toBe("unavailable");
+  f.writeManifest();
+  fs.rmSync(join(f.folder, "manifest.json"));
+  symlinkSync(f.file, join(f.folder, "manifest.json"));
+  expect((await copyDetails(provider))[0]?.anchorStatus).toBe("unavailable");
+
+  writeFileSync(f.file, JSON.stringify(f.event) + "\n");
+  expect((await copyDetails(provider))[0]?.anchorStatus).toBe("unavailable");
+  reference({ manifestSha256: "../manifest.json" });
+  expect((await copyDetails(provider))[0]?.anchorStatus).toBe("unavailable");
+  const malformed = { ...f.packet, id: "../elsewhere" };
+  writeFileSync(f.file, [JSON.stringify({ ...f.event, record: { ...f.event.record, packet: malformed } }),
+    JSON.stringify({ v: 1, type: "packet", at, packet: malformed, copy: { manifestSha256: "0".repeat(64) } }),
+  ].join("\n") + "\n");
+  expect((await copyDetails(provider))[0]?.anchorStatus).toBe("unavailable");
+});
+
+test("copy file discrepancies fail only their own anchors", async () => {
+  const path = "draft.md", good = "Approved draft.\n", otherPath = "source.md", other = "Source evidence.\n";
+  const f = copyFixture([{ path, text: good }, { path: otherPath, text: other }], [
+    { path, anchor: lineAnchor(path, good, 1) }, { path: otherPath, anchor: lineAnchor(otherPath, other, 1) },
+  ]);
+  const provider = await f.open();
+  const stored = join(f.folder, copyDigest(good));
+  const assertAffectedOnly = async () => {
+    const findings = await copyDetails(provider);
+    expect(findings.map(item => item.anchorStatus)).toEqual(["unavailable", "anchored"]);
+    expect(findings[0]?.excerpt).toBeUndefined();
+  };
+  writeFileSync(stored, "x".repeat(Buffer.byteLength(good)));
+  await assertAffectedOnly();
+  writeFileSync(stored, "x".repeat(256 * 1024 + 1));
+  await assertAffectedOnly();
+  fs.unlinkSync(stored);
+  await assertAffectedOnly();
+  symlinkSync(join(f.folder, copyDigest(other)), stored);
+  await assertAffectedOnly();
+  fs.unlinkSync(stored);
+  writeFileSync(stored, good);
+
+  for (const changes of [{ role: "contract" }, { sha256: "../manifest.json" }, { bytes: 256 * 1024 + 1 },
+    { sha256: copyDigest(other), bytes: Buffer.byteLength(other) }]) {
+    f.writeManifest(JSON.stringify({ ...f.manifest, files: [{ ...f.manifest.files[0], ...changes }, f.manifest.files[1]] }));
+    await assertAffectedOnly();
+  }
+
+  f.writeManifest();
+  const replacement = join(f.copies, "replacement");
+  fs.renameSync(f.folder, replacement);
+  symlinkSync(replacement, f.folder);
+  expect((await copyDetails(provider)).map(item => item.anchorStatus)).toEqual(["unavailable", "unavailable"]);
+  fs.unlinkSync(f.folder);
+  fs.renameSync(replacement, f.folder);
+  fs.rmSync(f.folder, { recursive: true });
+  expect((await copyDetails(provider)).map(item => item.anchorStatus)).toEqual(["unavailable", "unavailable"]);
+});
+
+test("even hash-matching unsafe, denied and unbound files provide no excerpt", async () => {
+  const inputs = [
+    { path: "secret.md", text: privateValue },
+    { path: "windows.md", text: "CRLF\r\n" },
+    { path: ".env", text: "Denied name." },
+    { path: "../outside.md", text: "Traversal." },
+    { path: "unbound.md", text: "Not in the record." },
+  ];
+  const f = copyFixture(inputs, inputs.map(({ path, text }) => ({ path, anchor: lineAnchor(path, text, 1) })));
+  const { subjectHashes } = f.packet;
+  const packet = { ...f.packet, subjectHashes: subjectHashes.filter(input => input.path !== "unbound.md") };
+  // Simulate previously written or independently corrupted ledger data without weakening the append screen.
+  writeFileSync(f.file, [
+    { v: 1, type: "packet", at, packet, copy: { manifestSha256: copyDigest(JSON.stringify(f.manifest)) } },
+    { ...f.event, record: { ...f.event.record, packet } },
+  ].map(value => JSON.stringify(value)).join("\n") + "\n");
+  const findings = await copyDetails(await f.open());
+  expect(findings.map(item => item.anchorStatus)).toEqual(inputs.map(() => "unavailable"));
+  expect(findings.every(item => item.excerpt === undefined)).toBe(true);
+  expect(JSON.stringify(findings)).not.toContain(privateValue);
+});
+
+test("discovery skips copy folders and only open review details read referenced copy files", async () => {
+  const path = "draft.md", text = "Anchor content.\n", untouched = "Unused copy content.";
+  const f = copyFixture([{ path, text }, { path: "unused.md", text: untouched }], [{ path, anchor: lineAnchor(path, text, 1) }]);
+  writeFileSync(join(f.folder, "ledger.jsonl"), "unreadable synthetic content");
+  const temporary = join(f.copies, f.packet.id + ".tmp-leftover");
+  mkdirSync(temporary);
+  writeFileSync(join(temporary, "ledger.jsonl"), "unreadable synthetic content");
+  const actualProject = join(dirname(dirname(f.file)), "copies", "ledger.jsonl");
+  mkdirSync(dirname(actualProject));
+  writeFileSync(actualProject, JSON.stringify(f.record) + "\n");
+  const provider = await f.open();
+  const original = fs.openSync;
+  const canonicalCopies = fs.realpathSync(f.copies), canonicalFolder = fs.realpathSync(f.folder);
+  const reads: string[] = [];
+  const opened = spyOn(fs, "openSync").mockImplementation((path, flags, mode) => {
+    if (typeof path === "string" && (path.startsWith(canonicalCopies + "/") || path.endsWith("/draft.md") || path === "draft.md")) reads.push(path);
+    return original(path, flags, mode);
+  });
+  const forbidden = () => { throw new Error("unexpected process or network operation"); };
+  const spawn = spyOn(Bun, "spawnSync").mockImplementation(forbidden);
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(forbidden, { preconnect: forbidden }));
+  try {
+    const list = await provider.snapshot({ panel: "reviews", after: 0 });
+    const rows = list.rows as { key: string; project: string }[];
+    expect(rows.map(row => row.project).sort()).toEqual(["github.com/sample/copies", "github.com/sample/repo"]);
+    const { items } = await provider.snapshot({ panel: "inbox", after: 0 });
+    const blockers = items as InboxItem[];
+    expect(blockers.map(item => item.project).sort()).toEqual(["github.com/sample/copies", "github.com/sample/repo"]);
+    const item = blockers.find(item => item.project === "github.com/sample/repo")!;
+    await provider.snapshot({ panel: "inbox", after: 0, ...item.link.params });
+    expect(reads).toEqual([]);
+    const snapshot = await provider.snapshot({ panel: "reviews", after: 0, ...item.link.params });
+    expect(snapshot.detail).toMatchObject({ findings: [{ anchorStatus: "anchored" }] });
+    expect(reads).toEqual([join(canonicalFolder, "manifest.json"), join(canonicalFolder, copyDigest(text))]);
+    reads.length = 0;
+
+    fs.unlinkSync(join(f.folder, copyDigest(text)));
+    const input = { action: "resolve.fixed", id: item.id };
+    const preview = await provider.action(input, meta);
+    if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+    expect(await provider.action({ ...input, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+    expect(reads).toEqual([]);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+    spawn.mockRestore();
+    opened.mockRestore();
+  }
+});
+
+test("panel excerpt renders HTML-looking input as a plain text child", async () => {
+  const { default: panel } = await import(new URL("../src/ui/panel.js", import.meta.url).href);
+  const html = "> <img src=bad onerror=bad>";
+  let onSnapshot!: (data: unknown) => void;
+  let result: unknown;
+  const view = panel({
+    mount: { replaceChildren(value: unknown) { result = value; } },
+    onSnapshot(callback: (data: unknown) => void) { onSnapshot = callback; },
+    ui: {
+      notice: (text: string) => text,
+      detail: (options: unknown) => options,
+      button: (label: string) => label,
+      chip: (text: string) => text,
+      h: (tag: string, props: unknown, ...children: unknown[]) => ({ tag, props, children }),
+    },
+  });
+  view.show();
+  onSnapshot({ detail: { head, project: "sample/repo", gate: "pass", reviewer: "reviewer", model: "model",
+    openBlocking: 0, coverage: { reviewed: [], skipped: [] }, findings: [{
+      id: "bugs:fixture", severity: "nit", disposition: "fixed", anchorStatus: "anchored",
+      excerpt: { startLine: 2, endLine: 2, text: html, shortened: true },
+    }],
+  } });
+  expect(JSON.stringify(result)).toContain(JSON.stringify({ tag: "pre", props: {}, children: [html] }));
+  expect(JSON.stringify(result)).toContain("Excerpt shortened.");
+});

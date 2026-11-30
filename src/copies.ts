@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync,
-  readdirSync, renameSync, rmSync, rmdirSync, writeFileSync,
+  readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
-import { ledgerPath, Refusal, reviewHome, shown, type PacketBlock } from "./ledger.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { ReviewMaterial } from "./anchor.ts";
+import { deniedReportPath } from "./deny.ts";
+import { frame, safeCopyText } from "./frame.ts";
+import { ledgerPath, Refusal, reviewHome, secretShaped, shown, type PacketBlock } from "./ledger.ts";
 
 export type CopyInput = NonNullable<PacketBlock["subjectHashes"]>[number] & { bytes: Buffer };
 
@@ -138,5 +141,100 @@ export function writePacketCopy(cwd: string, packetId: string, inputs: readonly 
     if (leftover !== undefined) cleanupCopy(leftover, () => rmSync(leftover, { recursive: true, force: true }));
     // Pruning is deferred for a committed copy until its caller rolls back.
     if (!installed) prune();
+  }
+}
+
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_COPY_BYTES = 256 * 1024;
+
+export function isPacketCopyFolder(name: string): boolean {
+  return /^[a-f0-9]{64}(?:\.tmp-[A-Za-z0-9]+)?$/.test(name);
+}
+
+export function validCopyHash(value: unknown): value is string {
+  return typeof value === "string" && HASH.test(value);
+}
+
+function boundedCopyRead(directory: string, name: string, limit: number): Buffer | undefined {
+  if (realpathSync(directory) !== directory) return undefined;
+  const path = join(directory, name);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    const named = lstatSync(path);
+    if (!info.isFile() || !named.isFile() || info.dev !== named.dev || info.ino !== named.ino ||
+        info.size > limit || realpathSync(directory) !== directory) return undefined;
+    const bytes = Buffer.alloc(info.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    return length === info.size ? bytes.subarray(0, length) : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+type AvailableMaterial = Extract<ReviewMaterial, { state: "available" }>;
+type CopyReader = (path: string) => AvailableMaterial | undefined;
+
+function validReviewedPath(path: string): boolean {
+  return path.length > 0 && path.trim() === path && !isAbsolute(path) &&
+    !/[\p{Cc}\p{Cf}\\]/u.test(path) &&
+    path.split("/").every(part => part && part !== "." && part !== "..") &&
+    !deniedReportPath(path) && !secretShaped(path);
+}
+
+/** Read one reference-verified manifest and only the requested, ledger-bound files. */
+export function readPacketCopy(file: string, home: string, packet: PacketBlock, manifestSha256: string): CopyReader | undefined {
+  if ((packet.profile !== "paper" && packet.profile !== "document") ||
+      !validCopyHash(packet.id) || !validCopyHash(manifestSha256) || !Array.isArray(packet.subjectHashes)) return undefined;
+  const subjects = packet.subjectHashes;
+  try {
+    const review = join(reviewHome(home), "review");
+    if (file !== resolve(file) || basename(file) !== "ledger.jsonl") return undefined;
+    const project = relative(review, dirname(file));
+    if (!project || project === ".." || project.startsWith(".." + sep) || isAbsolute(project)) return undefined;
+    let directory = join(realpathSync(reviewHome(home)), "review");
+    for (const part of ["", ...project.split(sep), "copies", packet.id]) {
+      directory = join(directory, part);
+      if (!lstatSync(directory).isDirectory()) return undefined;
+    }
+    const manifest = boundedCopyRead(directory, "manifest.json", MAX_MANIFEST_BYTES);
+    if (!manifest || sha256(manifest) !== manifestSha256) return undefined;
+    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifest)) as {
+      v?: unknown; packetId?: unknown; files?: unknown;
+    } | null;
+    if (parsed?.v !== 1 || parsed.packetId !== packet.id || !Array.isArray(parsed.files)) return undefined;
+    const entries: ({ path?: unknown; role?: unknown; sha256?: unknown; bytes?: unknown } | null)[] = parsed.files;
+
+    const checked = new Map<string, AvailableMaterial | undefined>();
+    const read = (path: string): AvailableMaterial | undefined => {
+      if (!validReviewedPath(path)) return undefined;
+      const matches = entries.filter(item => item?.path === path);
+      const item = matches.length === 1 ? matches[0] : undefined;
+      if (!item || typeof item.role !== "string" ||
+          !["artifact", "evidence", "contract", "source:material", "source:vault", "source:instructions"].includes(item.role) ||
+          !validCopyHash(item.sha256) || typeof item.bytes !== "number" ||
+          !Number.isSafeInteger(item.bytes) || item.bytes < 0 || item.bytes > MAX_COPY_BYTES ||
+          !subjects.some(subject => subject?.path === path && subject.role === item.role && subject.sha256 === item.sha256)) return undefined;
+      const bytes = boundedCopyRead(directory, item.sha256, item.bytes);
+      if (!bytes || bytes.length !== item.bytes || sha256(bytes) !== item.sha256) return undefined;
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      if (!safeCopyText(text) || text.includes("\0") || secretShaped(text) || secretShaped(frame(text))) return undefined;
+      return { state: "available", path, side: "head", text, rawHash: item.sha256, contentHash: item.sha256 };
+    };
+    return path => {
+      if (!checked.has(path)) {
+        let material: AvailableMaterial | undefined;
+        try { material = read(path); } catch { /* Unavailable copy text is never sent to the console. */ }
+        checked.set(path, material);
+      }
+      return checked.get(path);
+    };
+  } catch {
+    return undefined;
   }
 }

@@ -2,7 +2,8 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ActionMeta, ActionResult, ConsolePlugin, InboxItem, InboxVerb } from "@staix/agent-console/contract";
-import { anchorStatus, reviewAnchorContractProblems } from "../anchor.ts";
+import { anchorStatus, reviewAnchorContractProblems, type ReviewAnchor, type ReviewMaterial } from "../anchor.ts";
+import { isPacketCopyFolder, readPacketCopy, validCopyHash } from "../copies.ts";
 import { deniedReportPath } from "../deny.ts";
 import { frame, sanitize } from "../frame.ts";
 import {
@@ -41,6 +42,7 @@ function projectLedgers(review: string): ProjectLedger[] {
       }
       exists = true;
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (parts.at(-1) === "copies" && isPacketCopyFolder(entry.name)) continue;
         const path = join(dir, entry.name);
         if (entry.name === "ledger.jsonl" && parts.length && !entry.isDirectory()) {
           files.push({ file: path, project });
@@ -155,16 +157,91 @@ function gateStatus(events: LedgerEvent[], event: RecordEvent): "pass" | "blocke
   return changed ? "stale" : gate.ok ? "pass" : "blocked";
 }
 
-function findingDetails(finding: Finding, key: string) {
+type CopyReader = NonNullable<ReturnType<typeof readPacketCopy>>;
+type LineRange = { startLine: number; endLine: number };
+const MAX_EXCERPT_LINES = 40, MAX_EXCERPT_BYTES = 4 * 1024;
+
+function anchorExcerpt(text: string, range: LineRange) {
+  const lines = text.split("\n");
+  if (text.endsWith("\n")) lines.pop();
+  if (range.startLine < 1 || range.endLine > lines.length) return undefined;
+  let startLine = Math.max(1, range.startLine - 2);
+  const requestedEnd = Math.min(lines.length, range.endLine + 2);
+  let endLine = Math.min(requestedEnd, startLine + MAX_EXCERPT_LINES - 1);
+  let shortened = endLine < requestedEnd;
+
+  const wholeRange = range.startLine === 1 && range.endLine === lines.length;
+  // Leave out context if it would expose the whole file.
+  if (!wholeRange && startLine === 1 && endLine === lines.length) {
+    if (endLine > range.endLine) endLine--;
+    else if (startLine < range.startLine) startLine++;
+    shortened = true;
+  }
+  const raw = lines.slice(startLine - 1, endLine).join("\n");
+  const plain = raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, character => character === "\n" ? character : "");
+  if (!plain) return undefined;
+
+  const framed = Buffer.from(prose(plain));
+  if (wholeRange && !shortened && framed.length <= MAX_EXCERPT_BYTES) return undefined;
+  let size = Math.min(framed.length, MAX_EXCERPT_BYTES);
+  const byteCut = size < framed.length;
+  if (byteCut) {
+    shortened = true;
+    // Stop before any UTF-8 code point that crosses the byte limit.
+    while ((framed[size]! & 0xc0) === 0x80) size--;
+  }
+  const prefix = framed.subarray(0, size).toString("utf8");
+  const excerpt = withholdSecrets(byteCut ? prefix.replace(/\n(?:> ?)?$/, "") : prefix).text;
+  return { startLine, endLine: startLine + excerpt.split("\n").length - 1, text: excerpt, shortened };
+}
+
+function anchoredRange(anchor: ReviewAnchor, text: string): LineRange | undefined {
+  const lineCount = text.split("\n").length - Number(text.endsWith("\n"));
+  for (const selector of anchor.selectors) {
+    if (selector.kind === "lineRange" && selector.endLine <= lineCount) return selector;
+  }
+  return undefined;
+}
+
+function reviewCopy(file: string, home: string, events: LedgerEvent[], record: RecordEvent): CopyReader {
+  let reader: CopyReader | undefined;
+  let checked = false;
+  return path => {
+    if (!checked) {
+      checked = true;
+      const packet = record.record.packet;
+      const event = events.findLast(item => item.type === "packet" && item.packet.id === packet.id &&
+        validCopyHash(item.copy?.manifestSha256));
+      if (event?.type === "packet" && event.copy) {
+        reader = readPacketCopy(file, home, packet, event.copy.manifestSha256);
+      }
+    }
+    return reader?.(path);
+  };
+}
+
+function findingDetails(finding: Finding, key: string, read?: CopyReader) {
   const anchor = finding.anchor && reviewAnchorContractProblems(finding.anchor).length === 0 ? finding.anchor : undefined;
   const path = finding.path ?? anchor?.path;
+  let placement: ReturnType<typeof anchorStatus> | undefined;
+  let excerpt: ReturnType<typeof anchorExcerpt> | undefined;
+  if (anchor) {
+    const side = anchor.side ?? "head";
+    const material: ReviewMaterial = (side === "head" ? read?.(anchor.path) : undefined) ??
+      { state: "unavailable", path: anchor.path, side };
+    placement = anchorStatus(anchor, material);
+    if (material.state === "available") {
+      const range = placement.status === "moved" ? placement.range
+        : placement.status === "anchored" ? anchoredRange(anchor, material.text) : undefined;
+      if (range) excerpt = anchorExcerpt(material.text, range);
+    }
+  }
   return {
     key: findingKey(key, finding.id), id: safe(finding.id), severity: finding.severity,
     disposition: finding.disposition, ...(path === undefined ? {} : { path: safePath(path) }),
     ...(finding.text === undefined ? {} : { text: prose(finding.text) }),
-    ...(anchor === undefined ? {} : {
-      anchorStatus: anchorStatus(anchor, { state: "unavailable", path: anchor.path, side: anchor.side ?? "head" }).status,
-    }),
+    ...(finding.anchor === undefined ? {} : { anchorStatus: placement?.status ?? "unavailable" }),
+    ...(excerpt === undefined ? {} : { excerpt }),
   };
 }
 
@@ -221,7 +298,7 @@ const plugin: ConsolePlugin = {
     const review = join(reviewHome(home), "review");
     const key = randomBytes(32);
     const firstErrorAt = new Map<string, string>();
-    function load({ file, project, error: discoveryError }: ProjectLedger) {
+    function load({ file, project, error: discoveryError }: ProjectLedger, target?: string) {
       try {
         if (discoveryError !== undefined) throw discoveryError;
         const { events, revision } = readLedgerSnapshotAt(file, { home });
@@ -240,8 +317,9 @@ const plugin: ConsolePlugin = {
           const { key, row, view } = projectRow(project, event, events);
           const eligible = newest.get(threadKey(event.record.packet.subject)) === event;
           const { reviewed, skipped } = event.record.coverage;
+          const read = target === key ? reviewCopy(file, home, events, event) : undefined;
           const findings = view.findings.map(finding => ({
-            ...findingDetails(finding, key), blocking: view.openBlocking.includes(finding.id),
+            ...findingDetails(finding, key, read), blocking: view.openBlocking.includes(finding.id),
             canResolve: eligible && finding.disposition === "open",
           }));
           return { event, eligible, view, row, detail: { ...row, coverage: {
@@ -265,7 +343,7 @@ const plugin: ConsolePlugin = {
         const target = typeof input.key === "string" ? input.key : undefined;
         for (const ledger of projectLedgers(review)) {
           if (target !== undefined && !matchesProject(ledger, target)) continue;
-          const result = load(ledger);
+          const result = load(ledger, input.panel === "reviews" ? target : undefined);
           if (result.unavailable) {
             const { alert, ...row } = result.unavailable;
             if (target !== undefined) return { detail: row };

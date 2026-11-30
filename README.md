@@ -257,6 +257,11 @@ Use `arev gate` to check the recorded result.
 
 ## Release
 
+Keep user-visible changes under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md).
+In a release PR, move those entries into the new version section and leave
+`## Unreleased` empty. `bun run check` verifies that the package version
+has a nonempty changelog section before the release workflow publishes.
+
 The [Release workflow](.github/workflows/release.yml) publishes tags through
 npm trusted publishing. An npm maintainer configures GitHub Actions for the
 public `@staix/agent-review` package in the package settings on npmjs.com.
@@ -265,17 +270,15 @@ to `release.yml`, and allow `npm publish`. Validate a new connection by
 publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 - From the verified release commit on `main`, create and push the tag that
-  matches `package.json`. For 0.3.0, run
-  `git tag -a v0.3.0 -m "v0.3.0"` and `git push origin v0.3.0`.
-- Confirm the **Release** workflow succeeded and check the published version
-  with `npm view @staix/agent-review@0.3.0 version`. The workflow checks
-  ancestry, version, tests and package contents before publishing via OIDC.
-
-Release notes for
-[v0.3.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.3.0.md),
-[v0.2.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.2.0.md),
-[v0.1.1](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.1.1.md)
-and [v0.1.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.1.0.md).
+  matches `package.json`. For 0.4.0, run
+  `git tag -a v0.4.0 -m "v0.4.0"` and `git push origin v0.4.0`.
+- Confirm the publish job succeeded with `npm view @staix/agent-review@0.4.0 version`.
+  The job checks ancestry, version, tests and package contents before publishing via OIDC.
+- After npm publishes, the `github-release` job creates or updates the
+  [GitHub Release](https://github.com/STAIxBWLB/agent-review/releases)
+  using the matching changelog section. If it fails, rerun that job alone or
+  create the GitHub Release by hand with the notes from
+  `bun scripts/release-notes.ts 0.4.0`.
 
 ## Development
 

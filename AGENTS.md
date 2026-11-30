@@ -5,6 +5,7 @@
 - Strict TypeScript, `.ts` imports, `noUncheckedIndexedAccess`. Runtime imports: relative files, Node builtins, `bun:` and `@staix/cli-output` and `@staix/mcp-stdio` at the spec's exact versions plus `@staix/agent-mem/platform` with the manifest range `>=0.40.0 <1.0.0`; `scripts/check-boundary.ts` enforces it.
 - `src/commands-table.ts` is the single CLI source; usage, help and the README command list are generated from it. Add a command there first, and keep unimplemented phases out of it.
 - Verify with `bun install --frozen-lockfile && bun run check`, and paste the output in `hub_task_done`.
+- Add user-visible PR changes under `## Unreleased` in `CHANGELOG.md`. In release PRs, move those entries into the new version section and leave `## Unreleased` empty.
 - Ported code: a file ported from agent-hub names the agent-hub commit it came from in the PR. Port its tests with it; a test is dropped only with the reason in the PR. Do not change a ported behaviour in the same PR that ports it.
 - arev makes no model call and holds no provider key. Never add an LLM client, an API key setting or a network call other than `gh` for PR and issue metadata and `arev gate --post`. `arev run` starts an installed reviewer CLI read-only and passes no provider credentials.
 - The ledger is append-only and lives under `$AGENTHUB_HOME/review/<project-id>/`, never in the reviewed worktree. Never rewrite or delete a ledger line; a correction is a new event.

@@ -31,9 +31,11 @@ the report before recording. Then run `arev gate` for the reviewed head.
    Each finding needs a semantic `id`, `term` (bugs, security or compliance), `severity` (blocking or advisory),
    `disposition` (open, fixed or false_positive), `origin` (introduced, pre_existing or indeterminate), and `text`.
    `path` and `anchor` are optional and their paths must match when both are present. Put line numbers only in
-   `anchor.selectors` using `lineRange`. Omit `anchor` when the line is unknown. The only other optional fields are
-   `evidence` (an array of strings) and `rationale`. `false_positive` requires `evidence`. An unknown field such as
-   `line` makes arev refuse the whole report.
+   `anchor.selectors` using `lineRange`. Omit `anchor` when the line is unknown. `evidence` (an array of strings)
+   and `rationale` are optional. `false_positive` requires `evidence`. An unknown field such as `line` makes arev
+   refuse the whole report. For `document`, `paper` and `material` packets, you can also set `kind` to a value
+   defined by the packet's profile. Omit `kind` in code reviews. See the
+   [README for the allowed values](https://github.com/STAIxBWLB/agent-review#commands).
 
    Finding format example (do not copy into the report)
 

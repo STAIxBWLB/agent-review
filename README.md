@@ -27,7 +27,7 @@ bun add -g @staix/agent-review
 - `arev evidence`: Request, attach or list evidence for unsupported claims
 - `arev gate`: Answer whether this exact head is reviewed, and post the status with --post
 - `arev mcp`: Serve the review tools over MCP on stdio
-- `arev setup`: Register arev mcp with a coding host and install the review skill
+- `arev setup`: Set up a coding host or register the agent-console plugin
 - `arev --help`: Show usage
 - `arev --version`: Show version
 
@@ -209,6 +209,12 @@ head and base.
 `$AGENTHUB_HOME/setup/` (default `~/.agenthub/setup/`). The receipt is scoped
 to the host configuration path. Run `arev setup <host> --undo` in the same
 configuration to revert what setup installed.
+
+Run `arev setup console` to preview registration of the review plugin.
+`arev setup console --apply` writes the hash-pinned manifest to
+`$AGENTHUB_HOME/console/plugins/arev.json` and saves an undo receipt under
+`$AGENTHUB_HOME/setup/`. Run `arev setup console --undo` to remove the
+manifest while its contents still match the receipt.
 
 ## Running a review
 

@@ -212,6 +212,10 @@ Excluded inputs, secret-shaped text, contracts with withheld values, and
 text that needs sanitizing, such as CRLF, terminal escape sequences or
 hub headers, are skipped. The command reports counts and reasons on stderr.
 
+When a review is open in agent-console, matching copies can place head anchors
+and show short, plain-text excerpts. Missing or invalid copies leave their
+anchors unavailable.
+
 Copies hold unencrypted reviewed text in
 `$AGENTHUB_HOME/review/<project-id>/copies/<packet-id>/`. Delete that folder
 by hand to remove the copy without changing the ledger. A crash can leave a

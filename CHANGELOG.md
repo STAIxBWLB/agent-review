@@ -6,6 +6,10 @@
   imports, to keep eligible reviewed file bytes beside the ledger.
   [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
 
+- Agent-console uses verified kept copies to place head anchors and show
+  short excerpts in review details.
+  [Issue #77](https://github.com/STAIxBWLB/agent-review/issues/77)
+
 ## 0.4.1
 
 Fix two agent-console problems: a repository named `ledger.jsonl` was

@@ -131,6 +131,11 @@ function cliText(raw: unknown, max: number, field: string): string {
   return clean;
 }
 
+/** Validate the same rationale bytes for console preview and record creation. */
+export function consoleRationale(value: string): string {
+  return cliText(value, MAX_TEXT, "Rationale");
+}
+
 function oneOf<const T extends string>(raw: unknown, allowed: readonly T[], field: string): T {
   if (typeof raw !== "string" || !(allowed as readonly string[]).includes(raw)) {
     return refuse(`${field} must be ${allowed.map(value => `"${value}"`).join(" or ")}`, `set ${field} in the report and run arev record again`);
@@ -843,7 +848,7 @@ export function resolveFindingAt(file: string, id: string, options: Omit<Resolve
 
 function resolveFindingCore(id: string, options: ResolveOptions, read: () => LedgerEvent[],
   resolve: (head: string) => string, append: (event: Extract<LedgerEvent, { type: "resolve" }>) => void,
-  consoleRationale = false,
+  consoleRationaleRequired = false,
 ) {
   const { as, rationale, head: headFlag, pr } = options;
   const visibleId = shown(id) === "<withheld>" ? "<withheld>" : echoName(id);
@@ -852,7 +857,7 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
     throw new Refusal("accepted is the person's decision and is refused outside an interactive terminal", `run arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" from your own terminal`);
   }
   if (as === "accepted" && rationale === undefined) throw new Refusal("--as accepted needs --rationale", `pass --rationale "<what was accepted>"`);
-  if (as === "false_positive" && !consoleRationale && evidence.length === 0) {
+  if (as === "false_positive" && !consoleRationaleRequired && evidence.length === 0) {
     throw new Refusal("--as false_positive needs --evidence", `pass --evidence path:line (or the command output) that settles ${visibleId}`);
   }
   const events = read();
@@ -882,7 +887,7 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
     v: 1, type: "resolve", at: new Date().toISOString(), head, finding: id, as,
     ...(thread === undefined ? {} : { pr: thread }),
     ...(evidence.length ? { evidence } : {}),
-    ...(rationale === undefined ? {} : { rationale: cliText(rationale, MAX_TEXT, "--rationale") }),
+    ...(rationale === undefined ? {} : { rationale: consoleRationaleRequired ? consoleRationale(rationale) : cliText(rationale, MAX_TEXT, "--rationale") }),
   };
   append(event);
   return { finding: id, as, head, ...(thread === undefined ? {} : { pr: thread }), evidence,

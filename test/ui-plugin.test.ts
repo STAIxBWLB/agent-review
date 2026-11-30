@@ -391,3 +391,119 @@ test("obsolete detail links point back to Reviews and open nonblocking findings 
     });
   }
 });
+
+test("unreadable ancestor and nested symlink explain descendant detail and action failures", async () => {
+  const { home, file, record, open } = fixture();
+  const parent = join(home, "review", "aaa-parent");
+  const nested = join(parent, "team", "repo", "ledger.jsonl");
+  mkdirSync(dirname(nested), { recursive: true });
+  writeFileSync(nested, JSON.stringify(record) + "\n");
+  const provider = await open();
+  const inbox = { panel: "inbox", after: 0 };
+  const items = (await provider.snapshot(inbox)).items as InboxItem[];
+  const affected = items.find(item => item.project === "aaa-parent/team/repo")!;
+  const healthy = items.find(item => item.project === "github.com/sample/repo")!;
+  const inspect = async (cause: string) => {
+    const rows = (await provider.snapshot({ panel: "reviews", after: 0 })).rows;
+    expect(rows).toMatchObject([{ project: "aaa-parent", unavailable: true, message: expect.stringContaining(cause) }, { head }]);
+    expect((await provider.snapshot(inbox)).items).toMatchObject([
+      { project: "aaa-parent", group: "alert", detail: expect.stringContaining(cause) }, { id: healthy.id },
+    ]);
+    expect(await provider.snapshot({ panel: "reviews", after: 0, ...affected.link.params }))
+      .toMatchObject({ detail: { project: "aaa-parent", message: expect.stringContaining(cause) } });
+    expect(await provider.action({ action: "resolve.fixed", id: affected.id }, meta))
+      .toMatchObject({ ok: false, error: expect.stringContaining(`aaa-parent: ${cause}`) });
+  };
+
+  const readdir = fs.readdirSync;
+  const read = spyOn(fs, "readdirSync").mockImplementation(((path, options) => {
+    if (path === parent) throw Object.assign(new Error("injected unreadable ancestor"), { code: "EACCES" });
+    return Reflect.apply(readdir, fs, [path, options]);
+  }) as typeof fs.readdirSync);
+  try { await inspect("The review directory could not be read"); }
+  finally { read.mockRestore(); }
+
+  const outside = join(homeFixture(), "outside");
+  fs.renameSync(parent, outside);
+  symlinkSync(outside, parent);
+  await inspect("The review entry is a symlink");
+  const input = { action: "resolve.fixed", id: healthy.id };
+  const preview = await provider.action(input, meta);
+  if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+  expect(await provider.action({ ...input, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", head });
+  expect(readFileSync(join(outside, "team", "repo", "ledger.jsonl"), "utf8")).toBe(JSON.stringify(record) + "\n");
+});
+
+test("inbox time stays with an open finding across heads and resets after a settled finding returns", async () => {
+  const { home, file, record, open } = fixture();
+  const provider = await open();
+  expect((await firstItem(provider)).at).toBe(at);
+  const laterHead = "e".repeat(40), laterAt = "2026-12-01T00:00:00.000Z";
+  const next = { ...record, at: laterAt, record: { ...record.record, packet: {
+    ...record.record.packet, subject: { ...record.record.packet.subject, head: laterHead },
+  } } };
+  appendEventAt(file, next, { home });
+  expect((await firstItem(provider)).at).toBe(at);
+  appendEventAt(file, { v: 1, type: "resolve", at: laterAt, head: laterHead, pr: 7, finding: "bugs:evidence", as: "fixed" }, { home });
+  expect((await provider.snapshot({ panel: "inbox", after: 0 })).items).toEqual([]);
+  const reopenedAt = "2026-12-02T00:00:00.000Z";
+  appendEventAt(file, { ...next, at: reopenedAt }, { home });
+  expect((await firstItem(provider)).at).toBe(reopenedAt);
+});
+
+test("console rationale preview and confirmation use the same sanitized byte budget", async () => {
+  const { home, file, open } = fixture();
+  const provider = await open();
+  const input = { action: "resolve.accepted", id: (await firstItem(provider)).id };
+  const oversize = "--- from " + "a".repeat(2048 - "--- from ".length);
+  const answer = await provider.action({ ...input, reason: oversize }, meta);
+  expect(answer).toMatchObject({ ok: false, error: expect.stringContaining("exceeds 2048 UTF-8 bytes after framing") });
+  expect(JSON.stringify(answer)).not.toContain("--rationale");
+  const reason = oversize.slice(0, -2);
+  const preview = await provider.action({ ...input, reason }, meta);
+  if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+  expect(await provider.action({ ...input, reason, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", rationale: "> " + reason });
+});
+
+test("an unknown event leaves the project unavailable and mentions version compatibility", async () => {
+  const { file, open } = fixture();
+  const provider = await open();
+  const contents = JSON.stringify({ v: 1, type: "future.review.event", at }) + "\n";
+  appendFileSync(file, contents);
+  const { items } = await provider.snapshot({ panel: "inbox", after: 0 });
+  expect(items).toMatchObject([{ group: "alert", project: "github.com/sample/repo", detail: expect.stringContaining(
+    "may come from a different arev version. Use the arev version that wrote this ledger, then refresh Reviews",
+  ) }]);
+  expect(readFileSync(file, "utf8").endsWith(contents)).toBe(true);
+});
+
+test("Reviews list retains the gate chip and renders a separate same-family warning", async () => {
+  const { default: reviewPanel } = await import(new URL("../src/ui/panel.js", import.meta.url).href);
+  type Row = { sub: string; chip: { text: string; tone: string }; verbs: { text: string; tone: string }[] };
+  let rendered: unknown;
+  let snapshot!: (data: unknown) => void;
+  const panel = reviewPanel({
+    mount: { replaceChildren(value: unknown) { rendered = value; } },
+    onSnapshot(callback: (data: unknown) => void) { snapshot = callback; },
+    ui: {
+      notice: (text: string) => text,
+      rows: (rows: unknown[], render: (row: unknown) => Row) => rows.map(render),
+      row: (options: Row) => options,
+      chip: (text: string, tone: string) => ({ text, tone }),
+    },
+  });
+  panel.show();
+  const row = { head, project: "sample/repo", reviewer: "reviewer", model: "model", pr: 7, openBlocking: 0 };
+  snapshot({ rows: [
+    { ...row, gate: "pass", sameFamilyFallback: true },
+    { ...row, gate: "blocked", sameFamilyFallback: false },
+  ] });
+  expect(rendered).toMatchObject([
+    { chip: { text: "pass", tone: "ok" }, verbs: [{ text: "Same-family fallback", tone: "warn" }] },
+    { chip: { text: "blocked", tone: "err" }, verbs: [] },
+  ]);
+  const [fallback] = rendered as Row[];
+  expect(fallback?.sub).not.toContain("Same-family fallback");
+});

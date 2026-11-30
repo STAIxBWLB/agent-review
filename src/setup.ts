@@ -13,7 +13,7 @@
  * registrations, removed one at a time.
  */
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { EXIT } from "@staix/cli-output";
@@ -114,6 +114,20 @@ function attempt<T>(action: () => T, path: string, doing: string): T {
   }
 }
 
+/**
+ * Parse a receipt that has already been read. A parse failure is the receipt's content, not its access, so it gets
+ * its own refusal, and that refusal names only the path: the parser's message quotes the text, and a receipt can hold
+ * a host's whole configuration.
+ */
+function parseReceipt<T>(text: string, path: string): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Refusal(`the arev setup receipt at ${path} is not valid JSON`,
+      "restore an intact copy of the receipt, or inspect and remove the registration by hand and then remove the receipt");
+  }
+}
+
 /** One line per change `--apply` would make, plus what it cannot promise. */
 export function setupPreview(host: SetupHostName, hosts: Record<SetupHostName, SetupHost>): string[] {
   const target = hosts[host], { command, args } = launch();
@@ -211,13 +225,20 @@ function rollback(target: SetupHost, before: string | null, installed: readonly 
   return left;
 }
 
-interface ConsolePath { path: string; dev: number; ino: number }
+/**
+ * `dev` and `ino` are decimal strings read from a bigint stat: an inode above 2^53 - 1 rounds as a number, and two
+ * different inodes could then look the same to the check that decides what `--undo` and rollback remove. Bun returns
+ * bigint stat values as signed 64-bit integers, so a value of 2^63 or more is negative: still exact and distinct, and
+ * stored and compared in that same signed form.
+ */
+interface ConsolePath { path: string; dev: string; ino: string }
 type ConsoleReceipt = Pick<Receipt, "v" | "host" | "config"> & { created: ConsolePath[] };
 
-const consolePath = (path: string, { dev, ino }: { dev: number; ino: number }): ConsolePath => ({ path, dev, ino });
+const consolePath = (path: string, { dev, ino }: { dev: bigint; ino: bigint }): ConsolePath => ({ path, dev: String(dev), ino: String(ino) });
+const DECIMAL = /^(?:0|-?[1-9][0-9]*)$/;
 const sameConsolePath = ({ path, dev, ino }: ConsolePath): boolean => {
-  const entry = consoleEntry(path);
-  return entry?.dev === dev && entry.ino === ino;
+  const entry = consoleEntry(path, true);
+  return entry !== undefined && String(entry.dev) === dev && String(entry.ino) === ino;
 };
 
 function removeConsoleDirectories(created: ConsolePath[]): void {
@@ -230,9 +251,11 @@ function removeConsoleDirectories(created: ConsolePath[]): void {
 
 const TARGET_NAMES = [...HOST_NAMES, "console"] as const;
 
-function consoleEntry(path: string) {
+function consoleEntry(path: string): Stats | undefined;
+function consoleEntry(path: string, bigint: true): BigIntStats | undefined;
+function consoleEntry(path: string, bigint = false): Stats | BigIntStats | undefined {
   return attempt(() => {
-    try { return lstatSync(path); }
+    try { return bigint ? lstatSync(path, { bigint: true }) : lstatSync(path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
@@ -252,7 +275,7 @@ function consoleDirectory(path: string, secure = false): void {
     throw new Refusal(`${path} is group- or world-writable`, `run chmod 700 ${quoted}, then retry arev setup console`);
   }
   if (secure && typeof process.getuid === "function" && entry.uid !== process.getuid()) {
-    throw new Refusal(`${path} is owned by another user`, "select a console plugin directory owned by the current user and retry");
+    throw new Refusal(`${path} is owned by another user`, "point AGENTHUB_HOME to a home whose console plugin directory belongs to the current user, then retry");
   }
 }
 
@@ -282,10 +305,11 @@ function setupConsole(mode: "preview" | "apply" | "undo"): number {
       throw new Refusal(`there is no regular arev setup receipt at ${receipt}`,
         "run arev setup console --apply first, or manage the manifest by hand");
     }
-    const saved = attempt(() => JSON.parse(readFileSync(receipt, "utf8")) as ConsoleReceipt, receipt, "read the receipt in");
+    const saved = parseReceipt<ConsoleReceipt>(attempt(() => readFileSync(receipt, "utf8"), receipt, "read the receipt in"), receipt);
     if (saved?.v !== 2 || saved.host !== "console" || saved.config?.path !== manifest || saved.config.before !== null ||
         typeof saved.config.after !== "string" || !Array.isArray(saved.created) || saved.created.some(dir =>
-          !dir || !removable.has(dir.path) || !Number.isSafeInteger(dir.dev) || !Number.isSafeInteger(dir.ino))) {
+          !dir || !removable.has(dir.path) || typeof dir.dev !== "string" || !DECIMAL.test(dir.dev) ||
+          typeof dir.ino !== "string" || !DECIMAL.test(dir.ino))) {
       throw new Refusal(`the arev setup receipt at ${receipt} does not match this registration`,
         "inspect the receipt and manifest before removing the registration by hand");
     }
@@ -303,7 +327,7 @@ function setupConsole(mode: "preview" | "apply" | "undo"): number {
 
   if (manifestEntry || receiptEntry) {
     throw new Refusal(`${manifestEntry ? manifest : receipt} already exists, and arev setup will not overwrite it`,
-      receiptEntry ? "run arev setup console --undo or inspect the existing receipt"
+      receiptEntry ? "to register a new version after an upgrade, run arev setup console --undo and then arev setup console --apply; otherwise inspect the existing receipt"
         : "move the existing manifest aside or keep managing it by hand");
   }
   const source = join(import.meta.dir, "ui", "plugin.ts");
@@ -314,7 +338,7 @@ function setupConsole(mode: "preview" | "apply" | "undo"): number {
   const writeExclusive = (path: string, bytes: string) => attempt(() => {
     const fd = openSync(path, "wx", 0o600);
     try {
-      written.push(consolePath(path, fstatSync(fd)));
+      written.push(consolePath(path, fstatSync(fd, { bigint: true })));
       writeFileSync(fd, bytes);
     } finally { closeSync(fd); }
   }, path, "write");
@@ -322,7 +346,7 @@ function setupConsole(mode: "preview" | "apply" | "undo"): number {
     for (const dir of new Set([...missingDirectories(plugins), ...missingDirectories(setupDir)])) {
       attempt(() => {
         mkdirSync(dir, { mode: 0o700 });
-        created.push(consolePath(dir, lstatSync(dir)));
+        created.push(consolePath(dir, lstatSync(dir, { bigint: true })));
       }, dir, "create");
     }
     writeExclusive(manifest, after);
@@ -370,7 +394,7 @@ export function setupCommand(cwd: string, args: readonly string[]): number {
         throw new Refusal(`there is no arev setup receipt for ${name} at ${target.config}`,
           `run arev setup ${name} --apply first, or edit ${target.config} by hand`);
       }
-      const saved = attempt(() => JSON.parse(stored) as Receipt, receipt, "read the arev setup receipt in");
+      const saved = parseReceipt<Receipt>(stored, receipt);
       const current = readOrNull(saved.config.path);
       // Undo puts `before` back only over the bytes this install wrote: anything else is somebody's later work.
       if (current !== saved.config.after && current !== saved.config.before) {
@@ -417,7 +441,7 @@ export function setupCommand(cwd: string, args: readonly string[]): number {
     // later undo would restore the registration instead of removing it.
     const existing = readOrNull(receipt);
     if (existing !== null) {
-      const applied = attempt(() => JSON.parse(existing) as Receipt, receipt, "read the arev setup receipt in");
+      const applied = parseReceipt<Receipt>(existing, receipt);
       if (readOrNull(target.config) === applied.config.after) {
         throw new Refusal(`${target.config} already registers ${SERVER} through arev setup`,
           `run arev setup ${name} --undo to take it back out, or edit the entry by hand`);

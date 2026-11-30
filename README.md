@@ -216,6 +216,11 @@ Run `arev setup console` to preview registration of the review plugin.
 `$AGENTHUB_HOME/setup/`. Run `arev setup console --undo` to remove the
 manifest while its contents still match the receipt.
 
+The manifest pins the plugin's path and hash, and `--apply` never overwrites an
+existing registration. After each upgrade of arev, run
+`arev setup console --undo` and then `arev setup console --apply` to register
+the new version.
+
 ## Running a review
 
 Run `arev run --pr N --implementer ID` to select a reviewer, export the packet

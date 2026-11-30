@@ -265,13 +265,14 @@ to `release.yml`, and allow `npm publish`. Validate a new connection by
 publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 - From the verified release commit on `main`, create and push the tag that
-  matches `package.json`. For 0.3.0, run
-  `git tag -a v0.3.0 -m "v0.3.0"` and `git push origin v0.3.0`.
+  matches `package.json`. For 0.4.0, run
+  `git tag -a v0.4.0 -m "v0.4.0"` and `git push origin v0.4.0`.
 - Confirm the **Release** workflow succeeded and check the published version
-  with `npm view @staix/agent-review@0.3.0 version`. The workflow checks
+  with `npm view @staix/agent-review@0.4.0 version`. The workflow checks
   ancestry, version, tests and package contents before publishing via OIDC.
 
 Release notes for
+[v0.4.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.4.0.md),
 [v0.3.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.3.0.md),
 [v0.2.0](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.2.0.md),
 [v0.1.1](https://github.com/STAIxBWLB/agent-review/blob/main/docs/releases/v0.1.1.md)

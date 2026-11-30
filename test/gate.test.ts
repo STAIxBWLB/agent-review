@@ -239,6 +239,30 @@ test("a 64-hex commit head in a SHA-256 repository keeps the commit path (#74)",
     open: [`no record for head ${head}; run arev record with the report for this head`] });
 });
 
+test("an unresolved 64-hex head in a SHA-256 repository names both causes, exits 1 and writes nothing (#74 AC3)", () => {
+  const root = temp("arev-gate-sha256-unresolved-");
+  const repo = join(root, "repo"), home = join(root, "agenthub");
+  mkdirSync(repo);
+  gitOut(repo, ["init", "-q", "--object-format=sha256", "-b", "main"]);
+  gitOut(repo, ["remote", "add", "origin", "https://github.com/owner/repo.git"]);
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  gitOut(repo, ["add", "a.txt"]);
+  gitOut(repo, ["-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "head"]);
+  gitOut(repo, ["update-ref", "refs/remotes/origin/main", gitOut(repo, ["rev-parse", "HEAD"]).trim()]);
+  const missing = "b".repeat(64);
+  const before = existsSync(ledgerPath(repo, { home })) ? readFileSync(ledgerPath(repo, { home }), "utf8") : undefined;
+  const result = run(repo, { AGENTHUB_HOME: home }, "gate", "--head", missing);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`head ${missing} may be a file-set head with no recorded review, or a commit that has not been fetched`);
+  expect(result.stderr).toContain("arev packet --files ...");
+  expect(result.stderr).toContain("arev record <report.json>");
+  expect(result.stderr).toContain("fetch the missing history and retry");
+  expect(result.stdout).toBe("");
+  const after = existsSync(ledgerPath(repo, { home })) ? readFileSync(ledgerPath(repo, { home }), "utf8") : undefined;
+  expect(after).toBe(before);
+  expect(gating(repo, home)).toEqual([]);
+});
+
 test("an open blocking finding fails the gate by name until a disposition settles it", () => {
   const { repo, base, head } = fixture();
   const subject: Subject = { kind: "range", base, head, mergeBase: base };

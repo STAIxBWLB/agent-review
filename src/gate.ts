@@ -153,6 +153,13 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
   // so a head that resolves to a commit keeps the commit path.
   if (!recordEvent && head.length === 64 && !events.some(event => namesHead(event, head)) &&
       reviewGit(cwd, ["cat-file", "-e", `${head}^{commit}`]).status !== 0) {
+    // A SHA-256 repository's commits are 64-hex as well, so there an unresolved head may also be a commit not fetched yet:
+    // the value alone cannot say which, so the refusal names both causes. A SHA-1 repository keeps the file-set message.
+    const format = reviewGit(cwd, ["rev-parse", "--show-object-format"]);
+    if (format.status === 0 && format.stdout.trim() === "sha256") {
+      throw new Refusal(`head ${head} may be a file-set head with no recorded review, or a commit that has not been fetched`,
+        "build the packet with `arev packet --files ...` and record its report with `arev record <report.json>`, or fetch the missing history and retry");
+    }
     throw new Refusal(`no review is recorded for file-set head ${head}`,
       "build the packet with `arev packet --files ...`, then record its report with `arev record <report.json>`");
   }

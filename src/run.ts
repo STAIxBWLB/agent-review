@@ -80,6 +80,17 @@ function reviewerPrompt(out: string, checkout: string, packet: ReviewPacket, has
     "```",
     "Each finding needs a semantic id, term (bugs, security or compliance), severity (blocking or advisory),",
     "disposition (open, fixed or false_positive), origin (introduced, pre_existing or indeterminate), and text.",
+    "Finding format example (do not copy into the report):",
+    JSON.stringify({
+      id: "bugs:missing-input-check", term: "bugs", severity: "blocking", disposition: "open",
+      origin: "introduced", text: "The handler dereferences the input before checking it.",
+      path: "example.ts",
+      anchor: { path: "example.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] },
+    }),
+    "path and anchor are optional. If both are present, path must match anchor.path.",
+    "Put line numbers only in anchor.selectors using lineRange. Omit anchor when the line is unknown.",
+    "The only other optional fields are evidence (an array of strings) and rationale. false_positive requires evidence.",
+    "An unknown field such as line makes arev refuse the whole report.",
   ].join("\n");
 }
 

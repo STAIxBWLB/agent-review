@@ -163,6 +163,22 @@ test("a report that states accepted is refused from any caller, and false_positi
     .findings[0]?.evidence).toEqual(["src/a.ts:12"]);
 });
 
+test("a finding with a top-level line is refused", () => {
+  expect(() => parseReviewRecord(reportFor(HEAD, { findings: [finding({ line: 12 })] }), options))
+    .toThrow("findings[0] has an unknown field (line)");
+});
+
+test("the review skill's finding example matches the record format", () => {
+  const skill = readFileSync(new URL("../skills/arev-review/SKILL.md", import.meta.url), "utf8");
+  const example = skill.match(/^ +`(\{[^\n]+\})`$/m)?.[1];
+  expect(example).toBeDefined();
+  const report = reportFor(HEAD, { findings: [JSON.parse(example!)], verdict: "changes_requested" });
+  expect(parseReviewRecord(report, options).findings[0]).toMatchObject({
+    path: "src/a.ts",
+    anchor: { path: "src/a.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] },
+  });
+});
+
 test("an anchor must be valid and name the same path as its finding", () => {
   const anchor = { path: "src/a.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 1, endLine: 2 }] };
   const stored = parseReviewRecord(reportFor(HEAD, { findings: [finding({ path: "src/a.ts", anchor })] }), options).findings[0];

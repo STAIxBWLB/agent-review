@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `arev run` prompt and review skill show how to give a finding's location
+  with an optional path and line-range anchor.
+  [Issue #96](https://github.com/STAIxBWLB/agent-review/issues/96)
+
 ## 0.5.0
 
 Keep copies of reviewed files on request, and use them to show in

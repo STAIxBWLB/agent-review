@@ -1,0 +1,303 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ActionMeta, ActionResult, ConsolePlugin, InboxItem, InboxVerb } from "@staix/agent-console/contract";
+import { anchorStatus, reviewAnchorContractProblems } from "../anchor.ts";
+import { deniedReportPath } from "../deny.ts";
+import { frame, sanitize } from "../frame.ts";
+import {
+  Refusal, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
+  type LedgerEvent,
+} from "../ledger.ts";
+import { ledgerEventsView, resolveFindingAt } from "../record.ts";
+
+type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
+type Finding = ReturnType<typeof ledgerEventsView>["findings"][number];
+const dispositions = ["fixed", "false_positive", "accepted"] as const;
+type Disposition = typeof dispositions[number];
+const labels = { fixed: "Mark fixed", false_positive: "Mark false positive", accepted: "Accept finding" };
+const verbs: InboxVerb[] = dispositions.map(as => ({
+  id: `resolve.${as}`, label: labels[as], destructive: true, ...(as === "fixed" ? {} : { reason: "required" }),
+}));
+const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const safe = (value: string): string => withholdSecrets(sanitize(value)).text;
+const safePath = (path: string): string => deniedReportPath(path) ? "<withheld>" : safe(path);
+const prose = (value: string): string => withholdSecrets(frame(safe(value))).text;
+
+type ProjectLedger = { project: string } & ({ file: string; error?: never } | { error: Refusal; file?: never });
+const reviewRootProject = ".";
+
+function projectLedgers(review: string): ProjectLedger[] {
+  const files: ProjectLedger[] = [];
+  const pending = [{ dir: review, parts: [] as string[] }];
+  while (pending.length) {
+    const { dir, parts } = pending.pop()!;
+    const project = parts.join("/") || reviewRootProject;
+    let exists = false;
+    try {
+      if (!lstatSync(dir).isDirectory()) {
+        throw new Refusal("The review directory must be a real directory, not a symlink or another file type.",
+          "Use a real directory under AGENTHUB_HOME/review and refresh Reviews.");
+      }
+      exists = true;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.name === "ledger.jsonl" && parts.length) {
+          files.push({ file: path, project });
+        } else if (entry.isDirectory()) {
+          pending.push({ dir: path, parts: [...parts, entry.name] });
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!exists && project === reviewRootProject && code === "ENOENT") continue;
+      files.push({ project, error: error instanceof Refusal ? error : new Refusal(
+        code === "ENOENT" ? "The review directory disappeared during discovery." : "The review directory could not be read.",
+        "Check that the directory exists and is readable, then refresh Reviews.",
+      ) });
+    }
+  }
+  return files.sort((a, b) => a.project.localeCompare(b.project));
+}
+
+function latestRecords(events: LedgerEvent[]): RecordEvent[] {
+  const records = new Map<string, RecordEvent>();
+  for (const event of events) {
+    if (event.type !== "record") continue;
+    const { head, pr } = event.record.packet.subject;
+    records.set(hash([head, pr]), event);
+  }
+  return [...records.values()];
+}
+
+const threadKey = ({ pr, head }: RecordEvent["record"]["packet"]["subject"]): number | string => pr ?? head;
+
+function newestByThread(events: LedgerEvent[]): Map<number | string, RecordEvent> {
+  const records = new Map<number | string, RecordEvent>();
+  for (const event of events) {
+    if (event.type === "record") records.set(threadKey(event.record.packet.subject), event);
+  }
+  return records;
+}
+
+const projectKey = (project: string): string => hash(project);
+const findingKey = (reviewKey: string, id: string): string => reviewKey + ":" + hash(id);
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isHead = (value: unknown): boolean => isText(value) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+const isPr = (value: unknown): boolean => value === undefined || (Number.isSafeInteger(value) && Number(value) > 0);
+
+function validEvent(event: LedgerEvent): boolean {
+  if (!event || event.v !== 1 || !isText(event.at) || !Number.isFinite(Date.parse(event.at))) return false;
+  const validPacket = (packet: RecordEvent["record"]["packet"] | undefined): boolean =>
+    !!packet && isText(packet.id) && isHead(packet.subject?.head) && isPr(packet.subject?.pr);
+  switch (event.type) {
+    case "packet": return validPacket(event.packet);
+    case "record": {
+      const { packet, reviewer, coverage, findings } = event.record ?? {};
+      return isText(event.id) && validPacket(packet) && !!reviewer && isText(reviewer.id) &&
+        isText(reviewer.modelFamily) && (reviewer.model === undefined || isText(reviewer.model)) &&
+        typeof reviewer.sameFamilyFallback === "boolean" &&
+        Array.isArray(coverage?.reviewed) && coverage.reviewed.every(isText) &&
+        Array.isArray(coverage?.skipped) && coverage.skipped.every(item => isText(item?.path) && isText(item?.reason)) &&
+        Array.isArray(findings) && findings.every(finding => !!finding && isText(finding.id) &&
+          (finding.severity === "blocking" || finding.severity === "advisory") &&
+          (finding.disposition === "open" || dispositions.includes(finding.disposition)) &&
+          (finding.path === undefined || isText(finding.path)) && isText(finding.text));
+    }
+    case "resolve":
+      return isHead(event.head) && isPr(event.pr) && isText(event.finding) && dispositions.includes(event.as);
+    case "gate": return isHead(event.head) && typeof event.ok === "boolean";
+    case "post": return isHead(event.head) && isText(event.record) && event.status === "success";
+    case "evidence.attached": return isHead(event.head) && isText(event.packetId) && isText(event.findingId);
+    default: return false;
+  }
+}
+
+function unavailableProject(project: string, error: unknown, at: string) {
+  const key = projectKey(project);
+  const name = project === reviewRootProject ? "Review home" : safe(project);
+  const cause = error instanceof Refusal ? safe(error.message) : "The review ledger could not be read or projected.";
+  const next = error instanceof Refusal && !error.next.includes("selected project")
+    ? safe(error.next) : "Inspect this project's ledger.jsonl under AGENTHUB_HOME/review and refresh Reviews.";
+  const message = `${name}: ${cause} ${next}`;
+  return {
+    key, project: name, unavailable: true as const, message,
+    alert: { id: key, project: name, group: "alert", kind: "ledger-unavailable",
+      title: `${name} unavailable`, detail: message, at, verbs: [], link: { panel: "reviews", params: { key } } } satisfies InboxItem,
+  };
+}
+
+function gateStatus(events: LedgerEvent[], event: RecordEvent): "pass" | "blocked" | "stale" {
+  const { head, pr, mergeBase, kind } = event.record.packet.subject;
+  const index = events.findLastIndex(item => item.type === "gate" && item.head === head && item.record === event.id);
+  const gate = events[index];
+  if (gate?.type !== "gate" || index < events.lastIndexOf(event) || gate.base !== (kind === "file-set" ? undefined : mergeBase)) return "stale";
+  const changed = events.slice(index + 1).some(item => {
+    if (item.type === "evidence.attached") return item.head === head && item.packetId === event.record.packet.id;
+    const subject = item.type === "record" ? item.record.packet.subject : item.type === "resolve" ? item : undefined;
+    return subject !== undefined && subject.pr === pr && (pr !== undefined || subject.head === head);
+  });
+  return changed ? "stale" : gate.ok ? "pass" : "blocked";
+}
+
+function findingDetails(finding: Finding, key: string) {
+  const anchor = finding.anchor && reviewAnchorContractProblems(finding.anchor).length === 0 ? finding.anchor : undefined;
+  const path = finding.path ?? anchor?.path;
+  return {
+    key: findingKey(key, finding.id), id: safe(finding.id), severity: finding.severity,
+    disposition: finding.disposition, ...(path === undefined ? {} : { path: safePath(path) }),
+    ...(finding.text === undefined ? {} : { text: prose(finding.text) }),
+    ...(anchor === undefined ? {} : {
+      anchorStatus: anchorStatus(anchor, { state: "unavailable", path: anchor.path, side: anchor.side ?? "head" }).status,
+    }),
+  };
+}
+
+function projectRow(project: string, event: RecordEvent, events: LedgerEvent[]) {
+  const { head, pr } = event.record.packet.subject;
+  const key = projectKey(project) + ":" + hash([head, pr]);
+  const view = ledgerEventsView(events, head, pr ?? "none", { includeSettled: true });
+  const reviewer = event.record.reviewer;
+  return {
+    key, view,
+    row: { key, project: safe(project), head: safe(head), pr, reviewer: safe(reviewer.id),
+      model: safe(reviewer.model ?? reviewer.modelFamily), sameFamilyFallback: reviewer.sameFamilyFallback,
+      openBlocking: view.openBlocking.length, gate: gateStatus(events, event) },
+  };
+}
+
+function disposition(input: { action: string } & Record<string, unknown>): Disposition | undefined {
+  return dispositions.find(as => input.action === `resolve.${as}` || (input.action === "resolve" && input.as === as));
+}
+
+function person(meta?: ActionMeta): meta is ActionMeta {
+  return !!meta && meta.via === "console" && meta.actor?.kind === "person" && meta.actor.id === meta.identity &&
+    typeof meta.identity === "string" && !!meta.identity.trim() && !secretShaped(meta.identity);
+}
+
+const fail = (error: string): ActionResult => ({ ok: false, error });
+const plugin: ConsolePlugin = {
+  manifest: {
+    api: 1, tool: "arev", version: "1", title: "Agent Review",
+    panels: [{ id: "reviews", title: "Reviews" }],
+    capabilities: { actions: ["resolve", ...verbs.map(verb => verb.id)], confirm: true, multiProject: true, inbox: true },
+  },
+  async open({ home }) {
+    const review = join(reviewHome(home), "review");
+    const key = randomBytes(32);
+    const firstErrorAt = new Map<string, string>();
+    function load({ file, project, error: discoveryError }: ProjectLedger) {
+      try {
+        if (discoveryError !== undefined) throw discoveryError;
+        const { events, revision } = readLedgerSnapshotAt(file, { home });
+        const invalid = events.findIndex(event => !validEvent(event));
+        if (invalid !== -1) {
+          throw new Refusal(`Ledger event ${invalid + 1} has an unexpected shape.`,
+            "Inspect this project's ledger.jsonl under AGENTHUB_HOME/review and refresh Reviews.");
+        }
+        const newest = newestByThread(events);
+        const reviews = latestRecords(events).map(event => {
+          const { key, row, view } = projectRow(project, event, events);
+          const eligible = newest.get(threadKey(event.record.packet.subject)) === event;
+          const { reviewed, skipped } = event.record.coverage;
+          const findings = view.findings.map(finding => ({
+            ...findingDetails(finding, key), blocking: view.openBlocking.includes(finding.id),
+            canResolve: eligible && finding.disposition === "open",
+          }));
+          return { event, eligible, view, row, detail: { ...row, coverage: {
+            reviewed: reviewed.map(safePath),
+            skipped: skipped.map(({ path, reason }) => ({ path: safePath(path), reason: safe(reason) })),
+          }, findings } };
+        });
+        firstErrorAt.delete(project);
+        return { file, events, revision, reviews };
+      } catch (error) {
+        const at = firstErrorAt.get(project) ?? new Date().toISOString();
+        firstErrorAt.set(project, at);
+        return { unavailable: unavailableProject(project, error, at) };
+      }
+    }
+
+    return {
+      assets: { js: readFileSync(new URL("./panel.js", import.meta.url), "utf8") },
+      async snapshot(input) {
+        const rows = [], items: InboxItem[] = [];
+        const target = typeof input.key === "string" ? input.key : undefined;
+        for (const ledger of projectLedgers(review)) {
+          if (target !== undefined && ledger.project !== reviewRootProject && target.split(":")[0] !== projectKey(ledger.project)) continue;
+          const result = load(ledger);
+          if (result.unavailable) {
+            const { alert, ...row } = result.unavailable;
+            if (target !== undefined) return { detail: row };
+            rows.push(row);
+            items.push(alert);
+            continue;
+          }
+          for (const { event, eligible, view, row, detail } of result.reviews) {
+            if (input.panel === "reviews") {
+              if (target === row.key) return { detail };
+              rows.push(row);
+            } else if (input.panel === "inbox" && eligible) {
+              for (const raw of view.findings) {
+                if (!view.openBlocking.includes(raw.id)) continue;
+                const finding = findingDetails(raw, row.key);
+                const started = result.events.find(item => item.type === "record" &&
+                  threadKey(item.record.packet.subject) === threadKey(event.record.packet.subject) &&
+                  item.record.findings.some(reported => reported.id === raw.id));
+                items.push({ id: finding.key, kind: "blocking-finding", group: "review", title: finding.id,
+                  detail: finding.text, actor: row.reviewer, project: row.project, at: started?.at ?? event.at,
+                  verbs, link: { panel: "reviews", params: { key: row.key } } });
+              }
+            }
+          }
+        }
+        if (input.panel === "inbox") return { items };
+        if (target !== undefined) return { detail: {
+          unavailable: true, message: "This review is no longer available. Go back to Reviews and choose a recorded head.",
+        } };
+        return { rows };
+      },
+      async action(input, meta) {
+        const as = disposition(input);
+        if (!as || typeof input.id !== "string") return fail("Choose a finding and disposition from Reviews.");
+        if (!person(meta)) return fail("A verified person is required. Open the review in an authenticated console session.");
+        const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+        if (as !== "fixed" && !reason) return fail("This disposition requires a rationale. Enter a reason and preview it again.");
+        if (Buffer.byteLength(reason) > 2048 || secretShaped(reason) || secretShaped(frame(reason))) {
+          return fail("The rationale is too long or matches a secret pattern. Shorten it or remove the sensitive value.");
+        }
+        try {
+          for (const ledger of projectLedgers(review)) {
+            if (ledger.project !== reviewRootProject && input.id.split(":")[0] !== projectKey(ledger.project)) continue;
+            const result = load(ledger);
+            if (result.unavailable) return fail(result.unavailable.message);
+            const { file, revision } = result;
+            for (const { event, eligible, row, view } of result.reviews) {
+              const finding = view.findings.find(item => findingKey(row.key, item.id) === input.id);
+              if (!finding || finding.disposition !== "open") continue;
+              if (!eligible) return fail("This review head is older than the latest record in its thread. Open the latest review to resolve the finding.");
+              const { head, pr } = event.record.packet.subject;
+              const fingerprint = createHmac("sha256", key)
+                .update(JSON.stringify([input.id, as, reason, meta.identity, meta.node, revision])).digest("hex");
+              if (input.confirmed !== true) {
+                return { ok: false, needsConfirm: true, fingerprint, verb: labels[as],
+                  preview: [`${labels[as]}: ${safe(finding.id)}`, `Head ${safe(head)}`,
+                    ...(reason ? [prose(reason)] : [])] };
+              }
+              if (input.fingerprint !== fingerprint) return fail("The ledger or disposition changed after preview. Refresh the review and preview it again.");
+              resolveFindingAt(file, finding.id, { home, head, pr: pr ?? "none", as, actor: meta.identity,
+                confirmed: true, revision, ...(reason ? { rationale: reason } : {}) });
+              return { ok: true, message: "Finding disposition recorded." };
+            }
+          }
+          return fail("The finding is no longer open in this review. Refresh Reviews and choose an open finding.");
+        } catch (error) {
+          return error instanceof Refusal ? fail(`${safe(error.message)} ${safe(error.next)}`)
+            : fail("The review ledger could not be read or updated. Check the project ledger under review home and retry.");
+        }
+      },
+    };
+  },
+};
+export default plugin;

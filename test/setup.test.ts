@@ -248,7 +248,7 @@ test("undo retains its receipt when a skill file cannot be removed, then succeed
   expect(receipts()).toEqual([]);
 });
 
-test("console preview, apply and undo create only a verified plugin and its receipt", async () => {
+test("console preview, apply and undo write a hash-pinned plugin and its receipt", async () => {
   const dir = join(state, "console", "plugins");
   const file = join(dir, "arev.json");
   expect(setupCommand(home, ["console"])).toBe(0);
@@ -264,10 +264,16 @@ test("console preview, apply and undo create only a verified plugin and its rece
   expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   expect(receipts()).toHaveLength(1);
   expect(readdirSync(home)).toEqual([]);
-  const { scanPlugins } = await import(join(dirname(Bun.resolveSync("@staix/agent-console/contract", import.meta.dir)), "plugins.ts"));
+  const { replaceableBy, scanPlugins } = await import(join(dirname(Bun.resolveSync("@staix/agent-console/contract", import.meta.dir)), "plugins.ts"));
   const scan = scanPlugins(state);
   expect(scan.error).toBeUndefined();
-  expect(scan.entries).toMatchObject([{ tool: "arev", status: "verified", module, sha256 }]);
+  // A shared checkout can fail the package trust check even when the registration and its permissions are correct.
+  const trustProblem = replaceableBy(module);
+  if (typeof trustProblem === "string" && / (?:is writable by others|is owned by another user)$/.test(trustProblem)) {
+    expect(scan.entries).toMatchObject([{ tool: "arev", status: "invalid", module, reason: trustProblem }]);
+  } else {
+    expect(scan.entries).toMatchObject([{ tool: "arev", status: "verified", module, sha256 }]);
+  }
 
   expect(setupCommand(home, ["console", "--undo"])).toBe(0);
   expect(readdirSync(state)).toEqual([]);
@@ -342,4 +348,25 @@ test("console undo preserves populated and replaced directories", () => {
   expect(existsSync(dir)).toBe(true);
   expect(readdirSync(dir)).toEqual([]);
   expect(readFileSync(join(old, "arev.json"))).toEqual(original);
+});
+
+test("console refuses symlinked registration and receipt directories with guidance", () => {
+  const elsewhere = join(home, "outside");
+  mkdirSync(elsewhere);
+  for (const name of ["console", "setup"]) {
+    const target = join(state, name);
+    fs.symlinkSync(elsewhere, target);
+    const stderr = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(setupCommand(home, ["console", "--apply"])).toBe(1);
+      const message = stderr.mock.calls.flat().join("\n");
+      expect(message).toContain("real directory, not a symlink");
+      expect(message).toContain("point AGENTHUB_HOME");
+      expect(readdirSync(elsewhere)).toEqual([]);
+    } finally {
+      stderr.mockRestore();
+      fs.unlinkSync(target);
+    }
+  }
+  expect(readdirSync(state)).toEqual([]);
 });

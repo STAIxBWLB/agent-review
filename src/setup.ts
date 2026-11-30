@@ -244,7 +244,8 @@ function consoleDirectory(path: string, secure = false): void {
   const entry = consoleEntry(path);
   if (!entry) return;
   if (!entry.isDirectory()) {
-    throw new Refusal(`${path} is not a directory`, "select a real setup directory under AGENTHUB_HOME and retry");
+    throw new Refusal(`${path} must be a real directory, not a symlink or another file type`,
+      "replace the path with a real directory, or point AGENTHUB_HOME to a home with a real directory there");
   }
   if (secure && (entry.mode & 0o022) !== 0) {
     const quoted = "'" + path.replaceAll("'", "'\"'\"'") + "'";

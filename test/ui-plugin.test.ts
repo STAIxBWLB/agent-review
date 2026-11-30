@@ -507,3 +507,91 @@ test("Reviews list retains the gate chip and renders a separate same-family warn
   const [fallback] = rendered as Row[];
   expect(fallback?.sub).not.toContain("Same-family fallback");
 });
+
+/** A fixture ledger moved to a repository named `owner/name` under github.com. */
+function projectFixture(home: string, owner: string, name: string) {
+  const made = fixture(home);
+  const file = join(home, "review", "github.com", owner, name, "ledger.jsonl");
+  mkdirSync(dirname(file), { recursive: true });
+  fs.renameSync(made.file, file);
+  return { ...made, file };
+}
+
+test("a repository named ledger.jsonl is its own project in Reviews, the inbox, detail and dispositions (#87 AC1)", async () => {
+  const home = homeFixture();
+  const named = projectFixture(home, "o", "ledger.jsonl");
+  const plain = projectFixture(home, "o", "plain");
+  rmSync(join(home, "review", "github.com", "sample"), { recursive: true, force: true });
+  const provider = await plugin.open({ home, log() {} });
+  const { rows } = await provider.snapshot({ panel: "reviews", after: 0 });
+  expect(rows).toHaveLength(2);
+  expect(rows).toMatchObject([
+    { project: "github.com/o/ledger.jsonl", head, openBlocking: 1 },
+    { project: "github.com/o/plain", head, openBlocking: 1 },
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("unavailable");
+  expect((rows as { project: string }[]).map(row => row.project)).not.toContain("github.com/o");
+  const items = (await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[];
+  expect(items.map(item => item.project).sort()).toEqual(["github.com/o/ledger.jsonl", "github.com/o/plain"]);
+  const item = items.find(entry => entry.project === "github.com/o/ledger.jsonl")!;
+  const detail = await provider.snapshot({ panel: item.link.panel, after: 0, ...item.link.params });
+  expect(detail.detail).toMatchObject({ findings: [{ id: "bugs:evidence", disposition: "open" }] });
+  const payload = { action: "resolve.accepted", id: item.id, reason: "Reviewed the impact." };
+  const preview = await provider.action(payload, meta);
+  if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+  expect(await provider.action({ ...payload, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+  expect(readLedgerAt(named.file, { home }).at(-1)).toMatchObject({ type: "resolve", finding: "bugs:evidence", as: "accepted" });
+  expect(readLedgerAt(plain.file, { home }).at(-1)).toMatchObject({ type: "gate" });
+  expect(((await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[]).map(entry => entry.project))
+    .toEqual(["github.com/o/plain"]);
+});
+
+test("a symlink named ledger.jsonl is still refused and not followed (#87 AC2)", async () => {
+  const home = homeFixture();
+  const outside = fixture().file;
+  const before = readFileSync(outside, "utf8");
+  const link = join(home, "review", "github.com", "o", "linked", "ledger.jsonl");
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(outside, link);
+  const provider = await plugin.open({ home, log() {} });
+  expect(await provider.snapshot({ panel: "reviews", after: 0 })).toMatchObject({ rows: [
+    { project: "github.com/o/linked", unavailable: true, message: expect.stringContaining("inside review home") },
+  ] });
+  expect(JSON.stringify(await provider.snapshot({ panel: "inbox", after: 0 }))).not.toContain("Explain the source");
+  expect(readFileSync(outside, "utf8")).toBe(before);
+});
+
+/** Each case reports one finding in order: [severity, time, head]; the expected inbox time, or undefined if not listed. */
+const t1 = "2026-11-30T01:00:00.000Z", t2 = "2026-11-30T02:00:00.000Z", t3 = "2026-11-30T03:00:00.000Z";
+const otherHead = "e".repeat(40);
+const inboxTimeCases: [string, ["blocking" | "advisory", string, string][], string | undefined][] = [
+  ["blocking at t2 only", [["blocking", t2, head]], t2],
+  ["blocking at t1, blocking at t2", [["blocking", t1, head], ["blocking", t2, otherHead]], t1],
+  ["advisory at t1 only", [["advisory", t1, head]], undefined],
+  ["advisory at t1, blocking at t2, new head (#88 AC1)", [["advisory", t1, head], ["blocking", t2, otherHead]], t2],
+  ["advisory at t1, blocking at t2, same head (#88 AC1)", [["advisory", t1, head], ["blocking", t2, head]], t2],
+  ["blocking at t1, advisory at t2", [["blocking", t1, head], ["advisory", t2, otherHead]], t1],
+  ["blocking at t1, advisory at t2, blocking at t3", [["blocking", t1, head], ["advisory", t2, otherHead], ["blocking", t3, head]], t1],
+];
+
+for (const [name, reports, expected] of inboxTimeCases) {
+  test(`inbox time: ${name} (#88)`, async () => {
+    const home = homeFixture();
+    const file = join(home, "review", "github.com", "sample", "repo", "ledger.jsonl");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "");
+    const { record } = fixture(homeFixture());
+    for (const [index, [severity, when, reportHead]] of reports.entries()) {
+      const event = structuredClone(record);
+      event.at = when;
+      event.id = String(index + 1).repeat(64).slice(0, 64);
+      event.record.packet.subject.head = reportHead;
+      event.record.findings[0]!.severity = severity;
+      appendEventAt(file, event, { home });
+    }
+    const provider = await plugin.open({ home, log() {} });
+    const items = (await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[];
+    if (expected === undefined) expect(items).toEqual([]);
+    else expect(items.map(item => item.at)).toEqual([expected]);
+  });
+}

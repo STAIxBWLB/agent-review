@@ -42,7 +42,7 @@ function projectLedgers(review: string): ProjectLedger[] {
       exists = true;
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const path = join(dir, entry.name);
-        if (entry.name === "ledger.jsonl" && parts.length) {
+        if (entry.name === "ledger.jsonl" && parts.length && !entry.isDirectory()) {
           files.push({ file: path, project });
         } else if (entry.isDirectory()) {
           pending.push({ dir: path, parts: [...parts, entry.name] });
@@ -193,7 +193,7 @@ function findingOpenedAt(events: LedgerEvent[], record: RecordEvent, id: string)
       const prior = lastReport?.record.packet.subject;
       // Consult the same lifecycle replay as the review view, with the previous report's head as the target.
       const wasOpen = prior && ledgerEventsView(events.slice(0, index), prior.head, prior.pr ?? "none",
-        { includeSettled: true }).findings.some(item => item.id === id && item.disposition === "open");
+        { includeSettled: true }).openBlocking.includes(id);
       if (!wasOpen) openedAt = event.at;
     }
     lastReport = event;

@@ -1,12 +1,12 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ActionMeta, ActionResult, ConsolePlugin, InboxVerb } from "@staix/agent-console/contract";
+import type { ActionMeta, ActionResult, ConsolePlugin, InboxItem, InboxVerb } from "@staix/agent-console/contract";
 import { anchorStatus, reviewAnchorContractProblems } from "../anchor.ts";
 import { deniedReportPath } from "../deny.ts";
 import { frame, sanitize } from "../frame.ts";
 import {
-  Refusal, readLedgerAt, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
+  Refusal, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
   type LedgerEvent,
 } from "../ledger.ts";
 import { ledgerEventsView, resolveFindingAt } from "../record.ts";
@@ -55,6 +55,64 @@ function latestRecords(events: LedgerEvent[]): RecordEvent[] {
   return [...records.values()];
 }
 
+const threadKey = ({ pr, head }: RecordEvent["record"]["packet"]["subject"]): number | string => pr ?? head;
+
+function newestByThread(events: LedgerEvent[]): Map<number | string, RecordEvent> {
+  const records = new Map<number | string, RecordEvent>();
+  for (const event of events) {
+    if (event.type === "record") records.set(threadKey(event.record.packet.subject), event);
+  }
+  return records;
+}
+
+const projectKey = (project: string): string => hash(project);
+const findingKey = (reviewKey: string, id: string): string => reviewKey + ":" + hash(id);
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isHead = (value: unknown): boolean => isText(value) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+const isPr = (value: unknown): boolean => value === undefined || (Number.isSafeInteger(value) && Number(value) > 0);
+
+function validEvent(event: LedgerEvent): boolean {
+  if (!event || event.v !== 1 || !isText(event.at) || !Number.isFinite(Date.parse(event.at))) return false;
+  const validPacket = (packet: RecordEvent["record"]["packet"] | undefined): boolean =>
+    !!packet && isText(packet.id) && isHead(packet.subject?.head) && isPr(packet.subject?.pr);
+  switch (event.type) {
+    case "packet": return validPacket(event.packet);
+    case "record": {
+      const { packet, reviewer, coverage, findings } = event.record ?? {};
+      return isText(event.id) && validPacket(packet) && !!reviewer && isText(reviewer.id) &&
+        isText(reviewer.modelFamily) && (reviewer.model === undefined || isText(reviewer.model)) &&
+        typeof reviewer.sameFamilyFallback === "boolean" &&
+        Array.isArray(coverage?.reviewed) && coverage.reviewed.every(isText) &&
+        Array.isArray(coverage?.skipped) && coverage.skipped.every(item => isText(item?.path) && isText(item?.reason)) &&
+        Array.isArray(findings) && findings.every(finding => !!finding && isText(finding.id) &&
+          (finding.severity === "blocking" || finding.severity === "advisory") &&
+          (finding.disposition === "open" || dispositions.includes(finding.disposition)) &&
+          (finding.path === undefined || isText(finding.path)) && isText(finding.text));
+    }
+    case "resolve":
+      return isHead(event.head) && isPr(event.pr) && isText(event.finding) && dispositions.includes(event.as);
+    case "gate": return isHead(event.head) && typeof event.ok === "boolean";
+    case "post": return isHead(event.head) && isText(event.record) && event.status === "success";
+    case "evidence.attached": return isHead(event.head) && isText(event.packetId) && isText(event.findingId);
+    default: return false;
+  }
+}
+
+function unavailableProject(project: string, error: unknown, at: string) {
+  const key = projectKey(project);
+  const name = safe(project);
+  const cause = error instanceof Refusal ? safe(error.message) : "The review ledger could not be read or projected.";
+  const next = error instanceof Refusal && !error.next.includes("selected project")
+    ? safe(error.next) : "Inspect this project's ledger.jsonl under AGENTHUB_HOME/review and refresh Reviews.";
+  const message = `${name}: ${cause} ${next}`;
+  return {
+    key, project: name, unavailable: true as const, message,
+    alert: { id: key, project: name, group: "alert", kind: "ledger-unavailable",
+      title: `${name} unavailable`, detail: message, at, verbs: [], link: { panel: "reviews", params: { key } } } satisfies InboxItem,
+  };
+}
+
 function gateStatus(events: LedgerEvent[], event: RecordEvent): "pass" | "blocked" | "stale" {
   const { head, pr, mergeBase } = event.record.packet.subject;
   const index = events.findLastIndex(item => item.type === "gate" && item.head === head && item.record === event.id);
@@ -72,7 +130,7 @@ function findingDetails(finding: Finding, key: string) {
   const anchor = finding.anchor && reviewAnchorContractProblems(finding.anchor).length === 0 ? finding.anchor : undefined;
   const path = finding.path ?? anchor?.path;
   return {
-    key: hash([key, finding.id]), id: safe(finding.id), severity: finding.severity,
+    key: findingKey(key, finding.id), id: safe(finding.id), severity: finding.severity,
     disposition: finding.disposition, ...(path === undefined ? {} : { path: safePath(path) }),
     ...(finding.text === undefined ? {} : { text: prose(finding.text) }),
     ...(anchor === undefined ? {} : {
@@ -83,7 +141,7 @@ function findingDetails(finding: Finding, key: string) {
 
 function projectRow(project: string, event: RecordEvent, events: LedgerEvent[]) {
   const { head, pr } = event.record.packet.subject;
-  const key = hash([project, head, pr]);
+  const key = projectKey(project) + ":" + hash([head, pr]);
   const view = ledgerEventsView(events, head, pr ?? "none", { includeSettled: true });
   const reviewer = event.record.reviewer;
   return {
@@ -113,36 +171,66 @@ const plugin: ConsolePlugin = {
   async open({ home }) {
     const review = join(reviewHome(home), "review");
     const key = randomBytes(32);
+    const firstErrorAt = new Map<string, string>();
+    function load(file: string, project: string) {
+      try {
+        const { events, revision } = readLedgerSnapshotAt(file, { home });
+        const invalid = events.findIndex(event => !validEvent(event));
+        if (invalid !== -1) {
+          throw new Refusal(`Ledger event ${invalid + 1} has an unexpected shape.`,
+            "Inspect this project's ledger.jsonl under AGENTHUB_HOME/review and refresh Reviews.");
+        }
+        const newest = newestByThread(events);
+        const reviews = latestRecords(events).map(event => {
+          const { key, row, view } = projectRow(project, event, events);
+          const eligible = newest.get(threadKey(event.record.packet.subject)) === event;
+          const { reviewed, skipped } = event.record.coverage;
+          const findings = view.findings.map(finding => ({
+            ...findingDetails(finding, key), canResolve: eligible && finding.disposition === "open",
+          }));
+          return { event, eligible, view, row, detail: { ...row, coverage: {
+            reviewed: reviewed.map(safePath),
+            skipped: skipped.map(({ path, reason }) => ({ path: safePath(path), reason: safe(reason) })),
+          }, findings } };
+        });
+        firstErrorAt.delete(project);
+        return { events, revision, reviews };
+      } catch (error) {
+        const at = firstErrorAt.get(project) ?? new Date().toISOString();
+        firstErrorAt.set(project, at);
+        return { unavailable: unavailableProject(project, error, at) };
+      }
+    }
+
     return {
       assets: { js: readFileSync(new URL("./panel.js", import.meta.url), "utf8") },
       async snapshot(input) {
-        const rows = [], items = [];
+        const rows = [], items: InboxItem[] = [];
+        const target = typeof input.key === "string" ? input.key : undefined;
         for (const { file, project } of projectLedgers(review)) {
-          const events = readLedgerAt(file, { home });
-          for (const event of latestRecords(events)) {
-            const { key, row, view } = projectRow(project, event, events);
+          if (target !== undefined && target.split(":")[0] !== projectKey(project)) continue;
+          const result = load(file, project);
+          if (result.unavailable) {
+            const { alert, ...row } = result.unavailable;
+            if (target !== undefined) return { detail: row };
+            rows.push(row);
+            items.push(alert);
+            continue;
+          }
+          for (const { event, eligible, view, row, detail } of result.reviews) {
             if (input.panel === "reviews") {
-              if (input.key === key) {
-                const { reviewed, skipped } = event.record.coverage;
-                return { detail: { ...row, coverage: {
-                  reviewed: reviewed.map(safePath),
-                  skipped: skipped.map(({ path, reason }) => ({ path: safePath(path), reason: safe(reason) })),
-                }, findings: view.findings.map(finding => ({
-                  ...findingDetails(finding, key), canResolve: finding.disposition === "open",
-                })) } };
-              }
+              if (target === row.key) return { detail };
               rows.push(row);
-            } else if (input.panel === "inbox") {
-              for (const finding of view.findings) {
-                if (!view.openBlocking.includes(finding.id)) continue;
-                const started = events.find(item => item.type === "record" &&
-                  item.record.packet.subject.pr === view.pr &&
-                  (view.pr !== undefined || item.record.packet.subject.head === view.head) &&
-                  item.record.findings.some(reported => reported.id === finding.id));
-                const details = findingDetails(finding, key);
-                items.push({ id: details.key, kind: "blocking-finding", group: "review", title: details.id,
-                  detail: details.text, actor: row.reviewer, project: row.project, at: started?.at ?? event.at,
-                  verbs, link: { panel: "reviews", params: { key } } });
+            } else if (input.panel === "inbox" && eligible) {
+              for (const raw of view.findings) {
+                if (!view.openBlocking.includes(raw.id)) continue;
+                const finding = findingDetails(raw, row.key);
+                const started = result.events.find(item => item.type === "record" &&
+                  threadKey(item.record.packet.subject) === threadKey(event.record.packet.subject) &&
+                  item.record.findings.some(reported => reported.id === raw.id));
+                items.push({ id: finding.key, kind: "blocking-finding", group: "review", title: finding.id,
+                  detail: finding.text, actor: row.reviewer, project: row.project, at: started?.at ?? event.at,
+                  verbs, link: { panel: "reviews", params: { key: row.key } } });
               }
             }
           }
@@ -161,11 +249,14 @@ const plugin: ConsolePlugin = {
         }
         try {
           for (const { file, project } of projectLedgers(review)) {
-            const { events, revision } = readLedgerSnapshotAt(file, { home });
-            for (const event of latestRecords(events)) {
-              const { key: rowKey, view } = projectRow(project, event, events);
-              const finding = view.findings.find(item => hash([rowKey, item.id]) === input.id);
+            if (input.id.split(":")[0] !== projectKey(project)) continue;
+            const result = load(file, project);
+            if (result.unavailable) return fail(result.unavailable.message);
+            const { revision } = result;
+            for (const { event, eligible, row, view } of result.reviews) {
+              const finding = view.findings.find(item => findingKey(row.key, item.id) === input.id);
               if (!finding || finding.disposition !== "open") continue;
+              if (!eligible) return fail("This review head is older than the latest record in its thread. Open the latest review to resolve the finding.");
               const { head, pr } = event.record.packet.subject;
               const fingerprint = createHmac("sha256", key)
                 .update(JSON.stringify([input.id, as, reason, meta.identity, meta.node, revision])).digest("hex");

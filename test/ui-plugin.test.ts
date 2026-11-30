@@ -189,3 +189,97 @@ test("the console read-only guard refuses before calling the plugin", async () =
     action.mockRestore();
   }
 });
+
+test("a PR thread resolves only on its newest ledger record, including re-recorded heads", async () => {
+  const { home, file, record, open } = fixture();
+  const heads = ["1".repeat(40), "2".repeat(40), "3".repeat(40)];
+  const make = (head: string, findings = record.record.findings) => ({
+    ...record, record: { ...record.record, packet: { ...record.record.packet,
+      subject: { ...record.record.packet.subject, head } }, findings },
+  });
+  writeFileSync(file, "");
+  for (const [index, head] of heads.entries()) {
+    appendEventAt(file, make(head, index === 2 ? record.record.findings : []), { home });
+  }
+  const provider = await open();
+  const inbox = async () => (await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[];
+  const rows = (await provider.snapshot({ panel: "reviews", after: 0 })).rows as { key: string; head: string }[];
+  const old = rows.find(row => row.head === heads[0])!;
+  const older = (await provider.snapshot({ panel: "reviews", after: 0, key: old.key })).detail as {
+    findings: { key: string; canResolve: boolean }[];
+  };
+  expect(older.findings).toMatchObject([{ canResolve: false }]);
+  expect(await provider.action({ action: "resolve.fixed", id: older.findings[0]!.key }, meta))
+    .toMatchObject({ ok: false, error: expect.stringContaining("latest record") });
+  expect(await inbox()).toHaveLength(1);
+
+  const input = { action: "resolve.fixed", id: (await inbox())[0]!.id };
+  const preview = await provider.action(input, meta);
+  if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+  expect(preview).toMatchObject({ preview: expect.arrayContaining([`Head ${heads[2]}`]) });
+  expect(await provider.action({ ...input, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", head: heads[2] });
+
+  appendEventAt(file, make(heads[0]!), { home });
+  const rerecorded = await inbox();
+  expect(rerecorded).toHaveLength(1);
+  expect(rerecorded[0]?.link.params?.key).toBe(old.key);
+  const replay = await provider.action({ action: "resolve.fixed", id: rerecorded[0]!.id }, meta);
+  expect(replay).toMatchObject({ preview: expect.arrayContaining([`Head ${heads[0]}`]) });
+});
+
+test("no-PR heads each keep their own inbox item and resolution target", async () => {
+  const { home, file, record, open } = fixture();
+  writeFileSync(file, "");
+  for (const current of ["1".repeat(40), "2".repeat(40)]) {
+    appendEventAt(file, { ...record, record: { ...record.record, packet: {
+      ...record.record.packet, subject: { head: current },
+    } } }, { home });
+  }
+  const provider = await open();
+  const items = (await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[];
+  expect(items).toHaveLength(2);
+  expect(items[0]?.id).not.toBe(items[1]?.id);
+  for (const item of items) {
+    expect(await provider.action({ action: "resolve.fixed", id: item.id }, meta)).toMatchObject({ needsConfirm: true });
+  }
+});
+
+test("a broken project is visible and cannot block a healthy project's confirmation", async () => {
+  const { home, file, record, open } = fixture();
+  const bad = join(home, "review", "aaa-broken", "ledger.jsonl");
+  mkdirSync(dirname(bad), { recursive: true });
+  writeFileSync(bad, JSON.stringify(record) + "\n");
+  const provider = await open();
+  const original = (await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[];
+  const badItem = original.find(item => item.project === "aaa-broken")!;
+  const goodItem = original.find(item => item.project === "github.com/sample/repo")!;
+  const input = { action: "resolve.fixed", id: goodItem.id };
+  const preview = await provider.action(input, meta);
+  if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
+  let previousAlert: InboxItem | undefined;
+  for (const [contents, cause] of [
+    ["{broken", "not valid JSON"],
+    [JSON.stringify(record) + "\n" + JSON.stringify({ v: 1, type: "record", at, record: null }), "unexpected shape"],
+  ] as const) {
+    writeFileSync(bad, contents);
+    const snapshot = await provider.snapshot({ panel: "reviews", after: 0 });
+    expect(snapshot.rows).toMatchObject([
+      { project: "aaa-broken", unavailable: true, message: expect.stringContaining(cause) },
+      { project: "github.com/sample/repo", head, openBlocking: 1 },
+    ]);
+    const items = (await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[];
+    expect(items).toHaveLength(2);
+    const alert = items.find(item => item.group === "alert")!;
+    expect(alert).toMatchObject({ project: "aaa-broken", detail: expect.stringContaining("ledger.jsonl"), verbs: [] });
+    if (previousAlert) expect([alert.id, alert.at]).toEqual([previousAlert.id, previousAlert.at]);
+    previousAlert = alert;
+    expect(await provider.snapshot({ panel: "reviews", after: 0, ...badItem.link.params }))
+      .toMatchObject({ detail: { project: "aaa-broken", unavailable: true, message: expect.stringContaining(cause) } });
+    expect(await provider.action({ action: "resolve.fixed", id: badItem.id }, meta))
+      .toMatchObject({ ok: false, error: expect.stringContaining("aaa-broken") });
+    expect(readFileSync(bad, "utf8")).toBe(contents);
+  }
+  expect(await provider.action({ ...input, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
+  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", head });
+});

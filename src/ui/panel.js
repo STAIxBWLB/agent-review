@@ -53,11 +53,16 @@ export default function reviewPanel(host) {
   host.onSnapshot(data => {
     if (!visible) return;
     if (data.detail) {
-      mount.replaceChildren(detail(data.detail));
+      mount.replaceChildren(data.detail.unavailable
+        ? ui.h("section", {}, ui.notice(data.detail.message, "err"), ui.button("Back to reviews", back))
+        : detail(data.detail));
       return;
     }
     const rows = data.rows ?? [];
-    mount.replaceChildren(rows.length ? ui.rows(rows, row => ui.row({
+    mount.replaceChildren(rows.length ? ui.rows(rows, row => row.unavailable ? ui.row({
+      title: row.project, sub: row.message, chip: { text: "Unavailable", tone: "err" },
+      onOpen: () => openReview(row.key),
+    }) : ui.row({
       title: `${row.project} · ${row.head}`,
       sub: [
         row.pr === undefined ? "No PR" : `PR ${row.pr}`,

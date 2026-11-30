@@ -9,7 +9,7 @@ import {
   Refusal, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
   type LedgerEvent,
 } from "../ledger.ts";
-import { ledgerEventsView, resolveFindingAt } from "../record.ts";
+import { consoleRationale, ledgerEventsView, resolveFindingAt } from "../record.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
 type Finding = ReturnType<typeof ledgerEventsView>["findings"][number];
@@ -46,6 +46,11 @@ function projectLedgers(review: string): ProjectLedger[] {
           files.push({ file: path, project });
         } else if (entry.isDirectory()) {
           pending.push({ dir: path, parts: [...parts, entry.name] });
+        } else if (entry.isSymbolicLink()) {
+          files.push({ project: [...parts, entry.name].join("/"), error: new Refusal(
+            "The review entry is a symlink.",
+            "Remove it, or replace it with a real review directory, then refresh Reviews.",
+          ) });
         }
       }
     } catch (error) {
@@ -80,12 +85,21 @@ function newestByThread(events: LedgerEvent[]): Map<number | string, RecordEvent
   return records;
 }
 
-const projectKey = (project: string): string => hash(project);
+// Hash each component so a failed ancestor can still be identified from a descendant's opaque route.
+const projectKey = (project: string): string => project.split("/").map(hash).join("/");
+function matchesProject(ledger: ProjectLedger, target: string): boolean {
+  const requested = target.split(":")[0];
+  const key = projectKey(ledger.project);
+  return requested === key || (ledger.error !== undefined &&
+    (ledger.project === reviewRootProject || requested?.startsWith(key + "/") === true));
+}
 const findingKey = (reviewKey: string, id: string): string => reviewKey + ":" + hash(id);
 
 const isText = (value: unknown): value is string => typeof value === "string";
 const isHead = (value: unknown): boolean => isText(value) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const isPr = (value: unknown): boolean => value === undefined || (Number.isSafeInteger(value) && Number(value) > 0);
+
+const eventTypes = new Set<LedgerEvent["type"]>(["packet", "record", "resolve", "gate", "post", "evidence.attached"]);
 
 function validEvent(event: LedgerEvent): boolean {
   if (!event || event.v !== 1 || !isText(event.at) || !Number.isFinite(Date.parse(event.at))) return false;
@@ -167,6 +181,26 @@ function projectRow(project: string, event: RecordEvent, events: LedgerEvent[]) 
   };
 }
 
+function findingOpenedAt(events: LedgerEvent[], record: RecordEvent, id: string): string {
+  const thread = threadKey(record.record.packet.subject);
+  let lastReport: RecordEvent | undefined;
+  let openedAt = record.at;
+  for (const [index, event] of events.entries()) {
+    if (event.type !== "record" || threadKey(event.record.packet.subject) !== thread) continue;
+    const finding = event.record.findings.find(item => item.id === id);
+    if (!finding) continue;
+    if (finding.disposition === "open") {
+      const prior = lastReport?.record.packet.subject;
+      // Consult the same lifecycle replay as the review view, with the previous report's head as the target.
+      const wasOpen = prior && ledgerEventsView(events.slice(0, index), prior.head, prior.pr ?? "none",
+        { includeSettled: true }).findings.some(item => item.id === id && item.disposition === "open");
+      if (!wasOpen) openedAt = event.at;
+    }
+    lastReport = event;
+  }
+  return openedAt;
+}
+
 function disposition(input: { action: string } & Record<string, unknown>): Disposition | undefined {
   return dispositions.find(as => input.action === `resolve.${as}` || (input.action === "resolve" && input.as === as));
 }
@@ -193,6 +227,11 @@ const plugin: ConsolePlugin = {
         const { events, revision } = readLedgerSnapshotAt(file, { home });
         const invalid = events.findIndex(event => !validEvent(event));
         if (invalid !== -1) {
+          const type = events[invalid]?.type;
+          if (isText(type) && !eventTypes.has(type)) {
+            throw new Refusal(`Ledger event ${invalid + 1} has an unknown type and may come from a different arev version.`,
+              "Use the arev version that wrote this ledger, then refresh Reviews.");
+          }
           throw new Refusal(`Ledger event ${invalid + 1} has an unexpected shape.`,
             "Inspect this project's ledger.jsonl under AGENTHUB_HOME/review and refresh Reviews.");
         }
@@ -225,7 +264,7 @@ const plugin: ConsolePlugin = {
         const rows = [], items: InboxItem[] = [];
         const target = typeof input.key === "string" ? input.key : undefined;
         for (const ledger of projectLedgers(review)) {
-          if (target !== undefined && ledger.project !== reviewRootProject && target.split(":")[0] !== projectKey(ledger.project)) continue;
+          if (target !== undefined && !matchesProject(ledger, target)) continue;
           const result = load(ledger);
           if (result.unavailable) {
             const { alert, ...row } = result.unavailable;
@@ -242,11 +281,8 @@ const plugin: ConsolePlugin = {
               for (const raw of view.findings) {
                 if (!view.openBlocking.includes(raw.id)) continue;
                 const finding = findingDetails(raw, row.key);
-                const started = result.events.find(item => item.type === "record" &&
-                  threadKey(item.record.packet.subject) === threadKey(event.record.packet.subject) &&
-                  item.record.findings.some(reported => reported.id === raw.id));
                 items.push({ id: finding.key, kind: "blocking-finding", group: "review", title: finding.id,
-                  detail: finding.text, actor: row.reviewer, project: row.project, at: started?.at ?? event.at,
+                  detail: finding.text, actor: row.reviewer, project: row.project, at: findingOpenedAt(result.events, event, raw.id),
                   verbs, link: { panel: "reviews", params: { key: row.key } } });
               }
             }
@@ -264,12 +300,13 @@ const plugin: ConsolePlugin = {
         if (!person(meta)) return fail("A verified person is required. Open the review in an authenticated console session.");
         const reason = typeof input.reason === "string" ? input.reason.trim() : "";
         if (as !== "fixed" && !reason) return fail("This disposition requires a rationale. Enter a reason and preview it again.");
-        if (Buffer.byteLength(reason) > 2048 || secretShaped(reason) || secretShaped(frame(reason))) {
-          return fail("The rationale is too long or matches a secret pattern. Shorten it or remove the sensitive value.");
+        if (secretShaped(reason) || secretShaped(frame(reason))) {
+          return fail("The rationale matches a secret pattern. Remove the sensitive value and try again.");
         }
         try {
+          if (reason) consoleRationale(reason);
           for (const ledger of projectLedgers(review)) {
-            if (ledger.project !== reviewRootProject && input.id.split(":")[0] !== projectKey(ledger.project)) continue;
+            if (!matchesProject(ledger, input.id)) continue;
             const result = load(ledger);
             if (result.unavailable) return fail(result.unavailable.message);
             const { file, revision } = result;

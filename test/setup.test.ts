@@ -370,3 +370,142 @@ test("console refuses symlinked registration and receipt directories with guidan
   }
   expect(readdirSync(state)).toEqual([]);
 });
+
+/** Capture stderr lines for one call, restoring the spy afterwards. */
+function refusal(run: () => number): { code: number; text: string } {
+  const lines: string[] = [];
+  const stderr = spyOn(console, "error").mockImplementation((line: unknown) => { lines.push(String(line)); });
+  try { return { code: run(), text: lines.join("\n") }; }
+  finally { stderr.mockRestore(); }
+}
+
+/** Every file under `dir` with its bytes, so a refused command can be shown to change nothing. */
+function snapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir, { recursive: true }) as string[]) {
+    const path = join(dir, name);
+    out[name] = fs.statSync(path).isDirectory() ? "<dir>" : readFileSync(path, "utf8");
+  }
+  return out;
+}
+
+test("an existing console receipt refuses --apply with the upgrade steps, then --undo and --apply succeed (#85 AC1)", () => {
+  expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+  const before = snapshot(state);
+  const again = refusal(() => setupCommand(home, ["console", "--apply"]));
+  expect(again.code).toBe(1);
+  expect(again.text).toContain("arev setup console --undo and then arev setup console --apply");
+  expect(again.text).toContain("inspect the existing receipt");
+  expect(snapshot(state)).toEqual(before);
+  expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+  expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+  expect(receipts()).toHaveLength(1);
+  const readme = readFileSync(join(import.meta.dir, "..", "README.md"), "utf8");
+  expect(readme).toContain("arev setup console --undo");
+  expect(readme).toMatch(/after each upgrade/i);
+});
+
+/**
+ * Stub `lstatSync` so chosen paths report an inode above 2^53 - 1: a bigint stat gets the exact value, a number stat
+ * the rounded one. A real filesystem rarely has such inodes, so the stub is the only way to reach the case.
+ */
+function largeInodes(inodes: Map<string, bigint>) {
+  const real = fs.lstatSync;
+  return spyOn(fs, "lstatSync").mockImplementation(((path: fs.PathLike, options?: fs.StatOptions) => {
+    const stats = real(path, options as never) as fs.Stats | fs.BigIntStats | undefined;
+    const ino = inodes.get(String(path));
+    if (stats === undefined || ino === undefined) return stats;
+    return Object.assign(stats, { ino: options?.bigint ? ino : Number(ino) });
+  }) as typeof fs.lstatSync);
+}
+
+test("console undo accepts the receipt --apply wrote for an inode above 2^53 - 1 (#85 AC2)", () => {
+  const consoleDir = join(state, "console"), plugins = join(consoleDir, "plugins"), setupDir = join(state, "setup");
+  const big = 2n ** 60n;
+  const stat = largeInodes(new Map([[consoleDir, big + 2n], [plugins, big + 4n], [setupDir, big + 6n]]));
+  try {
+    expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+    const [name] = receipts();
+    const saved = JSON.parse(readFileSync(join(setupDir, name!), "utf8"));
+    expect(saved.created.find((dir: { path: string }) => dir.path === plugins).ino).toBe(String(big + 4n));
+    expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+    expect(readdirSync(state)).toEqual([]);
+  } finally { stat.mockRestore(); }
+});
+
+test("two inodes that round to the same number are different, so a replaced directory is kept (#85 AC2)", () => {
+  const plugins = join(state, "console", "plugins");
+  const big = 2n ** 60n;
+  expect(Number(big)).toBe(Number(big + 1n));
+  const inodes = new Map([[plugins, big]]);
+  const stat = largeInodes(inodes);
+  try {
+    expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+    fs.renameSync(plugins, plugins + "-old");
+    mkdirSync(plugins, { mode: 0o700 });
+    inodes.set(plugins, big + 1n);
+    expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+    expect(existsSync(plugins)).toBe(true);
+  } finally { stat.mockRestore(); }
+});
+
+const BROKEN_RECEIPT = '{"config": {"after": "token: fixture-receipt-secret-value", ';
+
+test("a console receipt that is not valid JSON is refused by its path and cause, with none of its contents (#85 AC3)", () => {
+  expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+  const path = join(state, "setup", receipts()[0]!);
+  writeFileSync(path, BROKEN_RECEIPT);
+  const before = snapshot(state);
+  const result = refusal(() => setupCommand(home, ["console", "--undo"]));
+  expect(result.code).toBe(1);
+  expect(result.text).toContain(`the arev setup receipt at ${path} is not valid JSON`);
+  expect(result.text).toContain("restore an intact copy of the receipt");
+  expect(result.text).not.toContain("fixture-receipt-secret-value");
+  expect(result.text).not.toContain("permissions");
+  expect(snapshot(state)).toEqual(before);
+});
+
+test("a host receipt that is not valid JSON is refused by host --undo and host --apply alike (#85 AC3)", () => {
+  expect(setupCommand(home, ["kimi", "--apply"])).toBe(0);
+  const path = join(state, "setup", receipts()[0]!);
+  writeFileSync(path, BROKEN_RECEIPT);
+  const before = { home: snapshot(home), state: snapshot(state) };
+  for (const mode of ["--undo", "--apply"]) {
+    const result = refusal(() => setupCommand(home, ["kimi", mode]));
+    expect(result.code).toBe(1);
+    expect(result.text).toContain(`the arev setup receipt at ${path} is not valid JSON`);
+    expect(result.text).not.toContain("fixture-receipt-secret-value");
+    expect(result.text).not.toContain("permissions");
+    expect({ home: snapshot(home), state: snapshot(state) }).toEqual(before);
+  }
+});
+
+test("a console receipt that cannot be read keeps the permissions message (#85 AC3)", () => {
+  if (process.getuid?.() === 0) return;
+  expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+  const path = join(state, "setup", receipts()[0]!);
+  chmodSync(path, 0o000);
+  try {
+    const result = refusal(() => setupCommand(home, ["console", "--undo"]));
+    expect(result.code).toBe(1);
+    expect(result.text).toContain(`cannot read the receipt in ${path} (EACCES)`);
+    expect(result.text).toContain("check that path's permissions");
+  } finally { chmodSync(path, 0o600); }
+});
+
+test("a plugin directory another user owns names AGENTHUB_HOME in the next step (#85 AC4)", () => {
+  if (typeof process.getuid !== "function") return;
+  const plugins = join(state, "console", "plugins");
+  mkdirSync(plugins, { recursive: true, mode: 0o700 });
+  const uid = process.getuid();
+  const getuid = spyOn(process, "getuid").mockReturnValue(uid + 1);
+  try {
+    const result = refusal(() => setupCommand(home, ["console", "--apply"]));
+    expect(result.code).toBe(1);
+    expect(result.text).toContain("is owned by another user");
+    expect(result.text).toContain("point AGENTHUB_HOME to a home whose console plugin directory belongs to the current user");
+    expect(readdirSync(plugins)).toEqual([]);
+  } finally { getuid.mockRestore(); }
+  expect(process.getuid()).toBe(uid);
+});

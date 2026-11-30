@@ -368,7 +368,8 @@ function requireFinalNewline(fd: number, location: string): void {
 
 /**
  * Appends one line per event without a lock. The ledger is never rewritten, truncated or reordered.
- * A caller that reads before appending, such as `arev resolve`, has the same gap as `appendEventAt`.
+ * A caller that reads before appending, such as `resolveFinding` (CLI `arev resolve` and MCP `arev_resolve`), has the
+ * same gap as `appendEventAt`.
  */
 export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: string } = {}): void {
   const line = ledgerEventLine(event);
@@ -453,11 +454,12 @@ export function readLedgerAt(file: string, options: { home: string }): LedgerEve
 
 /**
  * A supplied revision catches changes made before the check runs. The check and append are not atomic.
- * A CLI or other console process can write between them, so a disposition can follow a record
+ * A CLI, MCP or other console process can write between them, so a disposition can follow a record
  * the person never previewed.
  *
  * Revisit locking if several processes often write to the same ledger or such a disposition
- * is observed. A lock must cover both append functions and `arev resolve` from read to append.
+ * is observed. A lock must cover both append functions, and `resolveFinding` (used by CLI `arev resolve` and MCP
+ * `arev_resolve`) from read to append.
  */
 export function appendEventAt(file: string, event: LedgerEvent, options: { home: string; revision?: string }): void {
   const line = ledgerEventLine(event);

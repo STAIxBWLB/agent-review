@@ -356,13 +356,13 @@ function ledgerEventLine(event: LedgerEvent): string {
   return line + "\n";
 }
 
-function requireFinalNewline(fd: number): void {
+function requireFinalNewline(fd: number, location: string): void {
   const { size } = fstatSync(fd);
   if (size === 0) return;
   const last = Buffer.alloc(1);
   if (readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== 10) {
     throw new Refusal("The ledger is missing its final newline, so no event was appended.",
-      "Inspect the ledger and restore an intact copy before retrying.");
+      `Inspect ${location} and restore an intact copy before retrying.`);
   }
 }
 
@@ -372,7 +372,7 @@ export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: s
   const path = ledgerPath(cwd, options);
   try {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    try { requireFinalNewline(fd); }
+    try { requireFinalNewline(fd, shown(path)); }
     finally { closeSync(fd); }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -454,7 +454,7 @@ export function appendEventAt(file: string, event: LedgerEvent, options: { home:
     if (options.revision !== undefined && ledgerRevision(readFileSync(fd)) !== options.revision) {
       throw new Refusal("The ledger changed after preview.", "Refresh the review and preview the disposition again.");
     }
-    requireFinalNewline(fd);
+    requireFinalNewline(fd, "this project's ledger.jsonl under AGENTHUB_HOME/review");
     appendFileSync(fd, line);
   });
 }

@@ -478,3 +478,32 @@ test("an unknown event leaves the project unavailable and mentions version compa
   ) }]);
   expect(readFileSync(file, "utf8").endsWith(contents)).toBe(true);
 });
+
+test("Reviews list retains the gate chip and renders a separate same-family warning", async () => {
+  const { default: reviewPanel } = await import(new URL("../src/ui/panel.js", import.meta.url).href);
+  type Row = { sub: string; chip: { text: string; tone: string }; verbs: { text: string; tone: string }[] };
+  let rendered: unknown;
+  let snapshot!: (data: unknown) => void;
+  const panel = reviewPanel({
+    mount: { replaceChildren(value: unknown) { rendered = value; } },
+    onSnapshot(callback: (data: unknown) => void) { snapshot = callback; },
+    ui: {
+      notice: (text: string) => text,
+      rows: (rows: unknown[], render: (row: unknown) => Row) => rows.map(render),
+      row: (options: Row) => options,
+      chip: (text: string, tone: string) => ({ text, tone }),
+    },
+  });
+  panel.show();
+  const row = { head, project: "sample/repo", reviewer: "reviewer", model: "model", pr: 7, openBlocking: 0 };
+  snapshot({ rows: [
+    { ...row, gate: "pass", sameFamilyFallback: true },
+    { ...row, gate: "blocked", sameFamilyFallback: false },
+  ] });
+  expect(rendered).toMatchObject([
+    { chip: { text: "pass", tone: "ok" }, verbs: [{ text: "Same-family fallback", tone: "warn" }] },
+    { chip: { text: "blocked", tone: "err" }, verbs: [] },
+  ]);
+  const [fallback] = rendered as Row[];
+  expect(fallback?.sub).not.toContain("Same-family fallback");
+});

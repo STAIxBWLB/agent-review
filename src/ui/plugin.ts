@@ -49,7 +49,7 @@ function projectLedgers(review: string): ProjectLedger[] {
         } else if (entry.isSymbolicLink()) {
           files.push({ project: [...parts, entry.name].join("/"), error: new Refusal(
             "The review entry is a symlink.",
-            "Replace it with a real review directory and refresh Reviews.",
+            "Remove it, or replace it with a real review directory, then refresh Reviews.",
           ) });
         }
       }

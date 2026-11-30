@@ -68,9 +68,9 @@ export default function reviewPanel(host) {
         row.pr === undefined ? "No PR" : `PR ${row.pr}`,
         `${row.reviewer} (${row.model})`,
         `${row.openBlocking} open blocking`,
-        row.sameFamilyFallback ? "Same-family fallback" : undefined,
-      ].filter(Boolean).join(" · "),
+      ].join(" · "),
       chip: { text: row.gate, tone: gateTone(row.gate) },
+      verbs: row.sameFamilyFallback ? [ui.chip("Same-family fallback", "warn")] : [],
       onOpen: () => openReview(row.key),
     })) : ui.empty("No recorded reviews", "Record a review with arev to see it here."));
   });

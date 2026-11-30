@@ -491,12 +491,15 @@ test("both append paths refuse a missing final newline without changing bytes or
   const incomplete = JSON.stringify(event);
   writeFileSync(file, incomplete);
   const mode = statSync(file).mode;
-  for (const append of [() => appendEvent(repo, event, { home }), () => appendEventAt(file, event, { home })]) {
+  for (const [append, location] of [
+    [() => appendEvent(repo, event, { home }), file],
+    [() => appendEventAt(file, event, { home }), "this project's ledger.jsonl under AGENTHUB_HOME/review"],
+  ] as const) {
     let refusal: unknown;
     try { append(); } catch (error) { refusal = error; }
     expect(refusal).toBeInstanceOf(Refusal);
     expect((refusal as Refusal).message).toContain("missing its final newline");
-    expect((refusal as Refusal).next).toContain("restore an intact copy");
+    expect((refusal as Refusal).next).toBe(`Inspect ${location} and restore an intact copy before retrying.`);
     expect(readFileSync(file, "utf8")).toBe(incomplete);
     expect(statSync(file).mode).toBe(mode);
   }

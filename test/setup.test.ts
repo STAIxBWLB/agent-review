@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -244,4 +246,127 @@ test("undo retains its receipt when a skill file cannot be removed, then succeed
   expect(existsSync(skill)).toBe(false);
   expect(existsSync(config)).toBe(false);
   expect(receipts()).toEqual([]);
+});
+
+test("console preview, apply and undo write a hash-pinned plugin and its receipt", async () => {
+  const dir = join(state, "console", "plugins");
+  const file = join(dir, "arev.json");
+  expect(setupCommand(home, ["console"])).toBe(0);
+  expect(readdirSync(state)).toEqual([]);
+
+  const priorMask = process.umask(0);
+  try { expect(setupCommand(home, ["console", "--apply"])).toBe(0); }
+  finally { process.umask(priorMask); }
+  const module = fs.realpathSync(new URL("../src/ui/plugin.ts", import.meta.url));
+  const sha256 = createHash("sha256").update(readFileSync(module)).digest("hex");
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ api: 1, tool: "arev", module, sha256 });
+  expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  expect(receipts()).toHaveLength(1);
+  expect(readdirSync(home)).toEqual([]);
+  const { replaceableBy, scanPlugins } = await import(join(dirname(Bun.resolveSync("@staix/agent-console/contract", import.meta.dir)), "plugins.ts"));
+  const scan = scanPlugins(state);
+  expect(scan.error).toBeUndefined();
+  // A shared checkout can fail the package trust check even when the registration and its permissions are correct.
+  const trustProblem = replaceableBy(module);
+  if (typeof trustProblem === "string" && / (?:is writable by others|is owned by another user)$/.test(trustProblem)) {
+    expect(scan.entries).toMatchObject([{ tool: "arev", status: "invalid", module, reason: trustProblem }]);
+  } else {
+    expect(scan.entries).toMatchObject([{ tool: "arev", status: "verified", module, sha256 }]);
+  }
+
+  expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+  expect(readdirSync(state)).toEqual([]);
+});
+
+test("console apply and undo preserve foreign or modified manifests", () => {
+  const file = join(state, "console", "plugins", "arev.json");
+  write(file, '{"tool":"custom"}\n');
+  expect(setupCommand(home, ["console", "--apply"])).toBe(1);
+  expect(readFileSync(file, "utf8")).toBe('{"tool":"custom"}\n');
+  expect(receipts()).toEqual([]);
+  fs.unlinkSync(file);
+
+  expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+  const applied = readFileSync(file, "utf8");
+  expect(setupCommand(home, ["console", "--apply"])).toBe(1);
+  writeFileSync(file, applied + "\n");
+  expect(setupCommand(home, ["console", "--undo"])).toBe(1);
+  expect(readFileSync(file, "utf8")).toBe(applied + "\n");
+  expect(receipts()).toHaveLength(1);
+  writeFileSync(file, applied);
+  expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+  expect(existsSync(dirname(file))).toBe(true);
+});
+
+test("console refuses an unsafe existing plugin directory and preserves its mode", () => {
+  const dir = join(state, "console", "plugins");
+  mkdirSync(dir, { recursive: true });
+  chmodSync(dir, 0o775);
+  const stderr = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(setupCommand(home, ["console", "--apply"])).toBe(1);
+    expect(stderr.mock.calls.flat().join("\n")).toContain("chmod 700");
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o775);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(receipts()).toEqual([]);
+  } finally { stderr.mockRestore(); }
+  chmodSync(dir, 0o755);
+  expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+  expect(fs.statSync(dir).mode & 0o777).toBe(0o755);
+  expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+  expect(fs.statSync(dir).mode & 0o777).toBe(0o755);
+});
+
+test("console rolls back its files and directories if writing the receipt fails", () => {
+  const dir = join(state, "console", "plugins");
+  const writeFile = fs.writeFileSync;
+  let writes = 0;
+  const write = spyOn(fs, "writeFileSync").mockImplementation((path, data, options) => {
+    if (typeof path === "number" && ++writes === 2) {
+      writeFile(path, "{");
+      throw Object.assign(new Error("injected partial receipt write"), { code: "ENOSPC" });
+    }
+    writeFile(path, data, options);
+  });
+  try {
+    expect(setupCommand(home, ["console", "--apply"])).toBe(1);
+    expect(writes).toBe(2);
+    expect(existsSync(dir)).toBe(false);
+    expect(readdirSync(state)).toEqual([]);
+  } finally { write.mockRestore(); }
+});
+
+test("console undo preserves populated and replaced directories", () => {
+  const dir = join(state, "console", "plugins");
+  expect(setupCommand(home, ["console", "--apply"])).toBe(0);
+  const old = dir + "-old";
+  fs.renameSync(dir, old);
+  mkdirSync(dir, { mode: 0o700 });
+  const original = readFileSync(join(old, "arev.json"));
+  expect(setupCommand(home, ["console", "--undo"])).toBe(0);
+  expect(existsSync(dir)).toBe(true);
+  expect(readdirSync(dir)).toEqual([]);
+  expect(readFileSync(join(old, "arev.json"))).toEqual(original);
+});
+
+test("console refuses symlinked registration and receipt directories with guidance", () => {
+  const elsewhere = join(home, "outside");
+  mkdirSync(elsewhere);
+  for (const name of ["console", "setup"]) {
+    const target = join(state, name);
+    fs.symlinkSync(elsewhere, target);
+    const stderr = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(setupCommand(home, ["console", "--apply"])).toBe(1);
+      const message = stderr.mock.calls.flat().join("\n");
+      expect(message).toContain("real directory, not a symlink");
+      expect(message).toContain("point AGENTHUB_HOME");
+      expect(readdirSync(elsewhere)).toEqual([]);
+    } finally {
+      stderr.mockRestore();
+      fs.unlinkSync(target);
+    }
+  }
+  expect(readdirSync(state)).toEqual([]);
 });

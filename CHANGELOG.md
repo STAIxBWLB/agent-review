@@ -2,9 +2,29 @@
 
 ## Unreleased
 
+## 0.5.1
+
+Reviewers now learn how to give a finding's location. Before, a report could
+be refused because the reviewer put the line number in an unknown field.
+
 - The `arev run` prompt and review skill show how to give a finding's location
   with an optional path and line-range anchor.
   [Issue #96](https://github.com/STAIxBWLB/agent-review/issues/96)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.5.1`. Bun 1.4.4 or newer is required.
+
+`arev run` uses the new prompt right away. The installed skill is a copy, so
+updating the package does not change it. If you installed it with
+`arev setup <host> --apply`, run `arev setup <host> --undo` and then
+`arev setup <host> --apply`.
+
+The console plugin file has not changed since 0.5.0. If you registered it
+before 0.5.0, or the package is now installed at a different path, run
+`arev setup console --undo` and then `arev setup console --apply`.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.5.0...v0.5.1)
 
 ## 0.5.0
 

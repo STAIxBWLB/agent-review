@@ -560,3 +560,38 @@ test("a symlink named ledger.jsonl is still refused and not followed (#87 AC2)",
   expect(JSON.stringify(await provider.snapshot({ panel: "inbox", after: 0 }))).not.toContain("Explain the source");
   expect(readFileSync(outside, "utf8")).toBe(before);
 });
+
+/** Each case reports one finding in order: [severity, time, head]; the expected inbox time, or undefined if not listed. */
+const t1 = "2026-11-30T01:00:00.000Z", t2 = "2026-11-30T02:00:00.000Z", t3 = "2026-11-30T03:00:00.000Z";
+const otherHead = "e".repeat(40);
+const inboxTimeCases: [string, ["blocking" | "advisory", string, string][], string | undefined][] = [
+  ["blocking at t2 only", [["blocking", t2, head]], t2],
+  ["blocking at t1, blocking at t2", [["blocking", t1, head], ["blocking", t2, otherHead]], t1],
+  ["advisory at t1 only", [["advisory", t1, head]], undefined],
+  ["advisory at t1, blocking at t2, new head (#88 AC1)", [["advisory", t1, head], ["blocking", t2, otherHead]], t2],
+  ["advisory at t1, blocking at t2, same head (#88 AC1)", [["advisory", t1, head], ["blocking", t2, head]], t2],
+  ["blocking at t1, advisory at t2", [["blocking", t1, head], ["advisory", t2, otherHead]], t1],
+  ["blocking at t1, advisory at t2, blocking at t3", [["blocking", t1, head], ["advisory", t2, otherHead], ["blocking", t3, head]], t1],
+];
+
+for (const [name, reports, expected] of inboxTimeCases) {
+  test(`inbox time: ${name} (#88)`, async () => {
+    const home = homeFixture();
+    const file = join(home, "review", "github.com", "sample", "repo", "ledger.jsonl");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "");
+    const { record } = fixture(homeFixture());
+    for (const [index, [severity, when, reportHead]] of reports.entries()) {
+      const event = structuredClone(record);
+      event.at = when;
+      event.id = String(index + 1).repeat(64).slice(0, 64);
+      event.record.packet.subject.head = reportHead;
+      event.record.findings[0]!.severity = severity;
+      appendEventAt(file, event, { home });
+    }
+    const provider = await plugin.open({ home, log() {} });
+    const items = (await provider.snapshot({ panel: "inbox", after: 0 })).items as InboxItem[];
+    if (expected === undefined) expect(items).toEqual([]);
+    else expect(items.map(item => item.at)).toEqual([expected]);
+  });
+}

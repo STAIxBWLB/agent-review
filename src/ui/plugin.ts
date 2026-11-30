@@ -193,7 +193,7 @@ function findingOpenedAt(events: LedgerEvent[], record: RecordEvent, id: string)
       const prior = lastReport?.record.packet.subject;
       // Consult the same lifecycle replay as the review view, with the previous report's head as the target.
       const wasOpen = prior && ledgerEventsView(events.slice(0, index), prior.head, prior.pr ?? "none",
-        { includeSettled: true }).findings.some(item => item.id === id && item.disposition === "open");
+        { includeSettled: true }).openBlocking.includes(id);
       if (!wasOpen) openedAt = event.at;
     }
     lastReport = event;

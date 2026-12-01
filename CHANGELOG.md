@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Serve independent MCP sessions over a Unix socket with `arev mcp --listen`.
+  Both stdio and socket sessions use the caller's working directory and the
+  environment keys listed in `MCP_ENV_KEYS`.
+  [Issue #114](https://github.com/STAIxBWLB/agent-review/issues/114)
+
 ## 0.10.0
 
 `arev run` can keep screened Kimi session files, still records a finished

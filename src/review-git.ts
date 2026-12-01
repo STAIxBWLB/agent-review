@@ -1,11 +1,35 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { memoryGitEnv, memoryGitSync } from "@staix/agent-mem/platform";
+
+// Shared by packet, rules, ledger and gate helpers so CLI and MCP calls use the same review logic.
+export const MCP_ENV_KEYS = Object.freeze([
+  "AGENTHUB_HOME", "HOME", "PATH", "TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME",
+  "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM",
+  "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+  "SSL_CERT_FILE", "SSL_CERT_DIR",
+] as const);
+type ReviewSession = { cwd: string; env: Readonly<NodeJS.ProcessEnv> };
+const reviewSession = new AsyncLocalStorage<ReviewSession>();
+
+export function inReviewSession<T>(session: ReviewSession, evaluate: () => T): T {
+  const env = Object.fromEntries(MCP_ENV_KEYS.flatMap(key => {
+    const value = session.env[key];
+    return value === undefined ? [] : [[key, value]];
+  }));
+  return reviewSession.run({ cwd: session.cwd, env }, evaluate);
+}
+
+export const reviewSessionCwd = (): string | undefined => reviewSession.getStore()?.cwd;
+export const reviewEnv = (): Readonly<NodeJS.ProcessEnv> => reviewSession.getStore()?.env ?? process.env;
 
 const gitArgs = (cwd: string, args: string[], literalPathspecs = true) =>
   ["-C", cwd, "-c", "protocol.allow=never", "-c", "core.attributesFile=/dev/null", ...(literalPathspecs ? ["--literal-pathspecs"] : []), ...args];
 
 const gitOptions = () => ({
+  cwd: reviewSessionCwd(),
   env: {
-    ...memoryGitEnv(process.env, { repositoryIsolation: true, readOnlyDiagnostic: true }),
+    ...memoryGitEnv(reviewEnv(), { repositoryIsolation: true, readOnlyDiagnostic: true }),
     LC_ALL: "C",
     GIT_ATTR_NOSYSTEM: "1",
   },
@@ -58,13 +82,14 @@ export function mergeBaseOid(cwd: string, base: string, head: string): string {
 /** Resolve only the effective ignore file, without loading user config for the review commands. */
 export function globalIgnoreOptions(cwd: string): string[] {
   const options = gitOptions();
+  const env = reviewEnv();
   const result = memoryGitSync(gitArgs(cwd, ["config", "--includes", "--type=path", "--null", "--get", "core.excludesFile"]), {
     ...options,
     env: {
       ...options.env,
-      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
-      GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
-      GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM,
+      GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL,
+      GIT_CONFIG_NOSYSTEM: env.GIT_CONFIG_NOSYSTEM,
+      GIT_CONFIG_SYSTEM: env.GIT_CONFIG_SYSTEM,
     },
     encoding: "utf8",
   });

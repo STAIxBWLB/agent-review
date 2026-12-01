@@ -172,6 +172,8 @@ For Claude, `arev host` reads the top-level `model` in
 For Codex it reads `model` from `~/.codex/config.toml`, and for Kimi it reads
 `default_model` from `~/.kimi-code/config.toml`. Only the model value reaches
 the answer. A missing or invalid model or unreadable config yields `unknown`.
+`arev run` passes a known model explicitly using `--model` for Claude and
+`-m` for Codex and Kimi.
 The command reads no repository and writes no ledger.
 
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can
@@ -264,8 +266,10 @@ tools. Its global approval policy and read-only sandbox still apply. A
 server startup failure stops the Codex run.
 
 Claude starts in plan mode with user plugins and hooks disabled and the
-scoped MCP config supplied explicitly. A Kimi CLI without an MCP config flag
-reads the bundle files directly. If a reviewer finishes without staging a
+scoped MCP config supplied explicitly. Kimi starts with a private
+`KIMI_CODE_HOME` that links only the existing `config.toml`, `credentials`,
+`oauth` and `device_id` from the caller's Kimi home. A Kimi CLI without an
+MCP config flag reads the bundle files directly. If a reviewer finishes without staging a
 report, the prompt gives an exact JSON example with string paths in
 `coverage.reviewed`. The runner also accepts the opening-fence bullet that
 Kimi's text renderer may add.

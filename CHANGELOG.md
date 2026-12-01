@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Code review briefs ask reviewers to compare ported behavior with its
+  reference and use advisory findings for unresolved concerns. The runner
+  states the advisory cap, points to local sibling repositories and passes
+  known models explicitly to Claude and Kimi.
+- Kimi reviewers start in a temporary configuration home. After upgrading,
+  they no longer see the MCP servers, plugins or global `AGENTS.md` from
+  your Kimi home. Skills named by `extra_skill_dirs` in `config.toml` still load.
+  [Issue #110](https://github.com/STAIxBWLB/agent-review/issues/110)
+
 ## 0.8.0
 
 `arev run` reviewers now read the repository's root `AGENTS.md` instructions

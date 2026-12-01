@@ -25,8 +25,10 @@ the console plugin file have not changed since 0.5.1.
 Packet IDs change for repositories with an eligible root `AGENTS.md`.
 `arev gate` checks a record against the packet stored in that record and does
 not rebuild it, so a passing review recorded with 0.5.1 still passes the gate.
-That review never saw `AGENTS.md`. For each open head in those repositories,
-rerun the review by hand; a passing gate does not show that the rerun happened.
+That review saw `AGENTS.md` only if `.gitattributes` tagged it with
+`arev-review-rules` for the reviewed paths. For each open head in those
+repositories, rerun the review by hand; a passing gate does not show that the
+rerun happened.
 
 [Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.5.1...v0.6.0)
 

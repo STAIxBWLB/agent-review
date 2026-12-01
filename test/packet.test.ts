@@ -156,6 +156,7 @@ test("code packets without AGENTS.md keep their 0.5.1 packet identity", () => {
   expect(bundle.brief).toContain([
     "Check failure paths: an external command can report failure after its effect landed, or success without it. Compare the exit code with the structured result.",
     "Check cleanup and finally paths that commit state, approvals or receipts when the command fails.",
+    "Check each never or must statement in the rules above against the change's failure and cleanup paths, and cite the rule and its line in the finding.",
     "Coverage: record every reviewable path as reviewed or skipped with a reason.",
   ].join("\n\n"));
 });

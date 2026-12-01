@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { isDenied } from "@staix/agent-mem/platform";
 import { frame, sanitize } from "./frame.ts";
+import { withholdSecrets } from "./ledger.ts";
 import { reviewBlob, reviewGit } from "./review-git.ts";
 
 const RULE_BYTES = 32_000;
@@ -44,12 +45,13 @@ export function readRules(
   mergeBase: string,
   targets: readonly RuleTarget[],
   attrs = readAttributes(cwd, mergeBase, targets.flatMap(target => [...target.sides])),
+  { includeRootAgents = true }: { includeRootAgents?: boolean } = {},
 ): RuleSet {
   const loaded = new Map<string, RuleText>();
   const missed = new Map<string, RuleMissing>();
   const via = new Map<string, Set<RuleAttribute>>();
 
-  function read(name: string): RuleText | undefined {
+  function read(name: string, optional = false): RuleText | undefined {
     if (loaded.has(name) || missed.has(name)) return loaded.get(name);
     if (loaded.size >= MAX_RULE_FILES) {
       missed.set(name, { source: name, reason: `over the limit of ${MAX_RULE_FILES} rule files` });
@@ -58,7 +60,7 @@ export function readRules(
     const object = `${mergeBase}:${name}`;
     const type = reviewGit(cwd, ["cat-file", "-t", object]);
     if (type.status !== 0 || type.stdout.trim() !== "blob") {
-      missed.set(name, { source: name, reason: "not found as a file at the merge base" });
+      if (!optional) missed.set(name, { source: name, reason: "not found as a file at the merge base" });
       return;
     }
     const content = reviewBlob(cwd, object);
@@ -73,6 +75,7 @@ export function readRules(
   }
 
   const root = read("REVIEW.md");
+  const agents = includeRootAgents && !isDenied("AGENTS.md") ? read("AGENTS.md", true) : undefined;
   for (const { path, sides } of targets) {
     if (sides.some(side => isDenied(side))) continue;
     const names = new Set<string>();
@@ -87,13 +90,14 @@ export function readRules(
         throw new Error(`Invalid ${attribute} for ${sanitize(JSON.stringify(side))}. Set it in .gitattributes at the merge base to a repository-relative path without '..'.`);
       }
       const normalized = posix.normalize(name);
-      if (isDenied(normalized) || normalized === "REVIEW.md") continue;
+      if (isDenied(normalized) || normalized === "REVIEW.md" || (includeRootAgents && normalized === "AGENTS.md")) continue;
       names.add(normalized);
       const sources = via.get(normalized) ?? new Set<RuleAttribute>();
       sources.add(attribute);
       via.set(normalized, sources);
     }
     root?.appliesTo.push(path);
+    agents?.appliesTo.push(path);
     for (const name of names) read(name)?.appliesTo.push(path);
   }
   return { rules: [...loaded.values()], missing: [...missed.values()], via };
@@ -107,16 +111,21 @@ const displayed = (text: string): string => {
 
 export function renderRules({ rules, missing, via }: RuleSet, includeText = true): string {
   return [
-    ...rules.map(rule => [
-      "Rule from merge base:",
-      frame(rule.name),
-      "Applies to:",
-      frame(rule.appliesTo.join("\n") || "(no reviewable paths)"),
-      ...(includeText ? ["Rule text:", frame(displayed(rule.text).trimEnd())] : [
-        rule.name === "REVIEW.md" ? "Source: repository-wide REVIEW.md." :
-          `Source: base-tree ${[...(via.get(rule.name) ?? [])].join(" or ")} attribute.`,
-      ]),
-    ].join("\n")),
+    ...rules.map(rule => {
+      const rootAgents = rule.name === "AGENTS.md" && !via.has(rule.name);
+      const text = includeText && rootAgents ? withholdSecrets(rule.text).text : rule.text;
+      return [
+        "Rule from merge base:",
+        frame(rule.name),
+        "Applies to:",
+        frame(rule.appliesTo.join("\n") || "(no reviewable paths)"),
+        ...(includeText ? ["Rule text:", frame(displayed(text).trimEnd())] : [
+          rule.name === "REVIEW.md" || rootAgents
+            ? `Source: repository-wide ${rule.name}.`
+            : `Source: base-tree ${[...(via.get(rule.name) ?? [])].join(" or ")} attribute.`,
+        ]),
+      ].join("\n");
+    }),
     ...missing.map(rule => `Rule unavailable (${rule.reason}):\n${frame(rule.source)}`),
   ].join("\n\n");
 }

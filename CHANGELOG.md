@@ -25,8 +25,8 @@ the console plugin file have not changed since 0.5.1.
 Packet IDs change for repositories with an eligible root `AGENTS.md`.
 `arev gate` checks a record against the packet stored in that record and does
 not rebuild it, so a passing review recorded with 0.5.1 still passes the gate.
-That review saw `AGENTS.md` only if `.gitattributes` tagged it with
-`arev-review-rules` for the reviewed paths. For each open head in those
+Unless a review-rules attribute in `.gitattributes` already named `AGENTS.md`
+for the reviewed paths, that review did not include it. For each open head in those
 repositories, rerun the review by hand; a passing gate does not show that the
 rerun happened.
 

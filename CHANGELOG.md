@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Update `@staix/cli-output` to 0.1.5, which removes a stray escape and the
+  entire following character, preventing lone surrogates in terminal text.
+  [Issue #44](https://github.com/STAIxBWLB/cli-output/issues/44)
+
 ## 0.9.0
 
 `arev run` gives reviewers clearer guidance on advisory and blocking

@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { argumentError, runTranscripts } from "@staix/mcp-stdio";
 import { Refusal, appendEvent, readLedger } from "../src/ledger.ts";
-import { MCP_TOOLS, RUN_STATE_FILE, mcpFailureText, mcpHandlers } from "../src/mcp.ts";
+import { version } from "../package.json";
+import { MCP_ENV_KEYS, MCP_TOOLS, RUN_STATE_FILE, mcpFailureText, mcpHandlers } from "../src/mcp.ts";
 import { buildPacket } from "../src/packet.ts";
 
 const cleanup: string[] = [];
@@ -18,7 +20,7 @@ afterEach(() => {
 });
 
 /** A repository with a base commit, one change on top, and an origin default branch sitting at the base. */
-function repo(): { dir: string; base: string } {
+function repo(value = 2): { dir: string; base: string; home: string } {
   const dir = mkdtempSync(join(tmpdir(), "arev-mcp-")), home = mkdtempSync(join(tmpdir(), "arev-mcp-home-"));
   cleanup.push(dir, home);
   // The ledger lives under AGENTHUB_HOME and is refused inside the reviewed worktree, so the home is a sibling.
@@ -44,10 +46,18 @@ function repo(): { dir: string; base: string } {
   const base = git("rev-parse", "HEAD");
   git("update-ref", "refs/remotes/origin/main", base);
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  write("src/a.ts", "export const a = 2;\n");
+  write("src/a.ts", `export const a = ${value};\n`);
   git("add", "-A");
   git("commit", "-q", "-m", "change");
-  return { dir, base };
+  return { dir, base, home };
+}
+
+function fixtureHandlers(cwd: string) {
+  const handlers = mcpHandlers();
+  const context = { cwd, env: { ...process.env }, sessionId: "direct-fixture" };
+  return Object.fromEntries(Object.entries(handlers).map(([name, handler]) =>
+    [name, (args: Record<string, unknown>) => handler(args, context)])) as
+    Record<keyof typeof handlers, (args: Record<string, unknown>) => unknown>;
 }
 
 type Schema = {
@@ -60,7 +70,7 @@ const schemaOf = (name: string): Schema => tools.find(tool => tool.name === name
 
 /** A packet and the report written from it, so the schema cases run on the arguments the flow really passes. */
 function flow(dir: string, base: string): { request: Record<string, unknown>; report: Record<string, unknown> } {
-  const built = mcpHandlers(dir).arev_packet({ subject: "range", base, head: "HEAD" }) as
+  const built = fixtureHandlers(dir).arev_packet({ subject: "range", base, head: "HEAD" }) as
     { packet: { id: string; subject: unknown; units: { path: string }[] } };
   const request = { subject: "range", base, head: "HEAD" };
   const report = {
@@ -103,11 +113,11 @@ test("every tool's schema accepts the arguments the flow passes, under the proto
 test("arev_rules takes no base argument, so the trusted merge base is the only one read", () => {
   expect(argumentError({ paths: ["src/a.ts"], base: "HEAD" }, schemaOf("arev_rules"))).toBe("unknown argument: base; allowed: paths");
   const { dir, base } = repo();
-  const result = mcpHandlers(dir).arev_rules({ paths: ["src/a.ts"] }) as { base: string; rules: string };
+  const result = fixtureHandlers(dir).arev_rules({ paths: ["src/a.ts"] }) as { base: string; rules: string };
   expect(result.base).toBe(base);
   // The denied-path filter sits in rulesForPaths, which this tool shares with `arev rules`, so a folded spelling is
   // withheld here as well: no rule claims it, and the spelling is not handed back in `appliesTo`.
-  const folded = mcpHandlers(dir).arev_rules({ paths: [".ENV", "src/a.ts"] }) as
+  const folded = fixtureHandlers(dir).arev_rules({ paths: [".ENV", "src/a.ts"] }) as
     { rules: { name: string; appliesTo: string[] }[] };
   expect(folded.rules.find(rule => rule.name === "REVIEW.md")?.appliesTo).toEqual(["src/a.ts"]);
   expect(JSON.stringify(folded)).not.toContain(".ENV");
@@ -122,7 +132,7 @@ test("arev_packet writes the packet event and prints nothing", () => {
   const { dir, base } = repo();
   const printed = spyOn(process.stdout, "write");
   const writes = (): number => printed.mock.calls.length;
-  const result = mcpHandlers(dir).arev_packet({ subject: "range", base, head: "HEAD" }) as
+  const result = fixtureHandlers(dir).arev_packet({ subject: "range", base, head: "HEAD" }) as
     { packet: { id: string }; brief: string };
   // A spy's restore clears what it recorded, so the count is read before it.
   expect(writes()).toBe(0);
@@ -136,19 +146,19 @@ test("arev_packet writes the packet event and prints nothing", () => {
 
 test("arev_record refuses a report with no head, naming the tool argument", () => {
   const { dir } = repo();
-  expect(() => mcpHandlers(dir).arev_record({ report: { v: 1, packet: { subject: {} } } }))
+  expect(() => fixtureHandlers(dir).arev_record({ report: { v: 1, packet: { subject: {} } } }))
     .toThrow(/the report argument has no full commit SHA at packet\.subject\.head/);
 });
 
 test("arev_resolve refuses accepted, naming the terminal", () => {
   const { dir } = repo();
-  expect(() => mcpHandlers(dir).arev_resolve({ finding: "bugs:x", as: "accepted" }))
+  expect(() => fixtureHandlers(dir).arev_resolve({ finding: "bugs:x", as: "accepted" }))
     .toThrow(/person's decision/);
 });
 
 test("arev_resolve refuses arguments it will not echo: the id and the head", () => {
   const { dir } = repo();
-  const handlers = mcpHandlers(dir);
+  const handlers = fixtureHandlers(dir);
   const complaint = (args: Record<string, unknown>): string => {
     try {
       handlers.arev_resolve(args);
@@ -179,7 +189,7 @@ test("a failed tool call carries a cause and a next step, and never an internal 
 test("arev_gate answers through the same decision the CLI prints, and posts nothing", () => {
   const { dir } = repo();
   const printed = spyOn(process.stdout, "write");
-  const result = mcpHandlers(dir).arev_gate({}) as { head: string; ok: boolean; open: string[] };
+  const result = fixtureHandlers(dir).arev_gate({}) as { head: string; ok: boolean; open: string[] };
   const writes = printed.mock.calls.length;
   printed.mockRestore();
   expect(writes).toBe(0);
@@ -193,7 +203,7 @@ test("the AC9 flow runs over the tools, validated as the protocol validates it",
   const { report } = flow(dir, base);
   // The report the flow writes is what the protocol has to accept before any handler runs.
   expect(argumentError({ report }, schemaOf("arev_record"))).toBeUndefined();
-  const handlers = mcpHandlers(dir);
+  const handlers = fixtureHandlers(dir);
   const recorded = handlers.arev_record({ report }) as { id: string; head: string; blockingOpen: number };
   expect(recorded.blockingOpen).toBe(0);
   const shown = handlers.arev_show({}) as { view: { record?: string; counts: { important: number } } };
@@ -204,12 +214,78 @@ test("the AC9 flow runs over the tools, validated as the protocol validates it",
   expect(gated.record).toBe(recorded.id);
 });
 
-test("the MCP server passes the shared protocol transcripts", async () => {
-  const { dir } = repo();
+test.each(["stdio", "socket"] as const)("the MCP server passes shared protocol transcripts over %s", async transport => {
   const results = await runTranscripts({
-    name: "arev", version: "fixture", tools: MCP_TOOLS, handlers: mcpHandlers(dir), failureText: mcpFailureText,
-  });
+    name: "arev", version: "fixture", tools: MCP_TOOLS, handlers: mcpHandlers(), failureText: mcpFailureText,
+  }, transport);
   expect(results.filter(result => !result.passed)).toEqual([]);
+});
+
+test("one socket backend isolates repository and ledger state across sessions", async () => {
+  const first = repo(2), second = repo(3);
+  const backend = mkdtempSync(join(tmpdir(), "arev-s-"));
+  cleanup.push(backend);
+  const socket = join(backend, "s");
+  const entry = join(import.meta.dir, "../bin/arev.js");
+  const child = Bun.spawn([process.execPath, entry, "mcp", "--listen", socket, "--idle-exit-ms", "1500"], {
+    cwd: backend, env: { ...process.env, AGENTHUB_HOME: backend }, stdout: "pipe", stderr: "pipe",
+  });
+  async function session(fixture: ReturnType<typeof repo>) {
+    const connection = createConnection(socket);
+    const messages = [
+      { v: 1, tool: "arev", version, cwd: fixture.dir, pid: process.pid,
+        env: { AGENTHUB_HOME: fixture.home, PATH: process.env.PATH ?? "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } },
+      { jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {} } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "arev_packet",
+        arguments: { subject: "range", base: fixture.base, head: "HEAD" } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "arev_show", arguments: {} } },
+    ];
+    connection.end(messages.map(message => JSON.stringify(message)).join("\n") + "\n");
+    const chunks: Buffer[] = [];
+    for await (const chunk of connection) chunks.push(chunk);
+    return Buffer.concat(chunks).toString().trim().split("\n").map(line => JSON.parse(line));
+  }
+  try {
+    for (let attempt = 0; !existsSync(socket) && child.exitCode === null && attempt < 200; attempt++) await Bun.sleep(10);
+    expect(existsSync(socket)).toBe(true);
+    const replies = await Promise.all([session(first), session(second)]);
+    const ids = replies.map((result, index) => {
+      expect(result.map(reply => reply.id)).toEqual([1, 2, 3]);
+      const packet = JSON.parse(result[1].result.content[0].text);
+      expect(packet.brief).toContain(`export const a = ${index + 2};`);
+      expect(JSON.parse(result[2].result.content[0].text)).toMatchObject({ events: 1 });
+      return packet.packet.id;
+    });
+    expect(ids[0]).not.toBe(ids[1]);
+    for (const [index, fixture] of [first, second].entries()) {
+      const events = readLedger(fixture.dir, { home: fixture.home });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ type: "packet", packet: { id: ids[index] } });
+      // The fixtures share an origin and therefore a project ID. Reading the other home with
+      // the same repo must find the other session's packet, rather than this session's packet.
+      expect(readLedger(fixture.dir, { home: index === 0 ? second.home : first.home })).toMatchObject([
+        { type: "packet", packet: { id: ids[1 - index] } },
+      ]);
+      expect(readLedger(fixture.dir, { home: backend })).toEqual([]);
+    }
+    expect(await child.exited).toBe(0);
+    expect(await new Response(child.stderr).text()).toBe("");
+    expect(existsSync(socket)).toBe(false);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+  }
+}, 10_000);
+
+test("the MCP environment manifest keys contain the review, subprocess and Git config inputs", () => {
+  expect(MCP_ENV_KEYS).toContain("AGENTHUB_HOME");
+  expect(MCP_ENV_KEYS).toContain("HOME");
+  expect(MCP_ENV_KEYS).toContain("PATH");
+  expect(MCP_ENV_KEYS).toContain("GIT_CONFIG_GLOBAL");
+  expect(MCP_ENV_KEYS).toContain("GH_TOKEN");
+  expect(new Set(MCP_ENV_KEYS).size).toBe(MCP_ENV_KEYS.length);
 });
 
 test.each([
@@ -287,7 +363,7 @@ test("stdio packet, record and gate complete over actual JSON-RPC", () => {
 
 test("MCP selects and resolves findings only in the requested PR thread", () => {
   const { dir, base } = repo();
-  const handlers = mcpHandlers(dir);
+  const handlers = fixtureHandlers(dir);
   for (const pr of [undefined, 7] as const) {
     const { packet } = buildPacket(dir, { kind: "range", base, head: "HEAD", pr });
     appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet });

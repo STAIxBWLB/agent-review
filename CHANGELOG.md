@@ -9,6 +9,9 @@
   Finished reviews still record if temporary home removal fails, and the
   reviewer prompt asks for secret-shaped values to be described without quoting.
   [Issue #112](https://github.com/STAIxBWLB/agent-review/issues/112)
+- Serve independent MCP sessions over a Unix socket with `arev mcp --listen`.
+  Each session uses its caller's working directory and environment.
+  [Issue #114](https://github.com/STAIxBWLB/agent-review/issues/114)
 
 ## 0.9.0
 

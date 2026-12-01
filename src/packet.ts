@@ -8,7 +8,7 @@ import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
 import { githubRepository, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
-import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
+import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
 import { readAttributes, readRules, renderRules, rootInstructions, type RuleMissing, type RuleText } from "./rules.ts";
 
 type FileProfileRequest = {
@@ -153,7 +153,7 @@ function reviewMetadata(cwd: string, repository: string, kind: "pr" | "issue", n
   if (timeout <= 0) throw new Error("GitHub contract reads timed out. Check gh connectivity and retry.");
   const result = spawnSync("gh", [kind, "view", number, "--repo", `github.com/${repository}`, "--json", fields], {
     cwd, encoding: "utf8", timeout, maxBuffer: 512 * 1024, killSignal: "SIGKILL",
-    env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+    env: { ...reviewEnv(), GH_PROMPT_DISABLED: "1" },
   });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
     throw new Error("GitHub CLI gh is unavailable. Install gh or specify the range with --from and --to.");
@@ -718,7 +718,11 @@ export function buildPacket(cwd: string, request: PacketRequest, options: Packet
   // Pair workspace copies and renames in one inventory without changing the real index.
   const indexPath = checkedOutput(reviewGit(root, ["rev-parse", "--git-path", "index"]), "the Git index path");
   let temp: string;
-  try { temp = mkdtempSync(join(tmpdir(), "arev-index-")); }
+  const sessionCwd = reviewSessionCwd();
+  const env = reviewEnv();
+  const tempDirectory = sessionCwd === undefined ? tmpdir()
+    : resolve(sessionCwd, env.TMPDIR || env.TMP || env.TEMP || "/tmp");
+  try { temp = mkdtempSync(join(tempDirectory, "arev-index-")); }
   catch { throw new Error("Cannot create a temporary Git index directory. Check temporary directory permissions and retry."); }
   try {
     const indexFile = join(temp, "index");

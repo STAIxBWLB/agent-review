@@ -26,7 +26,7 @@ bun add -g @staix/agent-review
 - `arev show`: Show the recorded review for a head
 - `arev evidence`: Request, attach or list evidence for unsupported claims
 - `arev gate`: Answer whether this exact head is reviewed, and post the status with --post
-- `arev mcp`: Serve the review tools over MCP on stdio
+- `arev mcp`: Serve the review tools over MCP on stdio or a Unix socket
 - `arev setup`: Set up a coding host or register the agent-console plugin
 - `arev --help`: Show usage
 - `arev --version`: Show version
@@ -249,6 +249,13 @@ existing registration. After each upgrade of arev, run
 `arev setup console --undo` and then `arev setup console --apply` to register
 the new version.
 
+## MCP transports
+
+`arev mcp` serves one stdio session. On macOS and Linux,
+`arev mcp --listen SOCKET [--idle-exit-ms N]` serves a separate MCP session
+for each same-user Unix socket connection. Each connection uses the working
+directory and environment supplied by its hello frame.
+
 ## Running a review
 
 Run `arev run --pr N --implementer ID` to select a reviewer, export the packet
@@ -328,6 +335,9 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 `src/commands-table.ts`.
 
 ## AGENTS.md background
+
+- On 2026-12-02, pinned the direct `@staix/mcp-stdio` dependency to 1.2.0
+  for shared Unix socket sessions (#114).
 
 - On 2026-12-02, added explicit Kimi session retention for reviewing tool
   calls and screening failures after a run (#112).

@@ -44,8 +44,9 @@ Code packets and `arev rules` read the root `REVIEW.md`, the root `AGENTS.md`
 when available, and files tagged with `arev-review-rules` (or its legacy alias
 `ahub-review-rules`) at the merge base. Both root rules apply to every reviewable path.
 `arev run` also gives the reviewer that merge-base root `AGENTS.md` as
-instructions in its prompt, after the prompt's read-only, exact-head and
-report-format rules. Nothing from the reviewed head is passed as instructions.
+instructions at the start of its prompt, before the bundle. The prompt's
+read-only, exact-head and report-format rules take precedence over them.
+Nothing from the reviewed head is passed as instructions.
 A path the deny list withholds from review contributes no rule: the supplied
 spelling is matched the way the packet matches it, so a folded or backslashed
 spelling counts too, and the output counts it as `withheld as denied` instead of
@@ -323,6 +324,9 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
   `arev run` passes the merge-base root `AGENTS.md` to the reviewer as
   instructions (#103). A rule there was found 2 of 2 times when a reviewer
   loaded the file as its own instructions and 0 of 14 times as quoted data.
+  The instructions moved to the start of the prompt the same day (#106): at
+  the end, the rule was found 1 of 3 times, against 3 of 3 for a short prompt
+  with the same instructions.
 
 - On 2026-11-29, set the supported `@staix/agent-mem` range to
   `>=0.40.0 <1.0.0`. The lockfile resolves 0.43.0. The exact

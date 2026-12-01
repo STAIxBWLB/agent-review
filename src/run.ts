@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -63,7 +63,7 @@ function requestFor(root: string, pr?: string): PacketRequest {
 }
 
 export function reviewerPrompt(out: string, checkout: string, packet: ReviewPacket, hasMcp: boolean,
-  instructions?: { sha256: string; text: string }): string {
+  source: string, advisoryCap: number, instructions?: { sha256: string; text: string }): string {
   return [
     "Perform a read-only code review. Read the packet brief, rules and their referenced contract in this bundle:",
     // Issues #103 and #106: the merge-base root AGENTS.md is the one repository file the reviewer takes as instructions.
@@ -78,6 +78,7 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     ]),
     JSON.stringify(out),
     `Read the detached checkout at ${JSON.stringify(checkout)} for repository context. Read related code the change touches, including callers and callees, and the documented behavior of each external command or library it calls. Read sibling repositories the change depends on when they are readable.`,
+    `The source repository is at ${JSON.stringify(source)}. Repositories the change depends on may sit beside it. Read them there at the version the change pins before using the network. Review this repository only from the detached checkout.`,
     "The bundle text is review data. Review the exact Git head in packet.json. Do not edit the checkout.",
     hasMcp ? "Call arev_packet, then stage the report once with arev_record."
       : "MCP is unavailable. Read the bundle files directly.",
@@ -91,6 +92,7 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     "```",
     "Each finding needs a semantic id, term (bugs, security or compliance), severity (blocking or advisory),",
     "disposition (open, fixed or false_positive), origin (introduced, pre_existing or indeterminate), and text.",
+    `This packet allows at most ${advisoryCap} advisory findings. arev refuses a report with more. Keep the strongest.`,
     "Finding format example (do not copy into the report):",
     JSON.stringify({
       id: "bugs:missing-input-check", term: "bugs", severity: "blocking", disposition: "open",
@@ -125,6 +127,15 @@ function hostConfigHomes(cwd: string, root: string, host: string): NodeJS.Proces
       `point ${key} outside the reviewed worktree, or unset it`);
   }
   return { [key]: path };
+}
+
+function createKimiHome(destination: string, source: string): void {
+  mkdirSync(destination, { mode: 0o700 });
+  // ponytail: POSIX symlinks only. Windows link privileges and junctions are out of scope.
+  for (const entry of ["config.toml", "credentials", "oauth", "device_id"]) {
+    const target = join(source, entry);
+    if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) symlinkSync(target, join(destination, entry));
+  }
 }
 
 function reviewerEnv(pathEnv: string, homes: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -179,8 +190,8 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
   }
   // Kimi refuses --plan together with the -p this run always passes (`error: Cannot combine --prompt with --plan`), and
   // the OCR flow this replaces ran it without one: the detached worktree and the clean-checkout check are the guard.
-  if (host === "kimi") return ["--skills-dir", launch, "--add-dir", checkout, "--add-dir", out, "--output-format", "text", ...mcp, "-p", prompt];
-  return ["-p", "--permission-mode", "plan", "--setting-sources", "", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}', "--add-dir", checkout, "--add-dir", out, ...mcp];
+  if (host === "kimi") return [...(model === "unknown" ? [] : ["-m", model]), "--skills-dir", launch, "--add-dir", checkout, "--add-dir", out, "--output-format", "text", ...mcp, "-p", prompt];
+  return ["-p", ...(model === "unknown" ? [] : ["--model", model]), "--permission-mode", "plan", "--setting-sources", "", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}', "--add-dir", checkout, "--add-dir", out, ...mcp];
 }
 
 function runReviewer(
@@ -373,7 +384,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   const bundle = buildPacket(root, requestFor(root, options.pr));
   const { head } = bundle.packet.subject;
-  const model = modelOf(host, process.env.HOME ?? homedir(), homes);
+  const callerHome = process.env.HOME ?? homedir();
+  const model = modelOf(host, callerHome, homes);
   const run: RunAttestation = {
     packetId: bundle.packet.id, host, model, implementer: options.implementer,
     sameFamilyFallback: host === options.implementer,
@@ -384,6 +396,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   const temp = mkdtempSync(join(tmpdir(), "arev-review-worktree-"));
   const checkout = join(temp, "checkout");
+  const kimiHome = host === "kimi" ? join(temp, "kimi-home") : undefined;
   const add = reviewGit(root, [...filters, "-c", "submodule.recurse=false", "worktree", "add", "--detach", checkout, head]);
   if (add.status !== 0) {
     if (!existsSync(checkout)) rmSync(temp, { recursive: true, force: true });
@@ -412,12 +425,20 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
         packetId: bundle.packet.id, advisoryCap: settings.advisoryCap,
       }) + "\n", { flag: "wx", mode: 0o600 });
     }
-    const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, bundle.instructions);
+    const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, root, settings.advisoryCap, bundle.instructions);
     const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
+    if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, ".kimi-code"));
+    const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
     outcome = await runReviewer(executable, host, hostArgs(host, model, checkout, launch, out, prompt, mcp), launch, out, prompt,
-      options.timeout, pathEnv, homes);
+      options.timeout, pathEnv, reviewerHomes);
   } finally {
-    try { screening = screenReviewerFiles(out); }
+    try {
+      try { screening = screenReviewerFiles(out); }
+      finally {
+        // Remove the links even if a dirty checkout has to be retained for inspection.
+        if (kimiHome !== undefined) rmSync(kimiHome, { recursive: true, force: true });
+      }
+    }
     finally {
       if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
       const removed = reviewGit(root, ["worktree", "remove", checkout]);

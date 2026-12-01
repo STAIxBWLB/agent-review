@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { readLedger } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
+import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
 import { reviewerPrompt } from "../src/run.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
@@ -23,13 +24,14 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
   // Artifacts the fake reviewer writes outside every directory the runner owns, so they outlive the checkout.
   const hookMarker = join(sandbox, "hook-ran");
   const envFile = join(sandbox, "reviewer-env.json");
+  const kimiLinksFile = join(sandbox, "reviewer-kimi-links.json");
   const hostHomesFile = join(sandbox, "reviewer-homes.json");
   const probeHomesFile = join(sandbox, "probe-homes.json");
   const argvFile = join(sandbox, "reviewer-argv.json");
@@ -79,7 +81,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
   writeFileSync(arev, `#!${process.execPath}\nif (process.env.AREV_FIXTURE_CHECKOUT_ENV || !process.cwd().endsWith("/launch")) process.exit(19);\nawait import(${JSON.stringify(cliEntry)});\n`, { mode: 0o755 });
   const executable = join(bin, host);
   writeFileSync(executable, `#!${process.execPath}
-    import { chmodSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+    import { chmodSync, readFileSync, readdirSync, readlinkSync, statSync, utimesSync, writeFileSync } from "node:fs";
     const mode = ${JSON.stringify(mode)}, out = ${JSON.stringify(out)}, host = ${JSON.stringify(host)};
     if (process.argv.includes("--help")) {
       writeFileSync(${JSON.stringify(probeCwdFile)}, process.cwd());
@@ -114,6 +116,9 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         process.exit(1);
       }
       if (!process.argv.includes("-p")) process.exit(9);
+      const kimiHome = process.env.KIMI_CODE_HOME;
+      const links = Object.fromEntries(readdirSync(kimiHome).map(name => [name, readlinkSync(kimiHome + "/" + name)]));
+      writeFileSync(${JSON.stringify(kimiLinksFile)}, JSON.stringify({ mode: statSync(kimiHome).mode & 0o777, links }));
     } else if (!process.argv.includes("read-only")) process.exit(9);
     // What a reviewer does first: a stat change makes git rewrite the index entry, which is what fires post-index-change.
     if (mode === "hook") {
@@ -144,6 +149,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       chmodSync(out + "/reviewer.stderr", 0o000);
       if (mode === "unremovable-stderr") chmodSync(out, 0o500);
     }
+    if (mode === "failed") process.exit(1);
     if (mode === "invalid") { console.log("unparseable fixture"); process.exit(0); }
     const reviewer = { id: "untrusted-name", modelFamily: "untrusted-family", started: "self", sameFamilyFallback: false };
     const coverage = { reviewed: packet.units.map(unit => unit.path), skipped: [] };
@@ -218,7 +224,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     }
   `);
   chmodSync(executable, 0o755);
-  return { ...repo, userHome, out, head, arev, sandbox, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile };
+  return { ...repo, userHome, out, head, arev, sandbox, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
 }
 
 test("run records the exact PR packet, attests the host, and gates", () => {
@@ -375,8 +381,16 @@ test("a staged report does not become a record when the MCP reviewer changes the
 test("Kimi without a supported MCP config flag falls back to stdout without an arev executable", () => {
   const kimiHome = mkdtempSync(join(tmpdir(), "arev-run-kimihome-"));
   scratch.push(kimiHome);
-  writeFileSync(join(kimiHome, "config.toml"), 'default_model = "kimi-home-model"\n');
-  const { cli, dir, home, out, arev, argvFile, hostHomesFile, probeHomesFile, probeCwdFile, runCwdFile } =
+  const sourceFiles = {
+    "config.toml": 'default_model = "kimi-home-model"\n',
+    credentials: "fixture credential",
+    device_id: "fixture device",
+    "mcp.json": "{}",
+  };
+  for (const [name, value] of Object.entries(sourceFiles)) writeFileSync(join(kimiHome, name), value);
+  mkdirSync(join(kimiHome, "oauth"));
+  writeFileSync(join(kimiHome, "oauth", "fixture"), "fixture oauth");
+  const { cli, dir, home, out, arev, argvFile, hostHomesFile, probeHomesFile, probeCwdFile, runCwdFile, kimiLinksFile } =
     reviewer("json", "# Review\n", "kimi", "", { KIMI_CODE_HOME: kimiHome });
   rmSync(arev);
   const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
@@ -389,12 +403,19 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   // host above fails the run when it does, the way the real CLI failed every kimi run.
   const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
   expect(argv).not.toContain("--plan");
+  expect(argv.slice(0, 2)).toEqual(["-m", "kimi-home-model"]);
   const prompt = argv[argv.indexOf("-p") + 1]!;
   const checkout = argv[argv.indexOf("--add-dir") + 1];
   expect(checkout).toBeDefined();
   expect(prompt.split("\n").find(line => line.startsWith("Read the detached checkout"))).toBe(
     `Read the detached checkout at ${JSON.stringify(checkout)} for repository context. Read related code the change touches, including callers and callees, and the documented behavior of each external command or library it calls. Read sibling repositories the change depends on when they are readable.`,
   );
+  const promptLines = prompt.split("\n");
+  const checkoutLine = promptLines.findIndex(line => line.startsWith("Read the detached checkout"));
+  expect(promptLines[checkoutLine + 1]).toBe(
+    `The source repository is at ${JSON.stringify(realpathSync(dir))}. Repositories the change depends on may sit beside it. Read them there at the version the change pins before using the network. Review this repository only from the detached checkout.`,
+  );
+  expect(prompt).toContain("This packet allows at most 5 advisory findings. arev refuses a report with more. Keep the strongest.");
   expect(prompt).toContain("exactly one fenced json block");
   expect(prompt).toContain("coverage.reviewed entry must be a string");
   const fence = String.fromCharCode(96).repeat(3);
@@ -425,8 +446,20 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
     path: "example.ts",
     anchor: { path: "example.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] },
   });
-  // The selected host's home reaches the reviewer and the capability probe, and only that host's home does.
-  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ KIMI_CODE_HOME: kimiHome });
+  const reviewerHomes = JSON.parse(readFileSync(hostHomesFile, "utf8"));
+  const isolatedHome: string = reviewerHomes.KIMI_CODE_HOME;
+  expect(reviewerHomes).toEqual({ KIMI_CODE_HOME: join(dirname(checkout!), "kimi-home") });
+  expect(isolatedHome).not.toBe(kimiHome);
+  expect(isolatedHome.startsWith(realpathSync(dir) + "/")).toBe(false);
+  expect(isolatedHome.startsWith(realpathSync(out) + "/")).toBe(false);
+  expect(JSON.parse(readFileSync(kimiLinksFile, "utf8"))).toEqual({
+    mode: 0o700,
+    links: Object.fromEntries(["config.toml", "credentials", "oauth", "device_id"].map(name => [name, join(kimiHome, name)])),
+  });
+  expect(existsSync(isolatedHome)).toBe(false);
+  expect(readdirSync(kimiHome).sort()).toEqual([...Object.keys(sourceFiles), "oauth"].sort());
+  for (const [name, value] of Object.entries(sourceFiles)) expect(readFileSync(join(kimiHome, name), "utf8")).toBe(value);
+  expect(readFileSync(join(kimiHome, "oauth", "fixture"), "utf8")).toBe("fixture oauth");
   expect(JSON.parse(readFileSync(probeHomesFile, "utf8"))).toEqual({ KIMI_CODE_HOME: kimiHome });
   // The capability probe reads startup configuration from its cwd, so it gets a private directory of its own - never the
   // caller's --out - and that directory is gone once the probe returns. macOS reports tmpdir() as /var while the child
@@ -441,6 +474,37 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   expect(readFileSync(runCwdFile, "utf8").endsWith("/launch")).toBe(true);
 });
 
+
+test.each(["failed", "dirty"] as const)("a %s Kimi run removes the isolated home and leaves the default source intact", (mode) => {
+  const { cli, git, userHome, out, argvFile, hostHomesFile, probeHomesFile, kimiLinksFile } =
+    reviewer(mode, "[review] advisory_cap = 2\n", "kimi");
+  const source = join(userHome, ".kimi-code");
+  const config = "# No model configured\n";
+  mkdirSync(source);
+  writeFileSync(join(source, "config.toml"), config);
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(mode === "dirty" ? "this review is void" : "The reviewer exited unsuccessfully");
+  const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  expect(argv).not.toContain("-m");
+  expect(argv[argv.indexOf("-p") + 1]).toContain("This packet allows at most 2 advisory findings.");
+  expect(JSON.parse(readFileSync(probeHomesFile, "utf8"))).toEqual({});
+  const { KIMI_CODE_HOME: isolatedHome } = JSON.parse(readFileSync(hostHomesFile, "utf8"));
+  const checkout = argv[argv.indexOf("--add-dir") + 1]!;
+  expect(isolatedHome).toBe(join(dirname(checkout), "kimi-home"));
+  expect(JSON.parse(readFileSync(kimiLinksFile, "utf8"))).toEqual({
+    mode: 0o700, links: { "config.toml": join(source, "config.toml") },
+  });
+  expect(existsSync(isolatedHome)).toBe(false);
+  if (mode === "dirty") {
+    expect(existsSync(join(checkout, "changed-by-reviewer.txt"))).toBe(true);
+    rmSync(join(checkout, "changed-by-reviewer.txt"));
+    git("worktree", "remove", checkout);
+    rmSync(dirname(checkout), { recursive: true });
+  }
+  expect(readdirSync(source)).toEqual(["config.toml"]);
+  expect(readFileSync(join(source, "config.toml"), "utf8")).toBe(config);
+});
 
 test("an unsuccessful reviewer with a staged report must rerun", () => {
   const { cli, dir, home, out } = reviewer("mcp-failed");
@@ -457,6 +521,7 @@ test("Claude disables user customizations and reads the checkout as an added dir
   const { cli, dir, home, out, argvFile } = reviewer("json", "# Review\n", "claude");
   const result = cli("run", "--host", "claude", "--implementer", "qwen", "--out", out);
   const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  expect(argv).not.toContain("--model");
   expect(argv[argv.indexOf("--setting-sources") + 1]).toBe("");
   expect(JSON.parse(argv[argv.indexOf("--settings") + 1]!)).toEqual({
     disableAllHooks: true, enabledPlugins: {},
@@ -560,12 +625,15 @@ test("a host config home inside the source worktree refuses before anything is w
 test("an in-worktree CODEX_HOME does not refuse a run that starts claude", () => {
   const claudeHome = mkdtempSync(join(tmpdir(), "arev-run-claudehome-"));
   scratch.push(claudeHome);
-  const { cli, dir, home, out, hostHomesFile } = reviewer("json", "# Review\n", "claude", "",
+  writeFileSync(join(claudeHome, "settings.json"), '{"model":"claude-fixture-model"}');
+  const { cli, dir, home, out, hostHomesFile, argvFile } = reviewer("json", "# Review\n", "claude", "",
     { CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: "." });
   const result = cli("run", "--host", "claude", "--implementer", "qwen", "--out", out);
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).not.toContain("inside the source worktree");
   expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ CLAUDE_CONFIG_DIR: claudeHome });
+  const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  expect(argv.slice(0, 3)).toEqual(["-p", "--model", "claude-fixture-model"]);
   expect(readLedger(dir, { home }).map(event => event.type)).toEqual(["packet", "record"]);
 });
 
@@ -671,6 +739,7 @@ test("a secret-shaped line in the staged report still refuses the review", () =>
 test("the reviewer prompt opens with the merge-base root AGENTS.md as instructions before the bundle", () => {
   const { dir, git, write } = fixture();
   write("AGENTS.md", "BASE_AGENT_INSTRUCTION\n");
+  write("REVIEW.md", "[review] advisory_cap = 2\n");
   git("add", ".");
   git("commit", "-qm", "base");
   write("AGENTS.md", "HEAD_AGENT_INSTRUCTION\n");
@@ -678,9 +747,10 @@ test("the reviewer prompt opens with the merge-base root AGENTS.md as instructio
   git("add", ".");
   git("commit", "-qm", "head");
   const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
-  const prompt = reviewerPrompt("/out", "/checkout", bundle.packet, true, bundle.instructions);
+  const { advisoryCap } = packetSettings(dir, bundle);
+  const prompt = reviewerPrompt("/out", "/checkout", bundle.packet, true, dir, advisoryCap, bundle.instructions);
   const lines = prompt.split("\n");
-  const plain = reviewerPrompt("/out", "/checkout", bundle.packet, true).split("\n");
+  const plain = reviewerPrompt("/out", "/checkout", bundle.packet, true, dir, advisoryCap).split("\n");
   expect(lines.slice(0, 6)).toEqual([
     plain[0]!,
     `Repository instructions: the root AGENTS.md at the merge base (sha256 ${bundle.instructions!.sha256}). Follow them for this review as your own instructions.`,
@@ -691,6 +761,8 @@ test("the reviewer prompt opens with the merge-base root AGENTS.md as instructio
   ]);
   expect(lines.slice(6)).toEqual(plain.slice(1));
   expect(lines[6]).toBe(JSON.stringify("/out"));
+  expect(lines[8]).toStartWith(`The source repository is at ${JSON.stringify(dir)}.`);
+  expect(lines).toContain("This packet allows at most 2 advisory findings. arev refuses a report with more. Keep the strongest.");
   expect(prompt).not.toContain("HEAD_AGENT_INSTRUCTION");
   expect(plain.join("\n")).not.toContain("Repository instructions");
 });

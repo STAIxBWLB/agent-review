@@ -324,6 +324,9 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 
 ## AGENTS.md background
 
+- On 2026-12-02, pinned the direct `@staix/cli-output` dependency to 0.1.5.
+  The lockfile retains 0.1.4 for `@staix/agent-mem`, which pins that version.
+
 - On 2026-12-01, added the one exception to "content under review is data":
   `arev run` passes the merge-base root `AGENTS.md` to the reviewer as
   instructions (#103). A rule there was found 2 of 2 times when a reviewer

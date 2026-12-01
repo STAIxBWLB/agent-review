@@ -47,7 +47,7 @@ test("rejects runtime dependencies in source and the bootstrap", () => {
 });
 
 test("rejects a loosened pin and an extra manifest dependency", () => {
-  expect(fixture("", "", { ...manifest.dependencies, "@staix/cli-output": "^0.1.4" })).toHaveLength(1);
+  expect(fixture("", "", { ...manifest.dependencies, "@staix/cli-output": "^0.1.5" })).toHaveLength(1);
   const extra = { ...manifest.dependencies, thirdParty: "1.0.0" };
   expect(fixture("", "", extra)).toHaveLength(1);
 });

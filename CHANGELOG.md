@@ -5,6 +5,10 @@
 - Update `@staix/cli-output` to 0.1.5, which removes a stray escape and the
   entire following character, preventing lone surrogates in terminal text.
   [Issue #44](https://github.com/STAIxBWLB/cli-output/issues/44)
+- Keep screened Kimi sessions with `arev run --host kimi --keep-session`.
+  Finished reviews still record if temporary home removal fails, and the
+  reviewer prompt asks for secret-shaped values to be described without quoting.
+  [Issue #112](https://github.com/STAIxBWLB/agent-review/issues/112)
 
 ## 0.9.0
 

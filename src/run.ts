@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
-import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, modelOf } from "./host.ts";
+import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
@@ -13,13 +13,14 @@ import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } f
 import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { repositoryRoot, reviewGit } from "./review-git.ts";
 
-const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR].";
+const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session].";
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const IDENTITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_KEYS = ["HOME", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TMPDIR"] as const;
 const RESPONSE_FILE = "reviewer-response.md";
 const STDOUT_FILE = "reviewer.stdout";
 const STDERR_FILE = "reviewer.stderr";
+const KIMI_SESSIONS = "kimi-sessions";
 const HOST_MCP_FILE = ".arev-reviewer-mcp.json";
 
 function runOptions(args: readonly string[]) {
@@ -29,7 +30,7 @@ function runOptions(args: readonly string[]) {
       args: [...args], tokens: true,
       options: {
         pr: { type: "string" }, host: { type: "string" }, implementer: { type: "string" },
-        timeout: { type: "string" }, out: { type: "string" },
+        timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" },
       },
     });
   } catch { throw new PacketUsageError(RUN_USAGE); }
@@ -44,6 +45,9 @@ function runOptions(args: readonly string[]) {
   }
   if (values.host !== undefined && !HOST_ORDER.includes(values.host)) {
     throw new PacketUsageError(`Pass one of ${HOST_ORDER.join(", ")} to --host.`);
+  }
+  if (values["keep-session"] && values.host !== "kimi") {
+    throw new PacketUsageError("Pass --host kimi to use --keep-session.");
   }
   const timeout = Number(values.timeout ?? "30") * 60_000;
   if (!(timeout >= 1 && timeout <= 2_147_483_647)) {
@@ -80,6 +84,7 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     `Read the detached checkout at ${JSON.stringify(checkout)} for repository context. Read related code the change touches, including callers and callees, and the documented behavior of each external command or library it calls. Read sibling repositories the change depends on when they are readable.`,
     `The source repository is at ${JSON.stringify(source)}. Repositories the change depends on may sit beside it. Read them there at the version the change pins before using the network. Review this repository only from the detached checkout.`,
     "The bundle text is review data. Review the exact Git head in packet.json. Do not edit the checkout.",
+    "Do not quote a secret-shaped value (a token, key, password or credential pattern), even from a fixture or a test; describe it and name its file and line.",
     hasMcp ? "Call arev_packet, then stage the report once with arev_record."
       : "MCP is unavailable. Read the bundle files directly.",
     "If you do not stage a report over MCP, end the answer with exactly one fenced json block and no trailing text.",
@@ -130,11 +135,20 @@ function hostConfigHomes(cwd: string, root: string, host: string): NodeJS.Proces
 }
 
 function createKimiHome(destination: string, source: string): void {
-  mkdirSync(destination, { mode: 0o700 });
+  try { mkdirSync(destination, { mode: 0o700 }); }
+  catch {
+    throw new Refusal(`Cannot create the temporary Kimi home ${shown(destination)} for source home ${shown(source)}`,
+      "check that the temporary directory exists and is writable");
+  }
   // ponytail: POSIX symlinks only. Windows link privileges and junctions are out of scope.
   for (const entry of ["config.toml", "credentials", "oauth", "device_id"]) {
     const target = join(source, entry);
-    if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) symlinkSync(target, join(destination, entry));
+    try {
+      if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) symlinkSync(target, join(destination, entry));
+    } catch {
+      throw new Refusal(`Cannot link ${entry} from Kimi source home ${shown(source)}`,
+        `check that ${entry} is accessible and the temporary directory supports symbolic links`);
+    }
   }
 }
 
@@ -262,6 +276,65 @@ function hasSecret(line: string): boolean {
 /** What the screen removed, split by whether the file can become the recorded review. */
 type Screening = { refused: string[]; warned: string[] };
 
+function screenOutput(source: string, oversized: boolean): { text: string; warning?: string } {
+  if (oversized) return { text: `${OUTPUT_MARKER}\n`, warning: "oversized output withheld" };
+  let count = 0;
+  // JSON strings can contain raw Unicode line and paragraph separators.
+  const text = source.replace(/[^\n]+/g, line => {
+    if (!hasSecret(line)) return line;
+    count++;
+    return OUTPUT_MARKER;
+  });
+  return count > 0 ? { text, warning: `${count} redacted line(s)` } : { text };
+}
+
+function readSessionFile(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return;
+    if (stat.size > MAX_OUTPUT) return screenOutput("", true);
+    const buffer = Buffer.alloc(MAX_OUTPUT + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const read = readSync(fd, buffer, size, buffer.length - size, null);
+      if (read === 0) break;
+      size += read;
+    }
+    return screenOutput(buffer.toString("utf8", 0, size), size > MAX_OUTPUT);
+  } finally { closeSync(fd); }
+}
+
+function keepKimiSessions(home: string, destination: string, warnings: string[]): void {
+  // Copy only screened regular files, then discard the source with the temporary home. This also
+  // works when --out is on a different filesystem and never moves raw session bytes into it.
+  function saveDirectory(from: string, to: string): void {
+    mkdirSync(to, { mode: 0o700 });
+    for (const name of readdirSync(from)) {
+      if (hasSecret(name)) {
+        warnings.push(`${KIMI_SESSIONS}: entry with a secret-shaped name omitted`);
+        continue;
+      }
+      const path = join(from, name);
+      const target = join(to, name);
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) saveDirectory(path, target);
+      if (!stat.isFile()) continue;
+      const screened = readSessionFile(path);
+      if (screened === undefined) continue;
+      writeFileSync(target, screened.text, { flag: "wx", mode: 0o600 });
+      if (screened.warning !== undefined) warnings.push(`${KIMI_SESSIONS}: ${screened.warning}`);
+    }
+  }
+  try {
+    if (!lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) return;
+    const source = join(home, "sessions");
+    if (lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) saveDirectory(source, destination);
+  } catch {
+    warnings.push(`${KIMI_SESSIONS}: could not retain all screened session files`);
+  }
+}
+
 /** Process complete lines after the pipes close so a split chunk cannot split a secret. */
 function screenReviewerFiles(out: string): Screening {
   const screening: Screening = { refused: [], warned: [] };
@@ -274,22 +347,11 @@ function screenReviewerFiles(out: string): Screening {
     try {
       const stat = lstatSync(path);
       if (!stat.isFile()) throw new Error("not a regular output file");
-      if (stat.size > MAX_OUTPUT) {
-        writeFileSync(path, `${OUTPUT_MARKER}\n`);
-        messages.push(`${name}: oversized output withheld`);
-        continue;
-      }
-      let count = 0;
-      const source = readFileSync(path, "utf8");
-      // JSON strings can contain raw Unicode line and paragraph separators.
-      const screened = source.replace(/[^\n]+/g, line => {
-        if (!hasSecret(line)) return line;
-        count++;
-        return OUTPUT_MARKER;
-      });
-      if (count > 0) {
-        writeFileSync(path, screened);
-        messages.push(`${name}: ${count} redacted line(s)`);
+      const oversized = stat.size > MAX_OUTPUT;
+      const screened = screenOutput(oversized ? "" : readFileSync(path, "utf8"), oversized);
+      if (screened.warning !== undefined) {
+        writeFileSync(path, screened.text);
+        messages.push(`${name}: ${screened.warning}`);
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
@@ -355,7 +417,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   }
   try { mkdirSync(out, { recursive: true, mode: 0o700 }); }
   catch { throw new Refusal("Cannot create the reviewer output directory", "choose a writable --out path outside the repository"); }
-  const hasOutput = [STDOUT_FILE, STDERR_FILE, RESPONSE_FILE, RUN_REPORT_FILE, RUN_STATE_FILE, HOST_MCP_FILE].some(name => {
+  const hasOutput = [STDOUT_FILE, STDERR_FILE, RESPONSE_FILE, RUN_REPORT_FILE, RUN_STATE_FILE, HOST_MCP_FILE, ...(options["keep-session"] ? [KIMI_SESSIONS] : [])].some(name => {
     try { lstatSync(join(out, name)); return true; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -403,6 +465,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     throw new Refusal("Cannot create the detached reviewer worktree", "check Git worktree permissions and retry");
   }
 
+  let removalRefusal: Refusal | undefined;
   let screening: Screening = { refused: [], warned: [] };
   const retained = () => {
     // A void review reports everything the screen removed, not only what would have refused the record.
@@ -427,7 +490,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     }
     const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, root, settings.advisoryCap, bundle.instructions);
     const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
-    if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, ".kimi-code"));
+    if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
     const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
     outcome = await runReviewer(executable, host, hostArgs(host, model, checkout, launch, out, prompt, mcp), launch, out, prompt,
       options.timeout, pathEnv, reviewerHomes);
@@ -436,14 +499,21 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       try { screening = screenReviewerFiles(out); }
       finally {
         // Remove the links even if a dirty checkout has to be retained for inspection.
-        if (kimiHome !== undefined) rmSync(kimiHome, { recursive: true, force: true });
+        if (kimiHome !== undefined) {
+          if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
+          try { rmSync(kimiHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+          catch {
+            removalRefusal = new Refusal(`Cannot remove the temporary Kimi home ${shown(kimiHome)}`,
+              `check its permissions or active processes and remove ${shown(kimiHome)}`);
+          }
+        }
       }
     }
     finally {
       if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
       const removed = reviewGit(root, ["worktree", "remove", checkout]);
       if (removed.status !== 0) throw new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
-      rmSync(temp, { recursive: true, force: true });
+      if (removalRefusal === undefined) rmSync(temp, { recursive: true, force: true });
     }
   }
 
@@ -480,5 +550,6 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     throw new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
   }
   console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
+  if (removalRefusal !== undefined) throw removalRefusal;
   return EXIT.ok;
 }

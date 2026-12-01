@@ -24,7 +24,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -81,7 +81,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
   writeFileSync(arev, `#!${process.execPath}\nif (process.env.AREV_FIXTURE_CHECKOUT_ENV || !process.cwd().endsWith("/launch")) process.exit(19);\nawait import(${JSON.stringify(cliEntry)});\n`, { mode: 0o755 });
   const executable = join(bin, host);
   writeFileSync(executable, `#!${process.execPath}
-    import { chmodSync, readFileSync, readdirSync, readlinkSync, statSync, utimesSync, writeFileSync } from "node:fs";
+    import { chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
     const mode = ${JSON.stringify(mode)}, out = ${JSON.stringify(out)}, host = ${JSON.stringify(host)};
     if (process.argv.includes("--help")) {
       writeFileSync(${JSON.stringify(probeCwdFile)}, process.cwd());
@@ -119,6 +119,14 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       const kimiHome = process.env.KIMI_CODE_HOME;
       const links = Object.fromEntries(readdirSync(kimiHome).map(name => [name, readlinkSync(kimiHome + "/" + name)]));
       writeFileSync(${JSON.stringify(kimiLinksFile)}, JSON.stringify({ mode: statSync(kimiHome).mode & 0o777, links }));
+      const sessions = kimiHome + "/sessions";
+      mkdirSync(sessions + "/nested", { recursive: true });
+      writeFileSync(sessions + "/nested/session.jsonl", "safe line\\n" + "ghp_" + "a".repeat(36) + "\\n");
+      writeFileSync(sessions + "/large.jsonl", "");
+      truncateSync(sessions + "/large.jsonl", 4 * 1024 * 1024 + 1);
+      symlinkSync(${JSON.stringify(probeHomesFile)}, sessions + "/external-file");
+      symlinkSync(${JSON.stringify(userHome)}, sessions + "/external-dir");
+      if (mode === "removal-fails") chmodSync(sessions + "/nested", 0o500);
     } else if (!process.argv.includes("read-only")) process.exit(9);
     // What a reviewer does first: a stat change makes git rewrite the index entry, which is what fires post-index-change.
     if (mode === "hook") {
@@ -149,7 +157,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       chmodSync(out + "/reviewer.stderr", 0o000);
       if (mode === "unremovable-stderr") chmodSync(out, 0o500);
     }
-    if (mode === "failed") process.exit(1);
+    if (mode === "failed" || mode === "session-fails") process.exit(1);
     if (mode === "invalid") { console.log("unparseable fixture"); process.exit(0); }
     const reviewer = { id: "untrusted-name", modelFamily: "untrusted-family", started: "self", sameFamilyFallback: false };
     const coverage = { reviewed: packet.units.map(unit => unit.path), skipped: [] };
@@ -378,6 +386,8 @@ test("a staged report does not become a record when the MCP reviewer changes the
   rmSync(dirname(retained), { recursive: true });
 });
 
+const unprivate = (value: string): string => value.replace(/^\/private(?=\/var\/)/, "");
+
 test("Kimi without a supported MCP config flag falls back to stdout without an arev executable", () => {
   const kimiHome = mkdtempSync(join(tmpdir(), "arev-run-kimihome-"));
   scratch.push(kimiHome);
@@ -396,6 +406,7 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
   expect(result.status, result.stderr).toBe(0);
   expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
+  expect(existsSync(join(out, "kimi-sessions"))).toBe(false);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
     record: { reviewer: { started: "run", id: "kimi", implementer: "qwen", model: "kimi-home-model" } },
   });
@@ -450,8 +461,8 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   const isolatedHome: string = reviewerHomes.KIMI_CODE_HOME;
   expect(reviewerHomes).toEqual({ KIMI_CODE_HOME: join(dirname(checkout!), "kimi-home") });
   expect(isolatedHome).not.toBe(kimiHome);
-  expect(isolatedHome.startsWith(realpathSync(dir) + "/")).toBe(false);
-  expect(isolatedHome.startsWith(realpathSync(out) + "/")).toBe(false);
+  expect(unprivate(isolatedHome).startsWith(unprivate(realpathSync(dir)) + "/")).toBe(false);
+  expect(unprivate(isolatedHome).startsWith(unprivate(realpathSync(out)) + "/")).toBe(false);
   expect(JSON.parse(readFileSync(kimiLinksFile, "utf8"))).toEqual({
     mode: 0o700,
     links: Object.fromEntries(["config.toml", "credentials", "oauth", "device_id"].map(name => [name, join(kimiHome, name)])),
@@ -464,7 +475,6 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   // The capability probe reads startup configuration from its cwd, so it gets a private directory of its own - never the
   // caller's --out - and that directory is gone once the probe returns. macOS reports tmpdir() as /var while the child
   // sees /private/var, so a plain string comparison here would pass whatever directory the probe was given.
-  const unprivate = (value: string): string => value.replace(/^\/private(?=\/var\/)/, "");
   const probeCwd = readFileSync(probeCwdFile, "utf8");
   expect(unprivate(probeCwd) === out || unprivate(probeCwd).startsWith(`${out}/`)).toBe(false);
   expect(unprivate(probeCwd).startsWith(`${dir}/`) || unprivate(probeCwd) === dir).toBe(false);
@@ -504,6 +514,76 @@ test.each(["failed", "dirty"] as const)("a %s Kimi run removes the isolated home
   }
   expect(readdirSync(source)).toEqual(["config.toml"]);
   expect(readFileSync(join(source, "config.toml"), "utf8")).toBe(config);
+});
+
+test("a successful Kimi run records the model from the default source home", () => {
+  const { cli, dir, home, userHome, out, kimiLinksFile } = reviewer("json", "# Review\n", "kimi");
+  const source = join(userHome, ".kimi-code");
+  mkdirSync(source);
+  writeFileSync(join(source, "config.toml"), 'default_model = "default-kimi-fixture"\n');
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(kimiLinksFile, "utf8")).links).toEqual({ "config.toml": join(source, "config.toml") });
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record", record: { reviewer: { model: "default-kimi-fixture" } } });
+});
+
+test("a Kimi home removal failure reports the directory after recording the finished review", () => {
+  const { cli, dir, home, userHome, out, hostHomesFile } = reviewer("removal-fails", "# Review\n", "kimi");
+  const source = join(userHome, ".kimi-code");
+  const config = 'default_model = "removal-fixture"\n';
+  mkdirSync(source);
+  writeFileSync(join(source, "config.toml"), config);
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  const { KIMI_CODE_HOME: isolatedHome } = JSON.parse(readFileSync(hostHomesFile, "utf8"));
+  try {
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`Cannot remove the temporary Kimi home ${isolatedHome}`);
+    expect(result.stderr).toContain(`remove ${isolatedHome}`);
+    expect(result.stdout).toContain("Recorded review");
+    expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record" });
+    expect(readdirSync(source)).toEqual(["config.toml"]);
+    expect(readFileSync(join(source, "config.toml"), "utf8")).toBe(config);
+  } finally {
+    const blocked = join(isolatedHome, "sessions", "nested");
+    if (existsSync(blocked)) chmodSync(blocked, 0o700);
+    rmSync(dirname(isolatedHome), { recursive: true, force: true });
+  }
+});
+
+test("Kimi home setup refuses with the source and the entry that cannot be linked", () => {
+  const source = join(mkdtempSync(join(tmpdir(), "arev-kimi-source-file-")), "not-a-directory");
+  scratch.push(dirname(source));
+  writeFileSync(source, "fixture");
+  const { cli, out, argvFile } = reviewer("json", "# Review\n", "kimi", "", { KIMI_CODE_HOME: source });
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`Cannot link config.toml from Kimi source home ${source}`);
+  expect(result.stderr).toContain("supports symbolic links");
+  expect(existsSync(argvFile)).toBe(false);
+});
+
+test.each(["json", "session-fails"] as const)("keeps screened Kimi sessions after a %s run", (mode) => {
+  const { cli, dir, home, out, probeHomesFile } = reviewer(mode, "# Review\n", "kimi");
+  const result = cli("run", "--host", "kimi", "--keep-session", "--implementer", "qwen", "--out", out);
+  expect(result.status, result.stderr).toBe(mode === "json" ? 0 : 1);
+  const kept = join(out, "kimi-sessions");
+  expect(readdirSync(kept).sort()).toEqual(["large.jsonl", "nested"]);
+  expect(readFileSync(join(kept, "nested", "session.jsonl"), "utf8")).toBe("safe line\n[redacted reviewer output]\n");
+  expect(readFileSync(join(kept, "large.jsonl"), "utf8")).toBe("[redacted reviewer output]\n");
+  expect(readFileSync(probeHomesFile, "utf8")).toBe("{}");
+  expect(result.stderr).toContain("kimi-sessions: 1 redacted line(s)");
+  expect(result.stderr).toContain("kimi-sessions: oversized output withheld");
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(mode === "json");
+});
+
+test("--keep-session is a usage error without an explicit Kimi host", () => {
+  const { cli, out } = reviewer("json");
+  for (const host of [[], ["--host", "codex"]]) {
+    const result = cli("run", ...host, "--keep-session", "--implementer", "qwen", "--out", out);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("Pass --host kimi to use --keep-session.");
+  }
+  expect(existsSync(out)).toBe(false);
 });
 
 test("an unsuccessful reviewer with a staged report must rerun", () => {
@@ -760,6 +840,9 @@ test("the reviewer prompt opens with the merge-base root AGENTS.md as instructio
     "--- end repository instructions ---",
   ]);
   expect(lines.slice(6)).toEqual(plain.slice(1));
+  const noQuoting = "Do not quote a secret-shaped value (a token, key, password or credential pattern), even from a fixture or a test; describe it and name its file and line.";
+  expect(lines.filter(line => line === noQuoting)).toHaveLength(1);
+  expect(plain.filter(line => line === noQuoting)).toHaveLength(1);
   expect(lines[6]).toBe(JSON.stringify("/out"));
   expect(lines[8]).toStartWith(`The source repository is at ${JSON.stringify(dir)}.`);
   expect(lines).toContain("This packet allows at most 2 advisory findings. arev refuses a report with more. Keep the strongest.");

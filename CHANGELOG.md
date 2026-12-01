@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `arev run` puts the merge-base root `AGENTS.md` instructions at the start of
+  the reviewer prompt, before the bundle and the report format, instead of at
+  the end. The prompt's own rules still take precedence. Prompts without
+  instructions and packet IDs do not change.
+  [Issue #106](https://github.com/STAIxBWLB/agent-review/issues/106)
+
 ## 0.7.0
 
 `arev run` reviewers now follow the repository's root `AGENTS.md` as

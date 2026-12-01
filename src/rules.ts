@@ -109,6 +109,12 @@ const displayed = (text: string): string => {
   return bytes.length > RULE_BYTES ? `${bytes.subarray(0, RULE_BYTES).toString("utf8")}\n[cut at ${RULE_BYTES} bytes]` : text;
 };
 
+/** The merge-base root AGENTS.md as `arev run` passes it to the reviewer as instructions: the text rules.md shows. */
+export function rootInstructions({ rules, via }: RuleSet): { sha256: string; text: string } | undefined {
+  const rule = rules.find(rule => rule.name === "AGENTS.md" && !via.has(rule.name));
+  return rule && { sha256: rule.sha256, text: displayed(withholdSecrets(rule.text).text).trimEnd() };
+}
+
 export function renderRules({ rules, missing, via }: RuleSet, includeText = true): string {
   return [
     ...rules.map(rule => {

@@ -9,7 +9,7 @@ import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
 import { githubRepository, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
-import { readAttributes, readRules, renderRules, type RuleMissing, type RuleText } from "./rules.ts";
+import { readAttributes, readRules, renderRules, rootInstructions, type RuleMissing, type RuleText } from "./rules.ts";
 
 type FileProfileRequest = {
   kind: "file-set";
@@ -59,6 +59,8 @@ export interface PacketBundle {
   rules: string;
   rulesMissing: RuleMissing[];
   brief: string;
+  /** The merge-base root AGENTS.md that `arev run` gives the reviewer as instructions; never part of the packet id. */
+  instructions?: { sha256: string; text: string };
   contractText?: string;
   /** Prose contracts in which secret-shaped values were replaced with `<withheld>`: the label and the count, never a value. */
   withheld?: ContractWithheld[];
@@ -888,7 +890,8 @@ function buildPacketFromIndex(
     "Check each never or must statement in the rules above against the change's failure and cleanup paths, and cite the rule and its line in the finding.",
     "Coverage: record every reviewable path as reviewed or skipped with a reason.",
   ].join("\n\n");
-  return { packet, diff: patch, rules, rulesMissing: ruleSet.missing, brief };
+  const instructions = rootInstructions(ruleSet);
+  return { packet, diff: patch, rules, rulesMissing: ruleSet.missing, brief, ...(instructions && { instructions }) };
 }
 
 function parseNumstat(stdout: string): Map<string, { insertions: number; deletions: number; binary: boolean }> {

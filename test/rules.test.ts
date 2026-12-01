@@ -52,6 +52,7 @@ test("root AGENTS.md is hashed at the merge base and applies once to each review
   expect(bundle.rulesMissing).toEqual([]);
   expect(bundle.rules).toContain("BASE_AGENT_RULES");
   expect(bundle.rules).not.toContain("HEAD_AGENT_RULES");
+  expect(bundle.instructions).toEqual({ sha256: bundle.packet.rules[1]!.sha256, text: "BASE_AGENT_RULES" });
   const check = cli("rules", "check", "file.txt");
   expect(check.status).toBe(0);
   expect(check.stdout).toContain("Source: repository-wide AGENTS.md.");
@@ -70,12 +71,14 @@ test("a missing, non-blob or denied root AGENTS.md leaves the other rules as bef
     appliesTo: ["file.txt"],
   }]);
   expect(absent.rulesMissing).toEqual([]);
+  expect(absent.instructions).toBeUndefined();
   write("AGENTS.md/child.md", "DIRECTORY_RULE\n");
   git("add", "AGENTS.md/child.md");
   git("commit", "-qm", "directory rule");
   const directory = isolatedPacket(dir, { kind: "files", paths: ["file.txt"] });
   expect(directory.packet.rules).toEqual(absent.packet.rules);
   expect(directory.rulesMissing).toEqual(absent.rulesMissing);
+  expect(directory.instructions).toBeUndefined();
 
   git("rm", "-r", "AGENTS.md");
   write("AGENTS.md", "DENIED_AGENT_RULE\n");
@@ -89,6 +92,7 @@ test("a missing, non-blob or denied root AGENTS.md leaves the other rules as bef
     expect(denied.packet.rules).toEqual(absent.packet.rules);
     expect(denied.rulesMissing).toEqual(absent.rulesMissing);
     expect(denied.rules).not.toContain("DENIED_AGENT_RULE");
+    expect(denied.instructions).toBeUndefined();
   } finally {
     deny.mockRestore();
   }
@@ -115,6 +119,17 @@ test("root AGENTS.md uses a rule slot and keeps secret-shaped text out of the br
   expect(bundle.rulesMissing).toEqual([{ source: "rule-6.md", reason: "over the limit of 8 rule files" }]);
   expect(bundle.brief).toContain("AGENT_RULE <withheld>");
   expect(bundle.brief).not.toContain(canary);
+  expect(bundle.instructions?.text).toBe("AGENT_RULE <withheld>");
+});
+
+test("root AGENTS.md instructions are cut at the rule display limit and the cut is named", () => {
+  const { dir, git, write } = fixture();
+  write("AGENTS.md", "x".repeat(32_010) + "\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("file.txt", "content\n");
+  const text = isolatedPacket(dir, { kind: "files", paths: ["file.txt"] }).instructions?.text;
+  expect(text).toBe("x".repeat(32_000) + "\n[cut at 32000 bytes]");
 });
 
 test("rules and rules check report the applicable primary rule from the base", () => {

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `arev run` gives the reviewer the merge-base root `AGENTS.md` as
+  instructions in its prompt, after the prompt's own read-only, exact-head and
+  report-format rules. Packet IDs do not change.
+  [Issue #103](https://github.com/STAIxBWLB/agent-review/issues/103)
+
 ## 0.6.0
 
 Code reviews now read the repository's root `AGENTS.md` as a rule, and

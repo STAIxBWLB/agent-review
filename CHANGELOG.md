@@ -2,14 +2,34 @@
 
 ## Unreleased
 
+## 0.9.0
+
+`arev run` gives reviewers clearer guidance on advisory and blocking
+findings, points them to local dependencies, and starts Kimi with a temporary
+configuration home.
+
 - Code review briefs ask reviewers to compare ported behavior with its
-  reference and use advisory findings for unresolved concerns. The runner
-  states the advisory cap, points to local sibling repositories and passes
-  known models explicitly to Claude and Kimi.
-- Kimi reviewers start in a temporary configuration home. After upgrading,
-  they no longer see the MCP servers, plugins or global `AGENTS.md` from
-  your Kimi home. Skills named by `extra_skill_dirs` in `config.toml` still load.
+  reference, report unresolved concerns as advisories, and verify blocking
+  findings. The runner states the advisory cap and points to local sibling
+  repositories.
+- Kimi reviewers start with only the existing configuration and login
+  entries linked from their Kimi home. The runner passes known models
+  explicitly to Claude and Kimi.
   [Issue #110](https://github.com/STAIxBWLB/agent-review/issues/110)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.9.0`. Bun 1.4.4 or newer is required.
+
+Kimi reviewers no longer see the MCP servers, plugins or global `AGENTS.md`
+from your Kimi home. Skills named by `extra_skill_dirs` in `config.toml`
+still load. When the model is known, Claude and Kimi receive the same model
+that arev records.
+
+Code packet briefs gained three review guidelines. Packet IDs remain the
+same because the brief is outside the hashed packet metadata.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.8.0...v0.9.0)
 
 ## 0.8.0
 

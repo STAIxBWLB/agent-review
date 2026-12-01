@@ -22,6 +22,8 @@ export const commands = [
     syntax: "evidence request [--head SHA] [--finding ID...] --out FILE | attach ID --reference FILE [--passage FILE] | list [--head SHA]" },
   { name: "gate", aliases: [], description: "Answer whether this exact head is reviewed, and post the status with --post",
     syntax: "gate [--head SHA] [--pr N|none] [--post] [--json]" },
+  { name: "manifest", aliases: [], description: "Show the package version, MCP tools and command names",
+    syntax: "manifest [--json]" },
   { name: "mcp", aliases: [], description: "Serve the review tools over MCP on stdio or a Unix socket", syntax: "mcp [--run DIR | --listen SOCKET [--idle-exit-ms N]]" },
   { name: "setup", aliases: [], description: "Set up a coding host or register the agent-console plugin",
     syntax: "setup <host|console> [--apply | --undo]" },

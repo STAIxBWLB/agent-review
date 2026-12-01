@@ -11,6 +11,8 @@
   [Issue #112](https://github.com/STAIxBWLB/agent-review/issues/112)
 - Serve independent MCP sessions over a Unix socket with `arev mcp --listen`.
   Each session uses its caller's working directory and environment.
+  `arev manifest --json` advertises shared sessions, their environment keys,
+  and the MCP tool list to installers.
   [Issue #114](https://github.com/STAIxBWLB/agent-review/issues/114)
 
 ## 0.9.0

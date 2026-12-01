@@ -19,7 +19,7 @@ import { buildPacket, packetBrief, packetResult, type PacketRequest, type Review
 import { appendPacketEvent, packetSettings, PacketUsageError, rulesForPaths } from "./packet-cli.ts";
 import { assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, resolveFinding, resolveHead, type ThreadSelector } from "./record.ts";
 
-import { inReviewSession } from "./review-git.ts";
+import { inReviewSession, MCP_ENV_KEYS } from "./review-git.ts";
 export { MCP_ENV_KEYS } from "./review-git.ts";
 
 const text = (value: unknown): string | undefined =>
@@ -83,8 +83,20 @@ function packetRequest(args: Record<string, unknown>): PacketRequest {
  * AC9's tool list, named once: the handler record and the tool table are both keyed by it, so a tool can be neither
  * served without a handler nor handled without a schema.
  */
+const MCP_SERVER_NAME = "arev";
 export const MCP_TOOL_NAMES = ["arev_packet", "arev_rules", "arev_record", "arev_resolve", "arev_show", "arev_gate"] as const;
 export type McpToolName = typeof MCP_TOOL_NAMES[number];
+
+/** Tool metadata consumed by installers. Packet, record and resolve write the ledger. */
+export function mcpManifest() {
+  return {
+    server: MCP_SERVER_NAME,
+    shared: true,
+    env: MCP_ENV_KEYS,
+    tools: MCP_TOOL_NAMES.map(name => name === "arev_rules" || name === "arev_show" || name === "arev_gate"
+      ? { name, readOnly: true } : name),
+  };
+}
 
 /**
  * The handlers use the directory and environment of their MCP session. They are exported separately from `MCP_TOOLS` so
@@ -396,7 +408,7 @@ export function mcpCommand(args: readonly string[]): number {
     }) satisfies Handler,
   ]));
   const options: ServeOptions = {
-    name: "arev", version,
+    name: MCP_SERVER_NAME, version,
     tools: run === undefined ? MCP_TOOLS : RUN_TOOLS,
     handlers,
     instructions: run === undefined ? INSTRUCTIONS : "Read the active packet with arev_packet, then stage one report using arev_record. The runner records it after checkout verification.",

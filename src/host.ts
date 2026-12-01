@@ -47,6 +47,8 @@ const HOST_CONFIG: Record<string, { directory: string; file: string; key: string
   kimi: { directory: ".kimi-code", file: "config.toml", key: "default_model" },
 };
 
+export const KIMI_CONFIG_DIRECTORY = HOST_CONFIG.kimi!.directory;
+
 /** The variable that relocates a host's own config home, or undefined for an id arev does not know. */
 export function hostConfigVariable(host: string): string | undefined {
   return CONFIG_HOME_VARIABLES[host];

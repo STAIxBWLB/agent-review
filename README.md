@@ -19,7 +19,7 @@ bun add -g @staix/agent-review
 - `arev rules`: Read the rules that apply to paths
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review
-- `arev run`: Run a read-only reviewer and record its report
+- `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev resolve`: Settle a recorded finding as fixed, false_positive or accepted
@@ -274,6 +274,11 @@ report, the prompt gives an exact JSON example with string paths in
 `coverage.reviewed`. The runner also accepts the opening-fence bullet that
 Kimi's text renderer may add.
 
+Pass `--host kimi --keep-session` to keep screened session logs in
+`<out>/kimi-sessions`, including after a reviewer failure. Secret-shaped
+lines and oversized files are replaced with a redaction marker. Symbolic
+links and other non-regular entries are omitted.
+
 To verify the MCP channel with an installed and authenticated Codex CLI, run
 `arev run --host codex --implementer <id> --out <fresh-dir>` on a reviewable
 branch. A successful run with `report.json` in the output directory confirms
@@ -323,6 +328,9 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 `src/commands-table.ts`.
 
 ## AGENTS.md background
+
+- On 2026-12-02, added explicit Kimi session retention for reviewing tool
+  calls and screening failures after a run (#112).
 
 - On 2026-12-02, pinned the direct `@staix/cli-output` dependency to 0.1.5.
   The lockfile retains 0.1.4 for `@staix/agent-mem`, which pins that version.

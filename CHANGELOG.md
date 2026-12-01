@@ -20,7 +20,9 @@ reviewers are asked to check failure paths and the code around the change.
 Update with `bun add -g @staix/agent-review@0.6.0`. Bun 1.4.4 or newer is required.
 
 `arev run` uses the new prompt and brief right away. The installed skill and
-the console plugin file have not changed since 0.5.1.
+the console plugin file have not changed since 0.5.1. If the package is now
+installed at a different path, as with a per-version install prefix, run
+`arev setup console --undo` and then `arev setup console --apply`.
 
 Packet IDs change for repositories with an eligible root `AGENTS.md`.
 `arev gate` checks a record against the packet stored in that record and does

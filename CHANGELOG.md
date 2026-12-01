@@ -2,11 +2,30 @@
 
 ## Unreleased
 
+## 0.8.0
+
+`arev run` reviewers now read the repository's root `AGENTS.md` instructions
+before the review bundle.
+
 - `arev run` puts the merge-base root `AGENTS.md` instructions at the start of
   the reviewer prompt, before the bundle and the report format, instead of at
   the end. The prompt's own rules still take precedence. Prompts without
   instructions and packet IDs do not change.
   [Issue #106](https://github.com/STAIxBWLB/agent-review/issues/106)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.8.0`. Bun 1.4.4 or newer is required.
+
+`arev run` uses the new prompt right away. The installed skill and the console
+plugin file have not changed since 0.7.0. If the package is now installed at a
+different path, as with a per-version install prefix, run
+`arev setup console --undo` and then `arev setup console --apply`.
+
+Packet IDs are unchanged, so reviews recorded with 0.7.0 still match their
+packets. Those reviews had the instructions at the end of the prompt.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.7.0...v0.8.0)
 
 ## 0.7.0
 

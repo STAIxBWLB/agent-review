@@ -389,6 +389,11 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
   expect(argv).not.toContain("--plan");
   const prompt = argv[argv.indexOf("-p") + 1]!;
+  const checkout = argv[argv.indexOf("--add-dir") + 1];
+  expect(checkout).toBeDefined();
+  expect(prompt.split("\n").find(line => line.startsWith("Read the detached checkout"))).toBe(
+    `Read the detached checkout at ${JSON.stringify(checkout)} for repository context. Read related code the change touches, including callers and callees, and the documented behavior of each external command or library it calls. Read sibling repositories the change depends on when they are readable.`,
+  );
   expect(prompt).toContain("exactly one fenced json block");
   expect(prompt).toContain("coverage.reviewed entry must be a string");
   const fence = String.fromCharCode(96).repeat(3);

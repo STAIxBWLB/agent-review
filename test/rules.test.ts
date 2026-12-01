@@ -1,4 +1,6 @@
-import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { expect, spyOn, test } from "bun:test";
+import * as platform from "@staix/agent-mem/platform";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
 test("refuses absolute and traversal rule attributes from the base tree", () => {
@@ -23,6 +25,96 @@ test("reports missing REVIEW.md and does not take an added rule from the head", 
   expect(packet.rulesMissing).toEqual([{ source: "REVIEW.md", reason: expect.stringContaining("merge base") }]);
   expect(packet.rules).not.toContain("HEAD_ONLY");
   expect(packet.brief).toContain("Rule unavailable");
+});
+
+test("root AGENTS.md is hashed at the merge base and applies once to each reviewable unit", () => {
+  const { dir, git, write, cli } = fixture();
+  const baseAgents = "BASE_AGENT_RULES\n";
+  write("REVIEW.md", "ROOT_BASE\n");
+  write("AGENTS.md", baseAgents);
+  write(".gitattributes", "file.txt arev-review-rules=AGENTS.md\nother.txt arev-review-rules=extra.md\n");
+  write("extra.md", "EXTRA_BASE\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  write("AGENTS.md", "HEAD_AGENT_RULES\n");
+  write("file.txt", "reviewable content\n");
+  write("other.txt", "other reviewable content\n");
+  git("add", ".");
+  git("commit", "-qm", "head");
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  expect(bundle.packet.rules.map(rule => rule.name)).toEqual(["REVIEW.md", "AGENTS.md", "extra.md"]);
+  expect(bundle.packet.rules[1]).toEqual({
+    name: "AGENTS.md",
+    sha256: createHash("sha256").update(baseAgents).digest("hex"),
+    appliesTo: bundle.packet.units.map(unit => unit.path),
+  });
+  expect(bundle.rulesMissing).toEqual([]);
+  expect(bundle.rules).toContain("BASE_AGENT_RULES");
+  expect(bundle.rules).not.toContain("HEAD_AGENT_RULES");
+  const check = cli("rules", "check", "file.txt");
+  expect(check.status).toBe(0);
+  expect(check.stdout).toContain("Source: repository-wide AGENTS.md.");
+});
+
+test("a missing, non-blob or denied root AGENTS.md leaves the other rules as before", () => {
+  const { dir, git, write } = fixture();
+  write("REVIEW.md", "ROOT_BASE\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("file.txt", "content\n");
+  const absent = isolatedPacket(dir, { kind: "files", paths: ["file.txt"] });
+  expect(absent.packet.rules).toEqual([{
+    name: "REVIEW.md",
+    sha256: createHash("sha256").update("ROOT_BASE\n").digest("hex"),
+    appliesTo: ["file.txt"],
+  }]);
+  expect(absent.rulesMissing).toEqual([]);
+  write("AGENTS.md/child.md", "DIRECTORY_RULE\n");
+  git("add", "AGENTS.md/child.md");
+  git("commit", "-qm", "directory rule");
+  const directory = isolatedPacket(dir, { kind: "files", paths: ["file.txt"] });
+  expect(directory.packet.rules).toEqual(absent.packet.rules);
+  expect(directory.rulesMissing).toEqual(absent.rulesMissing);
+
+  git("rm", "-r", "AGENTS.md");
+  write("AGENTS.md", "DENIED_AGENT_RULE\n");
+  write(".gitattributes", "file.txt arev-review-rules=AGENTS.md\n");
+  git("add", "AGENTS.md", ".gitattributes");
+  git("commit", "-qm", "denied rule");
+  const isDenied = platform.isDenied;
+  const deny = spyOn(platform, "isDenied").mockImplementation(path => path === "AGENTS.md" || isDenied(path));
+  try {
+    const denied = isolatedPacket(dir, { kind: "files", paths: ["file.txt"] });
+    expect(denied.packet.rules).toEqual(absent.packet.rules);
+    expect(denied.rulesMissing).toEqual(absent.rulesMissing);
+    expect(denied.rules).not.toContain("DENIED_AGENT_RULE");
+  } finally {
+    deny.mockRestore();
+  }
+});
+
+test("root AGENTS.md uses a rule slot and keeps secret-shaped text out of the brief", () => {
+  const { dir, git, write } = fixture();
+  const canary = "ghp_" + "a".repeat(36);
+  write("REVIEW.md", "ROOT_BASE\n");
+  write("AGENTS.md", `AGENT_RULE ${canary}\n`);
+  const paths = Array.from({ length: 7 }, (_, index) => `file-${index}.txt`);
+  write(".gitattributes", paths.map((path, index) => `${path} arev-review-rules=rule-${index}.md`).join("\n") + "\n");
+  for (const [index, path] of paths.entries()) {
+    write(`rule-${index}.md`, "TAGGED_RULE\n");
+    write(path, "before\n");
+  }
+  git("add", ".");
+  git("commit", "-qm", "base");
+  for (const path of paths) write(path, "after\n");
+  const bundle = isolatedPacket(dir, { kind: "files", paths });
+  expect(bundle.packet.rules.map(rule => rule.name)).toEqual([
+    "REVIEW.md", "AGENTS.md", ...Array.from({ length: 6 }, (_, index) => `rule-${index}.md`),
+  ]);
+  expect(bundle.rulesMissing).toEqual([{ source: "rule-6.md", reason: "over the limit of 8 rule files" }]);
+  expect(bundle.brief).toContain("AGENT_RULE <withheld>");
+  expect(bundle.brief).not.toContain(canary);
 });
 
 test("rules and rules check report the applicable primary rule from the base", () => {

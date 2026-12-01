@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Code review packets include the root `AGENTS.md` from the merge base. This
+  changes packet IDs for repositories with an eligible `AGENTS.md`. Rerun
+  reviews recorded with 0.5.1 for still-open heads in those repositories.
+- Reviewers are prompted to read related code and the contracts of called
+  tools. Code review briefs call out failure paths and cleanup that commits state.
+  [Issue #99](https://github.com/STAIxBWLB/agent-review/issues/99)
+
 ## 0.5.1
 
 Reviewers now learn how to give a finding's location. Before, a report could

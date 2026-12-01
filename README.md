@@ -40,6 +40,9 @@ Git-backed rule selection require Git with support for `--attr-source` and
 on `github.com`, never from the repository `gh` resolves for itself (`GH_REPO`,
 the working directory), and refuses an origin that names no GitHub repository.
 The standalone `arev rules` command compares against the default branch on `origin`.
+Code packets and `arev rules` read the root `REVIEW.md`, the root `AGENTS.md`
+when available, and files tagged with `arev-review-rules` (or its legacy alias
+`ahub-review-rules`) at the merge base. Both root rules apply to every reviewable path.
 A path the deny list withholds from review contributes no rule: the supplied
 spelling is matched the way the packet matches it, so a folded or backslashed
 spelling counts too, and the output counts it as `withheld as denied` instead of

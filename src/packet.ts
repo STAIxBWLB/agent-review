@@ -626,7 +626,8 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
   const head = createHash("sha256").update(canonicalJson({ profile, subjectHashes })).digest("hex");
   const subject: PacketSubject = { kind: "file-set", base: head, head, mergeBase: commit ?? head,
     ...(commit === undefined ? {} : { commit }) };
-  const ruleSet = commit === undefined ? undefined : readRules(root, commit, units.map(({ path }) => ({ path, sides: [path] })));
+  const ruleSet = commit === undefined ? undefined
+    : readRules(root, commit, units.map(({ path }) => ({ path, sides: [path] })), undefined, { includeRootAgents: false });
   const rules = ruleSet === undefined ? "" : renderRules(ruleSet);
   if (secretShaped(rules)) throw new Error("A rule matches a secret pattern. Remove the sensitive value.");
   const diff = sections.join("\n\n");
@@ -882,6 +883,8 @@ function buildPacketFromIndex(
       ? ["Git can label a copy as a rename in the per-file patch when its source also disappears. Use the copy status listed above."]
       : []),
     frame(patch.trimEnd()),
+    "Check failure paths: an external command can report failure after its effect landed, or success without it. Compare the exit code with the structured result.",
+    "Check cleanup and finally paths that commit state, approvals or receipts when the command fails.",
     "Coverage: record every reviewable path as reviewed or skipped with a reason.",
   ].join("\n\n");
   return { packet, diff: patch, rules, rulesMissing: ruleSet.missing, brief };

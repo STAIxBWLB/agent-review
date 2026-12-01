@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.6.0
+
+Code reviews now read the repository's root `AGENTS.md` as a rule, and
+reviewers are asked to check failure paths and the code around the change.
+
 - Code review packets include the root `AGENTS.md` from the merge base. This
   changes packet IDs for repositories with an eligible `AGENTS.md`. Rerun
   reviews recorded with 0.5.1 for still-open heads in those repositories.
@@ -9,6 +14,19 @@
   tools. Code review briefs call out failure paths and cleanup that commits state,
   and ask reviewers to check those paths against mandatory rules and cite any violated rule.
   [Issue #99](https://github.com/STAIxBWLB/agent-review/issues/99)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.6.0`. Bun 1.4.4 or newer is required.
+
+`arev run` uses the new prompt and brief right away. The installed skill and
+the console plugin file have not changed since 0.5.1.
+
+Packet IDs change for repositories with an eligible root `AGENTS.md`, so a
+review recorded with 0.5.1 no longer matches the packet for its head. For each
+open head in those repositories, rerun the review before `arev gate`.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.5.1...v0.6.0)
 
 ## 0.5.1
 

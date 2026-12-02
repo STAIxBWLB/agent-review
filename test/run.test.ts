@@ -7,6 +7,7 @@ import { readLedger } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
+import { mainCheckout, repositoryRoot } from "../src/review-git.ts";
 import { reviewerPrompt } from "../src/run.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
@@ -24,7 +25,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -126,7 +127,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       truncateSync(sessions + "/large.jsonl", 4 * 1024 * 1024 + 1);
       symlinkSync(${JSON.stringify(probeHomesFile)}, sessions + "/external-file");
       symlinkSync(${JSON.stringify(userHome)}, sessions + "/external-dir");
-      if (mode === "removal-fails") chmodSync(sessions + "/nested", 0o500);
+      if (mode === "removal-fails" || mode === "removal-and-review-fail") chmodSync(sessions + "/nested", 0o500);
     } else if (!process.argv.includes("read-only")) process.exit(9);
     // What a reviewer does first: a stat change makes git rewrite the index entry, which is what fires post-index-change.
     if (mode === "hook") {
@@ -157,7 +158,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       chmodSync(out + "/reviewer.stderr", 0o000);
       if (mode === "unremovable-stderr") chmodSync(out, 0o500);
     }
-    if (mode === "failed" || mode === "session-fails") process.exit(1);
+    if (mode === "failed" || mode === "session-fails" || mode === "removal-and-review-fail") process.exit(1);
     if (mode === "invalid") { console.log("unparseable fixture"); process.exit(0); }
     const reviewer = { id: "untrusted-name", modelFamily: "untrusted-family", started: "self", sameFamilyFallback: false };
     const coverage = { reviewed: packet.units.map(unit => unit.path), skipped: [] };
@@ -527,8 +528,8 @@ test("a successful Kimi run records the model from the default source home", () 
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record", record: { reviewer: { model: "default-kimi-fixture" } } });
 });
 
-test("a Kimi home removal failure reports the directory after recording the finished review", () => {
-  const { cli, dir, home, userHome, out, hostHomesFile } = reviewer("removal-fails", "# Review\n", "kimi");
+test.each(["removal-fails", "removal-and-review-fail"] as const)("a %s Kimi run reports the unremovable home", mode => {
+  const { cli, dir, home, userHome, out, hostHomesFile } = reviewer(mode, "# Review\n", "kimi");
   const source = join(userHome, ".kimi-code");
   const config = 'default_model = "removal-fixture"\n';
   mkdirSync(source);
@@ -539,8 +540,13 @@ test("a Kimi home removal failure reports the directory after recording the fini
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`Cannot remove the temporary Kimi home ${isolatedHome}`);
     expect(result.stderr).toContain(`remove ${isolatedHome}`);
-    expect(result.stdout).toContain("Recorded review");
-    expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record" });
+    if (mode === "removal-and-review-fail") {
+      expect(result.stderr).toContain("The reviewer exited unsuccessfully");
+      expect(readLedger(dir, { home }).map(event => event.type)).toEqual(["packet"]);
+    } else {
+      expect(result.stdout).toContain("Recorded review");
+      expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record" });
+    }
     expect(readdirSync(source)).toEqual(["config.toml"]);
     expect(readFileSync(join(source, "config.toml"), "utf8")).toBe(config);
   } finally {
@@ -814,6 +820,34 @@ test("a secret-shaped line in the staged report still refuses the review", () =>
   expect(result.stderr).toContain("matches a secret pattern, so nothing from it was recorded or shown");
   expect(result.stdout + result.stderr).not.toContain(canary);
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+test("the reviewer prompt uses the main checkout for a plain or submodule linked worktree", () => {
+  const project = fixture();
+  project.write("file.txt", "reviewed content\n");
+  project.git("add", ".");
+  project.git("commit", "-qm", "base");
+  const plainLinked = join(project.dir, "linked");
+  project.git("worktree", "add", "--detach", plainLinked, "HEAD");
+
+  const parent = fixture();
+  parent.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", project.dir, "module");
+  parent.git("commit", "-qm", "add submodule");
+  const module = join(parent.dir, "module");
+  const moduleLinked = join(parent.dir, "module-linked");
+  parent.git("-C", module, "worktree", "add", "--detach", moduleLinked, "HEAD");
+
+  const { packet } = isolatedPacket(project.dir, { kind: "commit", commit: "HEAD" });
+  for (const [primary, linked] of [[project.dir, plainLinked], [module, moduleLinked]] as const) {
+    const primaryRoot = repositoryRoot(primary);
+    const previousPrompt = reviewerPrompt("/out", "/detached", packet, false, primaryRoot, 5);
+    const promptFrom = (path: string) =>
+      reviewerPrompt("/out", "/detached", packet, false, mainCheckout(repositoryRoot(path)), 5);
+    expect(promptFrom(primary)).toBe(previousPrompt);
+    expect(promptFrom(linked)).toBe(previousPrompt);
+    expect(promptFrom(linked)).toContain(`The source repository is at ${JSON.stringify(primaryRoot)}.`);
+    expect(promptFrom(linked)).toContain('Read the detached checkout at "/detached"');
+  }
 });
 
 test("the reviewer prompt opens with the merge-base root AGENTS.md as instructions before the bundle", () => {

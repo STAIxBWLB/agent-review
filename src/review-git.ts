@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { basename, dirname, join, resolve } from "node:path";
 import { memoryGitEnv, memoryGitSync } from "@staix/agent-mem/platform";
 
 // Shared by packet, rules, ledger and gate helpers so CLI and MCP calls use the same review logic.
@@ -62,6 +63,23 @@ export function repositoryRoot(cwd: string): string {
   }
   if (result.status !== 0) throw new Error("No Git worktree found. Run arev from a repository.");
   return result.stdout.replace(/\r?\n$/, "");
+}
+
+/** Locate the main checkout for sibling-repository lookup, without changing the reviewed worktree. */
+export function mainCheckout(root: string): string {
+  const result = reviewGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]);
+  const [common, current] = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (result.status !== 0 || !common || !current) {
+    throw new Error("Cannot locate the main checkout. Check the repository's Git worktree metadata.");
+  }
+  if (current === common) return root;
+  if (basename(common) === ".git") return dirname(common);
+
+  const configured = reviewGit(root, ["config", "--file", join(common, "config"), "--path", "--null", "--get", "core.worktree"]);
+  if (configured.status !== 0 || !configured.stdout.endsWith("\0") || configured.stdout.length === 1) {
+    throw new Error("Cannot locate the main checkout. Check core.worktree in the common Git directory.");
+  }
+  return resolve(common, configured.stdout.slice(0, -1));
 }
 
 export function commitOid(cwd: string, ref: string): string {

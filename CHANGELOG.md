@@ -9,6 +9,10 @@
 - Update `@staix/mcp-stdio` to 1.2.1 to prevent intermittent socket startup
   failures caused by case-insensitive filename collisions.
   [Issue #32](https://github.com/STAIxBWLB/mcp-stdio/issues/32)
+- The reviewer prompt points to the main checkout for sibling dependencies.
+  When another review error occurs, arev also reports a Kimi home it could
+  not remove and tells you how to clean it up.
+  [Issue #112](https://github.com/STAIxBWLB/agent-review/issues/112)
 
 ## 0.10.0
 

@@ -3,10 +3,10 @@ import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { assertSafeExchange, deniedReportPath } from "./deny.ts";
-import { appendEvent, readLedger, recordId, Refusal, secretShaped, shown, type LedgerEvent, type ReviewSource } from "./ledger.ts";
+import { appendEvent, ledgerPath, readLedger, recordId, Refusal, secretShaped, shown, withLedgerLock, type LedgerEvent, type ReviewSource } from "./ledger.ts";
 import { MAX_MATERIAL_CARDS } from "./packet.ts";
 import { PacketUsageError, runPacket } from "./packet-cli.ts";
-import { parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
+import { assertPacketStillCurrent, parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
 
 export { assertSafeExchange } from "./deny.ts";
 
@@ -250,18 +250,22 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
     invalid("The report needs its own full head and base Git object IDs");
   }
   if (hub?.head !== undefined && hub.head !== head) invalid("The hub_review head differs from the report head");
+  const selectPacketId = (events: LedgerEvent[]) => {
+    let packetId = report.packet_id;
+    if (packetId === undefined) {
+      const candidates = events.filter((event): event is Extract<LedgerEvent, { type: "packet" }> =>
+        event.type === "packet" &&
+        event.packet.subject.head === head && event.packet.subject.base === base);
+      const threads = new Set(candidates.map(event => event.packet.subject.pr));
+      if (threads.size > 1) invalid("More than one PR shares this head and base. Supply packet_id from the reviewed packet.");
+      packetId = candidates.at(-1)?.packet.id;
+      if (packetId === undefined) invalid("No packet for the report's head and base is in the ledger. Run arev packet for that subject.");
+    }
+    if (typeof packetId !== "string" || !/^[a-f0-9]{64}$/.test(packetId)) invalid("The report packet_id must be the SHA-256 from packet.json");
+    return packetId;
+  };
   const events = readLedger(cwd);
-  let packetId = report.packet_id;
-  if (packetId === undefined) {
-    const candidates = events.filter((event): event is Extract<LedgerEvent, { type: "packet" }> =>
-      event.type === "packet" &&
-      event.packet.subject.head === head && event.packet.subject.base === base);
-    const threads = new Set(candidates.map(event => event.packet.subject.pr));
-    if (threads.size > 1) invalid("More than one PR shares this head and base. Supply packet_id from the reviewed packet.");
-    packetId = candidates.at(-1)?.packet.id;
-    if (packetId === undefined) invalid("No packet for the report's head and base is in the ledger. Run arev packet for that subject.");
-  }
-  if (typeof packetId !== "string" || !/^[a-f0-9]{64}$/.test(packetId)) invalid("The report packet_id must be the SHA-256 from packet.json");
+  const packetId = selectPacketId(events);
   const event = requireCurrentPacket(cwd, head, packetId, events);
   if (event.packet.subject.base !== base) invalid("The report base differs from the packet base");
 
@@ -291,7 +295,12 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
     retryCommand: `arev import --from ${from} '${shown(file).replaceAll("'", "'\\''")}'`,
   });
   const id = recordId(record);
-  appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record,
-    source: { format, report } });
+  withLedgerLock(ledgerPath(cwd), () => {
+    const current = readLedger(cwd);
+    if (selectPacketId(current) !== packetId) invalid("The matching packet changed while preparing the import. Supply packet_id and retry.");
+    assertPacketStillCurrent(event, current);
+    appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record,
+      source: { format, report } });
+  });
   return { id, head };
 }

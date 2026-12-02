@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { canonicalJson, comparablePath, ledgerPath, lineShaped, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
+import { canonicalJson, comparablePath, ledgerPath, lineShaped, loadLedgerFlock, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, withLedgerLock, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 
 test("keyword screening exempts only a whole lowercase word with one closing mark", () => {
   for (const mark of ".,;:)") {
@@ -81,6 +81,76 @@ const HEAD = "a".repeat(40);
 const resolveEvent = (rationale?: string): LedgerEvent => ({
   v: 1, type: "resolve", at: "2026-11-26T00:00:00.000Z", head: HEAD, finding: "bugs:one", as: "fixed",
   ...(rationale === undefined ? {} : { rationale }),
+});
+
+const ledgerModule = new URL("../src/ledger.ts", import.meta.url).href;
+
+test("an unavailable native lock library gives a refusal with a next step", () => {
+  const missing = join(tmpdir(), "arev-fixture-missing-libc.so");
+  try {
+    loadLedgerFlock(missing);
+    throw new Error("expected native library refusal");
+  } catch (error) {
+    expect(error).toBeInstanceOf(Refusal);
+    expect((error as Refusal).message).toContain("Cannot load the native flock library");
+    expect((error as Refusal).next).toContain("platform C library");
+  }
+});
+
+test("concurrent processes append intact newline-terminated ledger events", async () => {
+  const { repo, home } = fixture();
+  const programs = [1, 2].map(writer => Bun.spawn([process.execPath, "-e", `
+    import { appendEvent } from ${JSON.stringify(ledgerModule)};
+    for (let index = 0; index < 20; index++) {
+      appendEvent(${JSON.stringify(repo)}, { ...${JSON.stringify(resolveEvent())}, rationale: "${writer}:" + index });
+    }
+  `], { cwd: repo, env: { ...process.env, AGENTHUB_HOME: home }, stderr: "pipe", stdout: "ignore" }));
+  const results = await Promise.all(programs.map(async child => ({ code: await child.exited,
+    stderr: await new Response(child.stderr).text() })));
+  for (const result of results) expect(result.code, result.stderr).toBe(0);
+  const text = readFileSync(ledgerPath(repo, { home }), "utf8");
+  expect(text.endsWith("\n")).toBe(true);
+  const lines = text.trimEnd().split("\n");
+  expect(lines).toHaveLength(40);
+  expect(new Set(lines.map(line => JSON.parse(line).rationale)).size).toBe(40);
+}, 10_000);
+
+test("a held ledger lock refuses after the bound and names its holder", () => {
+  const { repo, home } = fixture();
+  const path = ledgerPath(repo, { home });
+  withLedgerLock(path, () => {
+    const child = Bun.spawnSync([process.execPath, "-e", `
+      import { appendEvent } from ${JSON.stringify(ledgerModule)};
+      try { appendEvent(${JSON.stringify(repo)}, ${JSON.stringify(resolveEvent())}); }
+      catch (error) { console.error(error.message, error.next); process.exit(1); }
+    `], { cwd: repo, env: { ...process.env, AGENTHUB_HOME: home }, timeout: 4_000 });
+    expect(child.exitCode).toBe(1);
+    const stderr = child.stderr.toString();
+    expect(stderr).toContain(comparablePath(path) + ".lock");
+    expect(stderr).toContain(`holder PID ${process.pid}`);
+    expect(stderr).toContain("wait for the holder to finish its ledger write, then retry");
+    expect(readLedger(repo, { home })).toEqual([]);
+  });
+});
+
+test("a terminated writer leaves metadata that the next writer reclaims with a note", () => {
+  const { repo, home } = fixture();
+  const path = ledgerPath(repo, { home });
+  const env = { ...process.env, AGENTHUB_HOME: home };
+  const stopped = Bun.spawnSync([process.execPath, "-e", `
+    import { withLedgerLock } from ${JSON.stringify(ledgerModule)};
+    withLedgerLock(${JSON.stringify(path)}, () => process.exit(0));
+  `], { cwd: repo, env });
+  expect(stopped.exitCode).toBe(0);
+  const holder = JSON.parse(readFileSync(path + ".lock", "utf8"));
+  expect(holder.startedAt).toBeGreaterThan(0);
+  const reclaimed = Bun.spawnSync([process.execPath, "-e", `
+    import { appendEvent } from ${JSON.stringify(ledgerModule)};
+    appendEvent(${JSON.stringify(repo)}, ${JSON.stringify(resolveEvent())});
+  `], { cwd: repo, env });
+  expect(reclaimed.exitCode, reclaimed.stderr.toString()).toBe(0);
+  expect(reclaimed.stderr.toString()).toContain(`reclaimed stale ledger lock ${comparablePath(path)}.lock from PID ${holder.pid}`);
+  expect(readLedger(repo, { home })).toEqual([resolveEvent()]);
 });
 
 test("the project id is the origin URL normalized to host and path, as amem derives it", () => {

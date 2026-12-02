@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ledgerPath, readLedger } from "../src/ledger.ts";
+import { ledgerPath, readLedger, withLedgerLock } from "../src/ledger.ts";
 import type { ReviewPacket } from "../src/packet.ts";
 import { fixture } from "./packet-fixture.ts";
 
@@ -128,4 +128,17 @@ test("attachment requires verified candidate metadata and screens credential val
   expect(f.cli("evidence", "attach", findingId, "--reference", "reference.json").status).toBe(0);
   const event = readLedger(f.dir, { home: f.home }).at(-1);
   expect(event).toMatchObject({ type: "evidence.attached", identifier: "arxiv:2601.12345" });
+});
+
+test("an evidence attachment refuses while another writer holds the review ledger", () => {
+  const f = reviewFixture();
+  f.write("reference.json", JSON.stringify({ id: "doi:10.1234/fixture", doi: "10.1234/fixture", verify: verified }));
+  const attach = () => f.cli("evidence", "attach", findingId, "--reference", "reference.json");
+  withLedgerLock(ledgerPath(f.dir, { home: f.home }), () => {
+    const result = attach();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`holder PID ${process.pid}`);
+    expect(readLedger(f.dir, { home: f.home }).some(event => event.type === "evidence.attached")).toBe(false);
+  });
+  expect(attach().status).toBe(0);
 });

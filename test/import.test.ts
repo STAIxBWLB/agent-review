@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { appendEvent, ledgerPath, readLedger } from "../src/ledger.ts";
+import { appendEvent, ledgerPath, readLedger, withLedgerLock } from "../src/ledger.ts";
 import { isolatedPacket } from "./packet-fixture.ts";
 import { exchangeFixture } from "./exchange-fixture.ts";
 
@@ -170,4 +170,15 @@ test("ordinary author metadata is retained without triggering the credential scr
   expect(ingest("ocr", { ...load("ocr"), author: "fixture author" }).status).toBe(0);
   const event = readLedger(dir, { home }).at(-1);
   expect(event?.type === "record" && event.source?.report.author).toBe("fixture author");
+});
+
+test("an import refuses while another writer holds the review ledger", () => {
+  const { dir, home, ingest } = exchangeFixture();
+  withLedgerLock(ledgerPath(dir, { home }), () => {
+    const result = ingest("ocr");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`holder PID ${process.pid}`);
+    expect(readLedger(dir, { home }).map(event => event.type)).toEqual(["packet"]);
+  });
+  expect(ingest("ocr").status).toBe(0);
 });

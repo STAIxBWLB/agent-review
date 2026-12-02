@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
-import { MAX_REPORT_BYTES, Refusal, appendEvent, readLedger, secretShaped } from "./ledger.ts";
+import { MAX_REPORT_BYTES, Refusal, appendEvent, ledgerPath, readLedger, secretShaped, withLedgerLock } from "./ledger.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { ledgerEventsView, resolveHead } from "./record.ts";
 
@@ -105,43 +105,47 @@ export function evidenceCommand(cwd: string, args: readonly string[]): void {
   if ((action === "attach" ? positionals.length !== 1 || !values.reference : positionals.length !== 0) ||
       (action === "request" && !values.out)) throw new PacketUsageError(usage);
   if (values.head !== undefined && !/^[a-f0-9]{4,64}$/.test(values.head)) throw new PacketUsageError("Pass a hexadecimal head to --head.");
-  const target = values.head === undefined ? undefined : resolveHead(cwd, values.head);
-  const view = ledgerEventsView(readLedger(cwd), target, undefined, { includeSettled: true });
+  const evaluate = () => {
+    const target = values.head === undefined ? undefined : resolveHead(cwd, values.head);
+    const view = ledgerEventsView(readLedger(cwd), target, undefined, { includeSettled: true });
 
-  if (action === "list") {
-    if (!view.evidenceStates?.length) console.log("No unsupported-claim findings.");
-    else for (const { findingId, status } of view.evidenceStates) console.log(`${findingId} ${status}`);
-    return;
-  }
-  if (!view.record || !view.packet || !view.head) {
-    throw new Refusal("No recorded review matches the evidence request", "record the review first, then run arev evidence list");
-  }
-  const openClaims = view.findings.filter(finding => finding.kind === "unsupported-claim" && finding.disposition === "open");
-  if (action === "request") {
-    const selected = values.finding === undefined ? undefined : new Set(values.finding);
-    const findings = selected === undefined ? openClaims : openClaims.filter(finding => selected.has(finding.id));
-    if (!findings.length || (selected !== undefined && findings.length !== selected.size)) {
-      throw new Refusal("No open unsupported-claim finding matches the requested selection", "run arev evidence list and choose open findings");
+    if (action === "list") {
+      if (!view.evidenceStates?.length) console.log("No unsupported-claim findings.");
+      else for (const { findingId, status } of view.evidenceStates) console.log(`${findingId} ${status}`);
+      return;
     }
-    const requests = findings.map(({ id, text, path, anchor }) => {
-      if (text === undefined) throw new Refusal("An unsupported-claim finding has no claim text", "record the claim text before requesting evidence");
-      return { findingId: id, claim: frame(text), ...((path ?? anchor?.path) === undefined ? {} : { path: path ?? anchor?.path }) };
-    });
-    writeRequest(cwd, values.out!, { v: 1, kind: "arev.evidence.request", packetId: view.packet, head: view.head, requests });
-    console.log(`Wrote an evidence request for ${requests.length} finding(s).`);
-    return;
-  }
+    if (!view.record || !view.packet || !view.head) {
+      throw new Refusal("No recorded review matches the evidence request", "record the review first, then run arev evidence list");
+    }
+    const openClaims = view.findings.filter(finding => finding.kind === "unsupported-claim" && finding.disposition === "open");
+    if (action === "request") {
+      const selected = values.finding === undefined ? undefined : new Set(values.finding);
+      const findings = selected === undefined ? openClaims : openClaims.filter(finding => selected.has(finding.id));
+      if (!findings.length || (selected !== undefined && findings.length !== selected.size)) {
+        throw new Refusal("No open unsupported-claim finding matches the requested selection", "run arev evidence list and choose open findings");
+      }
+      const requests = findings.map(({ id, text, path, anchor }) => {
+        if (text === undefined) throw new Refusal("An unsupported-claim finding has no claim text", "record the claim text before requesting evidence");
+        return { findingId: id, claim: frame(text), ...((path ?? anchor?.path) === undefined ? {} : { path: path ?? anchor?.path }) };
+      });
+      writeRequest(cwd, values.out!, { v: 1, kind: "arev.evidence.request", packetId: view.packet, head: view.head, requests });
+      console.log(`Wrote an evidence request for ${requests.length} finding(s).`);
+      return;
+    }
 
-  const finding = openClaims.find(item => item.id === positionals[0]);
-  if (!finding) {
-    throw new Refusal("The finding is not an open unsupported claim in the selected review", "run arev evidence list and choose an open finding");
-  }
-  const reference = evidenceInput(cwd, values.reference!, MAX_REPORT_BYTES, "reference");
-  const identifier = verifiedIdentifier(reference);
-  const passageSha256 = values.passage === undefined ? undefined : sha256(evidenceInput(cwd, values.passage, MAX_PASSAGE_BYTES, "passage"));
-  appendEvent(cwd, { v: 1, type: "evidence.attached", at: new Date().toISOString(),
-    findingId: finding.id, packetId: view.packet, head: view.head, referenceSha256: sha256(reference), identifier,
-    ...(passageSha256 === undefined ? {} : { passageSha256 }),
-  });
-  console.log(`Attached evidence to ${finding.id}; next: review the support, then use arev resolve.`);
+    const finding = openClaims.find(item => item.id === positionals[0]);
+    if (!finding) {
+      throw new Refusal("The finding is not an open unsupported claim in the selected review", "run arev evidence list and choose an open finding");
+    }
+    const reference = evidenceInput(cwd, values.reference!, MAX_REPORT_BYTES, "reference");
+    const identifier = verifiedIdentifier(reference);
+    const passageSha256 = values.passage === undefined ? undefined : sha256(evidenceInput(cwd, values.passage, MAX_PASSAGE_BYTES, "passage"));
+    appendEvent(cwd, { v: 1, type: "evidence.attached", at: new Date().toISOString(),
+      findingId: finding.id, packetId: view.packet, head: view.head, referenceSha256: sha256(reference), identifier,
+      ...(passageSha256 === undefined ? {} : { passageSha256 }),
+    });
+    console.log(`Attached evidence to ${finding.id}; next: review the support, then use arev resolve.`);
+  };
+  if (action === "attach") withLedgerLock(ledgerPath(cwd), evaluate);
+  else evaluate();
 }

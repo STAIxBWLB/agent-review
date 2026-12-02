@@ -5,6 +5,9 @@
 - PR packets record the target branch so the offline gate checks the
   correct local merge base for PRs into release or integration branches.
   [Issue #126](https://github.com/STAIxBWLB/agent-review/issues/126)
+- Serialize ledger writes across processes, including review records, finding
+  resolutions, imported reviews, and evidence attachments.
+  [Issue #127](https://github.com/STAIxBWLB/agent-review/issues/127)
 
 ## 0.12.0
 

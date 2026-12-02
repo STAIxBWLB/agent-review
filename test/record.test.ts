@@ -2,8 +2,10 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ledgerEventsView, parseReviewRecord, recordCommand } from "../src/record.ts";
-import { Refusal, appendEvent, ledgerPath, readLedger, secretShaped, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
+import { ledgerEventsView, parseReviewRecord, recordCommand, recordReview } from "../src/record.ts";
+import { Refusal, appendEvent, ledgerPath, readLedger, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
+
+import { inReviewSession } from "../src/review-git.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -951,3 +953,30 @@ test("the view takes its base and packet from the record, not from a later packe
   expect(packetOnly.packet).toBe(laterPacket.id);
   expect(packetOnly.record).toBeUndefined();
 });
+
+test("a resolve waiting on a record transaction reads the committed record", async () => {
+  const { repo, home } = fixture();
+  git(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base", "--allow-empty"]);
+  const base = gitOut(repo, ["rev-parse", "HEAD"]);
+  writeFileSync(join(repo, "src.ts"), "export const changed = true;\n");
+  git(repo, ["add", "."]);
+  git(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "head"]);
+  const built = run(repo, home, "packet", "--from", base, "--to", "HEAD", "--json");
+  expect(built.code, built.stderr).toBe(0);
+  const packet = JSON.parse(built.stdout);
+  const report = reportFor(packet.subject.head, {
+    packet, coverage: { reviewed: ["src.ts"], skipped: [] },
+    findings: [finding()], verdict: "changes_requested",
+  });
+  const env = { ...process.env, AGENTHUB_HOME: home };
+  const child = withLedgerLock(ledgerPath(repo, { home }), () => {
+    const resolve = Bun.spawn([process.execPath, join(import.meta.dir, "../bin/arev.js"),
+      "resolve", "bugs:missing-frame", "--as", "fixed"], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
+    Bun.sleepSync(120);
+    inReviewSession({ cwd: repo, env }, () => recordReview(repo, report, { label: "fixture" }));
+    return resolve;
+  });
+  const code = await child.exited;
+  expect(code, await new Response(child.stderr).text()).toBe(0);
+  expect(readLedger(repo, { home }).map(event => event.type)).toEqual(["packet", "record", "resolve"]);
+}, 10_000);

@@ -15,7 +15,7 @@ import { parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "
 import { blocksApproval, findingTally, findingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
 import { deniedReportPath } from "./deny.ts";
 import { sanitize } from "./frame.ts";
-import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
+import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, type PacketRequest } from "./packet.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { reviewGit } from "./review-git.ts";
@@ -751,22 +751,24 @@ export function recordReview(
     throw new Refusal(`the report ${label} has no full commit SHA at packet.subject.head`,
       "write the report from the packet.json arev wrote: arev packet --pr N --out DIR");
   }
-  const events = readLedger(cwd);
-  // The report names the packet it was written from, and that is the one it is checked against: one head SHA can carry
-  // a packet for each of two PRs opened against different bases, so the newest packet for the head is not the report's.
-  const packetId = own(own(raw, "packet"), "id");
-  if (typeof packetId !== "string" || !PACKET_ID.test(packetId)) {
-    throw new Refusal(`the report ${label} has no packet id at packet.id`,
-      "write the report from the packet.json arev wrote: arev packet --pr N --out DIR");
-  }
-  const packetEvent = requireCurrentPacket(cwd, head, packetId, events);
-  const cap = packetEvent.review?.advisory_cap ?? DEFAULT_ADVISORY_CAP;
-  const record = parseReviewRecord(raw, { packet: packetEvent.packet, maxAdvisories: cap, run,
-    ...(implementer === undefined ? {} : { implementer }), ...(light ? { light: true } : {}) });
-  const id = recordId(record);
-  appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record });
-  const blockingOpen = record.findings.filter(finding => finding.severity === "blocking" && finding.disposition === "open").length;
-  return { id, head: record.packet.subject.head, verdict: record.verdict, call: record.call, findings: record.findings.length, blockingOpen };
+  return withLedgerLock(ledgerPath(cwd), () => {
+    const events = readLedger(cwd);
+    // The report names the packet it was written from, and that is the one it is checked against: one head SHA can carry
+    // a packet for each of two PRs opened against different bases, so the newest packet for the head is not the report's.
+    const packetId = own(own(raw, "packet"), "id");
+    if (typeof packetId !== "string" || !PACKET_ID.test(packetId)) {
+      throw new Refusal(`the report ${label} has no packet id at packet.id`,
+        "write the report from the packet.json arev wrote: arev packet --pr N --out DIR");
+    }
+    const packetEvent = requireCurrentPacket(cwd, head, packetId, events);
+    const cap = packetEvent.review?.advisory_cap ?? DEFAULT_ADVISORY_CAP;
+    const record = parseReviewRecord(raw, { packet: packetEvent.packet, maxAdvisories: cap, run,
+      ...(implementer === undefined ? {} : { implementer }), ...(light ? { light: true } : {}) });
+    const id = recordId(record);
+    appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record });
+    const blockingOpen = record.findings.filter(finding => finding.severity === "blocking" && finding.disposition === "open").length;
+    return { id, head: record.packet.subject.head, verdict: record.verdict, call: record.call, findings: record.findings.length, blockingOpen };
+  });
 }
 
 /** `arev record <report.json> [--implementer NAME] [--light] [--json]`. */
@@ -820,8 +822,8 @@ interface ResolveOptions {
 
 /** Append a disposition using the CLI's repository and terminal authority. */
 export function resolveFinding(cwd: string, id: string, options: ResolveOptions) {
-  return resolveFindingCore(id, options, () => readLedger(cwd), head => resolveHead(cwd, head),
-    event => appendEvent(cwd, event));
+  return withLedgerLock(ledgerPath(cwd), () => resolveFindingCore(id, options, () => readLedger(cwd),
+    head => resolveHead(cwd, head), event => appendEvent(cwd, event)));
 }
 
 /** The console supplies a confirmed, authenticated person and an exact ledger snapshot. */
@@ -842,8 +844,8 @@ export function resolveFindingAt(file: string, id: string, options: Omit<Resolve
     }
     return snapshot.events;
   };
-  return resolveFindingCore(id, { ...options, person: true }, read, head => head,
-    event => appendEventAt(file, { actor: options.actor, ...event }, options), true);
+  return withLedgerLockAt(file, options, () => resolveFindingCore(id, { ...options, person: true }, read, head => head,
+    event => appendEventAt(file, { actor: options.actor, ...event }, options), true));
 }
 
 function resolveFindingCore(id: string, options: ResolveOptions, read: () => LedgerEvent[],

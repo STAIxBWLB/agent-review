@@ -7,9 +7,10 @@
  * path, the same shape amem falls back to.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { dlopen, FFIType } from "bun:ffi";
 import { reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
 
 /** A refusal a person or agent can act on: the cause, and the command, setting or file that fixes it. */
@@ -372,23 +373,85 @@ function requireFinalNewline(fd: number, location: string): void {
   }
 }
 
+const LOCK_WAIT_MS = 1_000;
+const LOCK_POLL_MS = 20;
+const LOCK_EX = 2, LOCK_NB = 4;
+const heldLedgerLocks = new Set<string>();
+let flock: ((fd: number, operation: number) => number) | undefined;
+
+function holderPid(fd: number): number | undefined {
+  const bytes = Buffer.alloc(256);
+  try {
+    const size = readSync(fd, bytes, 0, bytes.length, 0);
+    const holder = JSON.parse(bytes.toString("utf8", 0, size)) as { pid?: number } | null;
+    const pid = holder?.pid;
+    return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+  } catch { return undefined; }
+}
+
 /**
- * Appends one line per event without a lock. The ledger is never rewritten, truncated or reordered.
- * A caller that reads before appending, such as `resolveFinding` (CLI `arev resolve` and MCP `arev_resolve`), has the
- * same gap as `appendEventAt`.
+ * Hold the per-ledger lock for a synchronous read/append transaction. A stable lock inode avoids
+ * unlink/reclaim races. The kernel releases it when a process dies; retained holder metadata
+ * identifies an interrupted writer. Nested calls in this process reuse the outer lock.
  */
+export function withLedgerLock<T>(file: string, use: () => T): T {
+  const path = comparablePath(file) + ".lock";
+  if (heldLedgerLocks.has(path)) return use();
+  if (process.platform !== "darwin" && process.platform !== "linux") {
+    throw new Refusal("Ledger locking is unavailable on this platform", "write the review ledger on macOS or Linux");
+  }
+  const lock = flock ??= dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  }).symbols.flock;
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  const visible = shown(path);
+  try {
+    const actual = fstatSync(fd);
+    if (!actual.isFile() || actual.nlink !== 1) throw new Refusal(`The ledger lock ${visible} is not a private regular file`,
+      "inspect the lock path before retrying");
+    const deadline = performance.now() + LOCK_WAIT_MS;
+    while (lock(fd, LOCK_EX | LOCK_NB) !== 0) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        const pid = holderPid(fd);
+        throw new Refusal(`The ledger lock ${visible} is busy (holder PID ${pid ?? "unknown"})`,
+          "wait for the holder to finish its ledger write, then retry");
+      }
+      Bun.sleepSync(Math.min(LOCK_POLL_MS, remaining));
+    }
+    const named = lstatSync(path);
+    if (actual.dev !== named.dev || actual.ino !== named.ino) {
+      throw new Refusal(`The ledger lock ${visible} changed during acquisition`, "retry without removing the lock file");
+    }
+    const previous = holderPid(fd);
+    if (previous !== undefined) console.error(`arev: warning: reclaimed stale ledger lock ${visible} from PID ${previous}`);
+    const metadata = JSON.stringify({ pid: process.pid, startedAt: Date.now() }) + "\n";
+    ftruncateSync(fd, 0);
+    writeSync(fd, metadata, 0, "utf8");
+    heldLedgerLocks.add(path);
+    try { return use(); }
+    finally {
+      heldLedgerLocks.delete(path);
+      ftruncateSync(fd, 0);
+    }
+  } finally { closeSync(fd); }
+}
+
+/** Appends one line per event under the ledger lock. Existing ledger bytes are never changed. */
 export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: string } = {}): void {
   const line = ledgerEventLine(event);
   const path = ledgerPath(cwd, options);
-  try {
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    try { requireFinalNewline(fd, shown(path)); }
-    finally { closeSync(fd); }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  appendFileSync(path, line, { mode: 0o600 });
+  withLedgerLock(path, () => {
+    try {
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+      try { requireFinalNewline(fd, shown(path)); }
+      finally { closeSync(fd); }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    appendFileSync(path, line, { mode: 0o600 });
+  });
 }
 
 function ledgerEvents(text: string, next: string): LedgerEvent[] {
@@ -458,24 +521,21 @@ export function readLedgerAt(file: string, options: { home: string }): LedgerEve
   return readLedgerSnapshotAt(file, options).events;
 }
 
-/**
- * A supplied revision catches changes made before the check runs. The check and append are not atomic.
- * A CLI, MCP or other console process can write between them, so a disposition can follow a record
- * the person never previewed.
- *
- * Revisit locking if several processes often write to the same ledger or such a disposition
- * is observed. A lock must cover both append functions, and `resolveFinding` (used by CLI `arev resolve` and MCP
- * `arev_resolve`) from read to append.
- */
+/** Validate a console-selected ledger path before locking it. */
+export function withLedgerLockAt<T>(file: string, { home }: { home: string }, use: () => T): T {
+  return withReviewLedger(file, home, constants.O_RDONLY, () => withLedgerLock(file, use));
+}
+
+/** Compare the supplied revision and append under the same lock. */
 export function appendEventAt(file: string, event: LedgerEvent, options: { home: string; revision?: string }): void {
   const line = ledgerEventLine(event);
-  withReviewLedger(file, options.home, constants.O_RDWR | constants.O_APPEND, fd => {
+  withLedgerLockAt(file, options, () => withReviewLedger(file, options.home, constants.O_RDWR | constants.O_APPEND, fd => {
     if (options.revision !== undefined && ledgerRevision(readFileSync(fd)) !== options.revision) {
       throw new Refusal("The ledger changed after preview.", "Refresh the review and preview the disposition again.");
     }
     requireFinalNewline(fd, "this project's ledger.jsonl under AGENTHUB_HOME/review");
     appendFileSync(fd, line);
-  });
+  }));
 }
 
 /** Sorted-key JSON, so two spellings of one value hash the same. */

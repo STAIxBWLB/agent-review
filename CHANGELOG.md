@@ -2,10 +2,25 @@
 
 ## Unreleased
 
+## 0.12.0
+
+PR reviewers see CI results for the commit they are reviewing. Code briefs
+direct reviewers to the smallest check that can verify a finding.
+
 - PR reviews include CI results for the reviewed head. Code briefs ask
   reviewers to verify findings with focused checks and leave full suites
   and builds to CI.
   [Issue #120](https://github.com/STAIxBWLB/agent-review/issues/120)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.12.0`. Bun 1.4.4 or newer is required.
+
+When `gh` reports checks for the reviewed PR head, the prompt lists their
+results. The code brief directs reviewers to rely on CI for full test suites
+and builds and to run focused checks when needed.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.11.0...v0.12.0)
 
 ## 0.11.0
 

@@ -178,7 +178,7 @@ function reviewMetadata(cwd: string, repository: string, kind: "pr" | "issue", n
 
 /** The literal form must pass; Git can also expand @{-N} to a different branch. */
 export function validPrBaseRef(cwd: string, value: unknown): value is string {
-  if (typeof value !== "string" || value === "" || value.startsWith("-") || value.startsWith("@{-") || /[\p{Cc}\p{Cf}]/u.test(value)) return false;
+  if (typeof value !== "string" || value === "" || value.startsWith("-") || value.startsWith("@{-") || secretShaped(value) || /[\p{Cc}\p{Cf}]/u.test(value)) return false;
   const result = reviewGit(cwd, ["check-ref-format", "--branch", value]);
   return result.status === 0 && result.stdout.replace(/\r?\n$/, "") === value;
 }

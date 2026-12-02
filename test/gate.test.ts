@@ -89,6 +89,13 @@ test("PR packet, record and offline gates use the recorded non-default target", 
   expect(invalid.code).toBe(1);
   expect(invalid.stderr).toContain("invalid baseRefName");
   expect(invalid.stderr).not.toContain("invalid baseRefName --help");
+  const canary = "ghp_" + "a".repeat(36);
+  fake(canary);
+  const secret = run(repo, env, "packet", "--pr", "7", "--json");
+  expect(secret.code).toBe(1);
+  expect(secret.stderr).toContain("invalid baseRefName");
+  expect(secret.stdout + secret.stderr).not.toContain("ghp_");
+  expect(secret.stdout + secret.stderr).not.toContain("a".repeat(36));
   fake(target);
   const built = run(repo, env, "packet", "--pr", "7", "--json");
   expect(built.code, built.stderr).toBe(0);

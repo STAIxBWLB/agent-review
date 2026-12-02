@@ -2,12 +2,33 @@
 
 ## Unreleased
 
+## 0.13.0
+
+The gate checks a PR against the branch it targets, and concurrent arev
+processes no longer interleave ledger writes.
+
 - PR packets record the target branch so the offline gate checks the
   correct local merge base for PRs into release or integration branches.
   [Issue #126](https://github.com/STAIxBWLB/agent-review/issues/126)
 - Serialize ledger writes across processes, including review records, finding
   resolutions, imported reviews, and evidence attachments.
   [Issue #127](https://github.com/STAIxBWLB/agent-review/issues/127)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.13.0`. Bun 1.4.4 or newer is required.
+
+PR packets built by 0.13.0 record the PR's target branch, and `arev gate`
+measures the merge base against `origin/<target>`. Fetch that branch before
+gating. Records built by earlier versions keep the previous `origin/HEAD`
+check; review the PR again (`arev run --pr`, or `arev packet --pr` followed by
+`arev record`) to switch it to its target branch.
+
+Ledger writes take a lock file next to the ledger and wait up to one second
+for another writer. Locking uses the platform C library through Bun FFI on
+macOS and glibc Linux; other platforms refuse ledger writes.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.12.0...v0.13.0)
 
 ## 0.12.0
 

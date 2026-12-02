@@ -27,7 +27,7 @@
   "dependencies": {
     "@staix/agent-mem": ">=0.40.0 <1.0.0",
     "@staix/cli-output": "0.1.5",
-    "@staix/mcp-stdio": "1.2.0"
+    "@staix/mcp-stdio": "1.2.1"
   },
   "devDependencies": {
     "@staix/agent-console": "0.2.0",

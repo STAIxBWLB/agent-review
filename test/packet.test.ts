@@ -159,7 +159,7 @@ test("code packets without AGENTS.md keep their 0.5.1 packet identity", () => {
     "Check each never or must statement in the rules above against the change's failure and cleanup paths, and cite the rule and its line in the finding.",
     "When the change ports or claims to match a reference (an upstream implementation, a specification or a published fixture set), compare its behaviour with the reference on inputs the tests do not cover: each input field, each path or separator form, each platform. Report a divergence.",
     "Do not drop a suspected defect because it may be intended. If you could not settle it, report it as advisory and say what you checked and what would settle it.",
-    "Make a finding blocking only when you verified it in the code or by running the check. A claim that a compiler, type checker or test fails names the command you ran. Otherwise it is advisory.",
+    "Make a finding blocking only when you verified it in the code or by running the narrowest command that settles it, such as one test file or one type check. Do not rerun the full test suite or a full build; CI runs them. A claim that a compiler, type checker or test fails names the command you ran. Otherwise it is advisory.",
     "Coverage: record every reviewable path as reviewed or skipped with a reason.",
   ].join("\n\n"));
 });

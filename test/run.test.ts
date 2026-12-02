@@ -233,7 +233,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     }
   `);
   chmodSync(executable, 0o755);
-  return { ...repo, userHome, out, head, arev, sandbox, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
+  return { ...repo, userHome, out, head, arev, gh, sandbox, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
 }
 
 test("run records the exact PR packet, attests the host, and gates", () => {
@@ -428,6 +428,7 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
     `The source repository is at ${JSON.stringify(realpathSync(dir))}. Repositories the change depends on may sit beside it. Read them there at the version the change pins before using the network. Review this repository only from the detached checkout.`,
   );
   expect(prompt).toContain("This packet allows at most 5 advisory findings. arev refuses a report with more. Keep the strongest.");
+  expect(prompt.split("\n").some(line => line.startsWith("PR CI"))).toBe(false);
   expect(prompt).toContain("exactly one fenced json block");
   expect(prompt).toContain("coverage.reviewed entry must be a string");
   const fence = String.fromCharCode(96).repeat(3);
@@ -590,6 +591,60 @@ test("--keep-session is a usage error without an explicit Kimi host", () => {
     expect(result.stderr).toContain("Pass --host kimi to use --keep-session.");
   }
   expect(existsSync(out)).toBe(false);
+});
+
+test.each([
+  { label: "finished checks", checks: [
+    { name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+    { name: "test", status: "COMPLETED", conclusion: "FAILURE" },
+    { context: "external CI", state: "SUCCESS" },
+  ], expected: '"build": SUCCESS, "test": FAILURE, "external CI": SUCCESS' },
+  { label: "pending checks", checks: [
+    { name: "build", status: "IN_PROGRESS", conclusion: "" },
+    { context: "external CI", state: "PENDING" },
+  ], expected: '"build": pending, "external CI": pending' },
+  { label: "no checks", checks: [], expected: "none reported" },
+])("a PR run adds $label to the prompt only", ({ checks, expected }) => {
+  const { cli, git, head, gh, out, argvFile, sandbox } = reviewer("json", "# Review\n", "kimi");
+  const base = git("rev-parse", "HEAD^").trim();
+  const calls = join(sandbox, "gh-calls.jsonl");
+  writeFileSync(gh, `#!${process.execPath}
+    import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+    console.log(${JSON.stringify(JSON.stringify({ baseRefOid: base, headRefOid: head,
+      title: "Review fixture", body: "Contract fixture text", statusCheckRollup: checks }))});
+  `);
+  const result = cli("run", "--pr", "7", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  expect(argv[argv.indexOf("-p") + 1]!.split("\n").filter(line => line.startsWith("PR CI"))).toEqual([
+    `PR CI for the reviewed head: ${expected}.`,
+  ]);
+  expect(readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line))).toEqual([[
+    "pr", "view", "7", "--repo", "github.com/owner/repo", "--json", "baseRefOid,headRefOid,title,body,statusCheckRollup",
+  ]]);
+  const packetJson = readFileSync(join(out, "packet.json"), "utf8");
+  const plainPacket = cli("packet", "--pr", "7", "--json");
+  expect(plainPacket.status, plainPacket.stderr).toBe(0);
+  expect(JSON.parse(packetJson)).toEqual(JSON.parse(plainPacket.stdout).packet);
+});
+
+test("the reviewer prompt discards a CI snapshot for a different head", () => {
+  const { dir, git, write } = fixture();
+  write("file.txt", "base\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const otherHead = git("rev-parse", "HEAD").trim();
+  write("file.txt", "change\n");
+  git("commit", "-qam", "head");
+  const { packet } = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  const prompt = reviewerPrompt("/out", "/checkout", packet, false, dir, 5, undefined, {
+    head: otherHead, checks: [{ name: "stale check", conclusion: "SUCCESS" }],
+  });
+  expect(prompt.split("\n").filter(line => line.startsWith("PR CI"))).toEqual([
+    "PR CI results are for another head and are not used.",
+  ]);
+  expect(prompt).not.toContain("stale check");
 });
 
 test("an unsuccessful reviewer with a staged report must rerun", () => {

@@ -612,7 +612,7 @@ test.each([
     import { appendFileSync } from "node:fs";
     appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");
     console.log(${JSON.stringify(JSON.stringify({ baseRefOid: base, headRefOid: head,
-      title: "Review fixture", body: "Contract fixture text", statusCheckRollup: checks }))});
+      title: "Review fixture", body: "Contract fixture text", baseRefName: "main", statusCheckRollup: checks }))});
   `);
   const result = cli("run", "--pr", "7", "--host", "kimi", "--implementer", "qwen", "--out", out);
   expect(result.status, result.stderr).toBe(0);
@@ -621,7 +621,7 @@ test.each([
     `PR CI for the reviewed head: ${expected}.`,
   ]);
   expect(readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line))).toEqual([[
-    "pr", "view", "7", "--repo", "github.com/owner/repo", "--json", "baseRefOid,headRefOid,title,body,statusCheckRollup",
+    "pr", "view", "7", "--repo", "github.com/owner/repo", "--json", "baseRefOid,headRefOid,title,body,baseRefName,statusCheckRollup",
   ]]);
   const packetJson = readFileSync(join(out, "packet.json"), "utf8");
   const plainPacket = cli("packet", "--pr", "7", "--json");

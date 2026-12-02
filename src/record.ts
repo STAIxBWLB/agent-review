@@ -423,7 +423,7 @@ function rebuildRequest(subject: PacketBlock["subject"]): PacketRequest | undefi
   if (subject.kind === "range" && subject.base) {
     // The PR number rides along: a packet built with `--pr` carries it in its subject, so a rebuild without it would
     // produce a different id and refuse every report written from a PR packet.
-    return { kind: "range", base: subject.base, head: subject.head, ...(subject.pr === undefined ? {} : { pr: subject.pr }) };
+    return { kind: "range", base: subject.base, head: subject.head, ...(subject.pr === undefined ? {} : { pr: subject.pr, baseRef: subject.baseRef }) };
   }
   if (subject.kind === "commit") return { kind: "commit", commit: subject.head };
   if (subject.kind === "workspace") return { kind: "workspace" };

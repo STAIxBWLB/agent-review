@@ -53,7 +53,7 @@ export type DocumentSourceLabel = "material" | "vault" | "instructions";
 export interface PacketBlock {
   id: string;
   profile?: string;
-  subject: { kind?: string; base?: string; head: string; mergeBase?: string; pr?: number; commit?: string };
+  subject: { kind?: string; base?: string; head: string; mergeBase?: string; pr?: number; baseRef?: string; commit?: string };
   subjectHashes?: { path: string; role: "artifact" | "evidence" | "contract" | `source:${DocumentSourceLabel}`; sha256: string }[];
   rubric?: RubricBinding;
   checklistItems?: number[];

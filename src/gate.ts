@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { Refusal, appendEvent, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
+import { validPrBaseRef } from "./packet.ts";
 import { PR_NUMBER, ledgerEventsView, threadsAtHead } from "./record.ts";
 import { parseReviewMd } from "./review-md.ts";
 import { commitOid, mergeBaseOid, reviewGit } from "./review-git.ts";
@@ -18,7 +19,7 @@ export interface GateResult {
   subjectKind?: "file-set";
   /** The record's own base: what its packet was built from. */
   base?: string;
-  /** The merge base the gate checked the record against: the origin default branch's, right now. */
+  /** The merge base the gate checked the record against: the PR target or origin default branch, right now. */
   mergeBase?: string;
   record?: string;
   /** The review thread the record belongs to, which is the PR a status posted here would speak for. */
@@ -41,10 +42,23 @@ function ruleBase(record: ReviewRecordV1): string | undefined {
 }
 
 /**
- * The merge base of the origin default branch and `head`, read exactly as `arev rules` reads its base: AC4's "current
- * full head and base" is the base the branch would merge into now, not the one its packet was built against.
+ * Compare the reviewed head with its current local target. Older packets and
+ * non-PR reviews use the origin default branch.
  */
-function currentMergeBase(cwd: string, head: string): string {
+function currentMergeBase(cwd: string, head: string, baseRef?: string): string {
+  if (baseRef !== undefined) {
+    if (!validPrBaseRef(cwd, baseRef)) {
+      throw new Refusal("The recorded PR target branch is invalid", "rerun arev packet --pr for the review");
+    }
+    const ref = `refs/remotes/origin/${baseRef}`;
+    if (reviewGit(cwd, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).status !== 0) {
+      const visible = shown(baseRef);
+      const branch = /^[a-zA-Z0-9_./-]+$/.test(visible) ? visible : "'" + visible.replaceAll("'", "'\\''") + "'";
+      throw new Refusal(`The PR target origin/${visible} is missing locally`,
+        visible === "<withheld>" ? "fetch the PR target branch from origin and retry" : `git fetch origin ${branch}`);
+    }
+    return mergeBaseOid(cwd, commitOid(cwd, ref), head);
+  }
   const defaultRef = ["origin/HEAD", "origin/main", "origin/master"].find(ref =>
     reviewGit(cwd, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).status === 0);
   if (!defaultRef) {
@@ -163,7 +177,9 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     throw new Refusal(`no review is recorded for file-set head ${head}`,
       "build the packet with `arev packet --files ...`, then record its report with `arev record <report.json>`");
   }
-  const mergeBase = fileSet ? undefined : currentMergeBase(cwd, head);
+  const subject = packet?.subject;
+  const baseRef = options.pr !== "none" && subject?.pr !== undefined ? subject.baseRef : undefined;
+  const mergeBase = fileSet ? undefined : currentMergeBase(cwd, head, baseRef);
   const base = fileSet ? packet?.subject.commit : recordEvent ? ruleBase(recordEvent.record) : undefined;
   const open: string[] = [];
 

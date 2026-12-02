@@ -850,9 +850,9 @@ test("the reviewer prompt uses the main checkout for a plain or submodule linked
   }
 });
 
-test("a linked worktree of a bare repository uses its own root in the reviewer prompt", () => {
+test.each(["repo.git", ".git"])("a linked worktree of bare repository %s uses its own root in the prompt", name => {
   const { dir, git, home, userHome, sandbox, out, argvFile } = reviewer("json", "# Review\n", "kimi");
-  const bare = join(sandbox, "repo.git"), linked = join(sandbox, "linked");
+  const bare = join(sandbox, name), linked = join(sandbox, "linked");
   git("clone", "--bare", dir, bare);
   git("-C", bare, "update-ref", "refs/remotes/origin/main", "HEAD^");
   git("-C", bare, "worktree", "add", "--detach", linked, "HEAD");

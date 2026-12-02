@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- PR reviews include CI results for the reviewed head. Code briefs ask
+  reviewers to verify findings with focused checks and leave full suites
+  and builds to CI.
+  [Issue #120](https://github.com/STAIxBWLB/agent-review/issues/120)
+
 ## 0.11.0
 
 arev can serve multiple MCP sessions over a Unix socket. Reviews started in

@@ -68,7 +68,13 @@ export interface PacketBundle {
 }
 export interface ContractWithheld { contract: string; count: number }
 
-export interface PacketBuildOptions { contractFile?: string; aresStudy?: boolean; keepCopy?: boolean }
+export interface PrCiSnapshot { head: string; checks: unknown }
+export interface PacketBuildOptions {
+  contractFile?: string;
+  aresStudy?: boolean;
+  keepCopy?: boolean;
+  onPrCi?: (ci: PrCiSnapshot) => void;
+}
 interface ContractArtifact { metadata: NonNullable<ReviewPacket["contract"]>; text: string; withheld: ContractWithheld[] }
 
 const MAX_FILES = 500;
@@ -169,7 +175,7 @@ function reviewMetadata(cwd: string, repository: string, kind: "pr" | "issue", n
   return data as Record<string, unknown>;
 }
 
-function prRefs(cwd: string, number: string): { base: string; head: string; contract: ContractArtifact } {
+function prRefs(cwd: string, number: string, onPrCi?: PacketBuildOptions["onPrCi"]): { base: string; head: string; contract: ContractArtifact } {
   if (!/^[1-9][0-9]*$/.test(number) || !Number.isSafeInteger(Number(number))) {
     throw new Error("Invalid PR number. Pass a positive integer to --pr.");
   }
@@ -179,12 +185,15 @@ function prRefs(cwd: string, number: string): { base: string; head: string; cont
     throw new Error("A PR packet names the GitHub repository origin gives, and this repository's origin does not name one. Set origin to the GitHub repository URL (gh repo view --json url prints it).");
   }
   const deadline = Date.now() + GH_REVIEW_TIMEOUT;
-  const { baseRefOid, headRefOid, title, body } =
-    reviewMetadata(cwd, repository, "pr", number, "baseRefOid,headRefOid,title,body", deadline);
+  const fields = "baseRefOid,headRefOid,title,body";
+  const { baseRefOid, headRefOid, title, body, statusCheckRollup } = reviewMetadata(
+    cwd, repository, "pr", number, onPrCi === undefined ? fields : fields + ",statusCheckRollup", deadline);
   if (typeof baseRefOid !== "string" || !FULL_OID.test(baseRefOid) ||
       typeof headRefOid !== "string" || !FULL_OID.test(headRefOid)) {
     throw new Error("PR metadata lacks full commit IDs. Check the PR in gh and retry.");
   }
+
+  onPrCi?.({ head: headRefOid, checks: statusCheckRollup });
 
   const label = `PR #${number}`;
   const prText = [typeof title === "string" ? title : "", typeof body === "string" ? body : ""].join("\n\n");
@@ -665,7 +674,7 @@ export function buildPacket(cwd: string, request: PacketRequest, options: Packet
   let subject: PacketSubject;
   if (request.kind === "pr") {
     if (options.contractFile !== undefined) throw new Error("Use --contract FILE without --pr.");
-    const pr = prRefs(root, request.number);
+    const pr = prRefs(root, request.number, options.onPrCi);
     contract = pr.contract;
     subject = resolveSubject(root, { kind: "range", base: pr.base, head: pr.head, pr: Number(request.number) });
   } else {
@@ -894,7 +903,7 @@ function buildPacketFromIndex(
     "Check each never or must statement in the rules above against the change's failure and cleanup paths, and cite the rule and its line in the finding.",
     "When the change ports or claims to match a reference (an upstream implementation, a specification or a published fixture set), compare its behaviour with the reference on inputs the tests do not cover: each input field, each path or separator form, each platform. Report a divergence.",
     "Do not drop a suspected defect because it may be intended. If you could not settle it, report it as advisory and say what you checked and what would settle it.",
-    "Make a finding blocking only when you verified it in the code or by running the check. A claim that a compiler, type checker or test fails names the command you ran. Otherwise it is advisory.",
+    "Make a finding blocking only when you verified it in the code or by running the narrowest command that settles it, such as one test file or one type check. Do not rerun the full test suite or a full build; CI runs them. A claim that a compiler, type checker or test fails names the command you ran. Otherwise it is advisory.",
     "Coverage: record every reviewable path as reviewed or skipped with a reason.",
   ].join("\n\n");
   const instructions = rootInstructions(ruleSet);

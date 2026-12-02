@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.10.0
+
+`arev run` can keep screened Kimi session files, still records a finished
+review when the temporary Kimi home cannot be removed, and asks reviewers
+not to quote secret-shaped values. The terminal output dependency is updated.
+
 - Update `@staix/cli-output` to 0.1.5, which removes a stray escape and the
   entire following character, preventing lone surrogates in terminal text.
   [Issue #44](https://github.com/STAIxBWLB/cli-output/issues/44)
@@ -9,6 +15,25 @@
   Finished reviews still record if temporary home removal fails, and the
   reviewer prompt asks for secret-shaped values to be described without quoting.
   [Issue #112](https://github.com/STAIxBWLB/agent-review/issues/112)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.10.0`. Bun 1.4.4 or newer is required.
+
+The new opt-in flag `arev run --host kimi --keep-session` keeps screened Kimi
+session files in `<out>/kimi-sessions`. Passing `--keep-session` without an
+explicit `--host kimi` is a usage error.
+
+When the temporary Kimi home cannot be removed after a review records,
+`arev run` now exits non-zero and names the directory to remove. The review
+is still recorded.
+
+The reviewer prompt gained one line asking reviewers to describe
+secret-shaped values instead of quoting them. Packet IDs remain the same
+because packet construction is unchanged. The installed skill and the
+console plugin file are unchanged.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.9.0...v0.10.0)
 
 ## 0.9.0
 

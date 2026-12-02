@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.0
+
+arev can serve multiple MCP sessions over a Unix socket. Reviews started in
+linked worktrees now point reviewers to the main checkout to find sibling
+dependencies, and Kimi cleanup failures are reported alongside review errors.
+
 - Serve independent MCP sessions over a Unix socket with `arev mcp --listen`.
   Both stdio and socket sessions use the caller's working directory and the
   environment keys listed in `MCP_ENV_KEYS`.
@@ -13,6 +19,22 @@
   When another review error occurs, arev also reports a Kimi home it could
   not remove and tells you how to clean it up.
   [Issue #112](https://github.com/STAIxBWLB/agent-review/issues/112)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.11.0`. Bun 1.4.4 or newer is required.
+
+Existing stdio clients can keep using `arev mcp`. On macOS and Linux,
+use `arev mcp --listen SOCKET [--idle-exit-ms N]` for a shared backend.
+Both transports use the caller's working directory and the environment keys
+listed in `MCP_ENV_KEYS`. The 1.2.1 dependency pin fixes intermittent socket
+startup failures on case-insensitive filesystems.
+
+From a linked worktree, the review prompt points to the main checkout when
+Git can identify it. If a Kimi home cannot be removed, the run names the
+directory and cleanup step alongside any other error.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.10.0...v0.11.0)
 
 ## 0.10.0
 

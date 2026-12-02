@@ -112,8 +112,11 @@ the invoking directory.
 
 ### `arev gate`
 
-The gate answers for the current full head and the base it would merge into now:
-the merge base with `origin`'s default branch.
+The gate checks the merge base of the reviewed head against the local
+`origin/<target>` ref when the PR record names its target branch. Fetch the
+target from `origin` if the ref is missing. Reviews without a recorded target,
+including older PR records and `--pr none` reviews, use the local default
+branch of `origin`.
 
 `arev gate --post` writes one commit status, `arev/gate`, on the head, and only
 after a pass. It is the only GitHub write `arev` makes. Both the status and the
@@ -123,9 +126,8 @@ page. The status is refused when the head belongs to more than one review
 thread in the ledger or to an open pull request the gate was not asked about: a
 commit status is per commit, so it would show as a pass on every other pull
 request at that head, including one opened after the status was posted. For the
-pull request the review names, the gate also re-reads that pull request's base,
-and the rule it applies is that the pull request's current merge base must equal
-the reviewed one. Both gh calls give up after 15 seconds, and a refusal that
+pull request the review names, `--post` also checks its current base on GitHub.
+The current merge base must equal the reviewed one. Both gh calls give up after 15 seconds, and a refusal that
 reaches that bound names it and the retry, with the same `--head` and `--pr` the
 run gated.
 

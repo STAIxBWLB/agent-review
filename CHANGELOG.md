@@ -21,7 +21,8 @@ Update with `bun add -g @staix/agent-review@0.13.0`. Bun 1.4.4 or newer is requi
 PR packets built by 0.13.0 record the PR's target branch, and `arev gate`
 measures the merge base against `origin/<target>`. Fetch that branch before
 gating. Records built by earlier versions keep the previous `origin/HEAD`
-check; rerun `arev packet --pr` to switch a PR to its target branch.
+check; review the PR again (`arev run --pr`, or `arev packet --pr` followed by
+`arev record`) to switch it to its target branch.
 
 Ledger writes take a lock file next to the ledger and wait up to one second
 for another writer. Locking uses the platform C library through Bun FFI on

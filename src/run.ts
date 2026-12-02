@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdt
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { EXIT } from "@staix/cli-output";
+import { EXIT, errorLine } from "@staix/cli-output";
 import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
@@ -11,7 +11,7 @@ import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, workspaceFilterOptions, type PacketRequest, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
 import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
-import { repositoryRoot, reviewGit } from "./review-git.ts";
+import { mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
 const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session].";
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -454,6 +454,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   };
   const filters = workspaceFilterOptions(root);
   const settings = packetSettings(root, bundle);
+  const sourceRoot = mainCheckout(root);
   writePacketBundle(root, bundle, settings, out);
 
   const temp = mkdtempSync(join(tmpdir(), "arev-review-worktree-"));
@@ -478,78 +479,87 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   try { gitFile = readFileSync(join(checkout, ".git"), "utf8"); }
   catch { throw retained(); }
   if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
-  let outcome: Awaited<ReturnType<typeof runReviewer>>;
   try {
-    // Keep host and Bun startup outside the reviewed checkout and the caller-owned output directory.
-    const launch = join(temp, "launch");
-    mkdirSync(launch, { mode: 0o700 });
-    if (arev !== undefined) {
-      writeFileSync(join(out, RUN_STATE_FILE), JSON.stringify({
-        packetId: bundle.packet.id, advisoryCap: settings.advisoryCap,
-      }) + "\n", { flag: "wx", mode: 0o600 });
-    }
-    const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, root, settings.advisoryCap, bundle.instructions);
-    const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
-    if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
-    const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
-    outcome = await runReviewer(executable, host, hostArgs(host, model, checkout, launch, out, prompt, mcp), launch, out, prompt,
-      options.timeout, pathEnv, reviewerHomes);
-  } finally {
+    let outcome: Awaited<ReturnType<typeof runReviewer>>;
     try {
-      try { screening = screenReviewerFiles(out); }
-      finally {
-        // Remove the links even if a dirty checkout has to be retained for inspection.
-        if (kimiHome !== undefined) {
-          if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
-          try { rmSync(kimiHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-          catch {
-            removalRefusal = new Refusal(`Cannot remove the temporary Kimi home ${shown(kimiHome)}`,
-              `check its permissions or active processes and remove ${shown(kimiHome)}`);
+      // Keep host and Bun startup outside the reviewed checkout and the caller-owned output directory.
+      const launch = join(temp, "launch");
+      mkdirSync(launch, { mode: 0o700 });
+      if (arev !== undefined) {
+        writeFileSync(join(out, RUN_STATE_FILE), JSON.stringify({
+          packetId: bundle.packet.id, advisoryCap: settings.advisoryCap,
+        }) + "\n", { flag: "wx", mode: 0o600 });
+      }
+      const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, sourceRoot, settings.advisoryCap, bundle.instructions);
+      const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
+      if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
+      const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
+      outcome = await runReviewer(executable, host, hostArgs(host, model, checkout, launch, out, prompt, mcp), launch, out, prompt,
+        options.timeout, pathEnv, reviewerHomes);
+    } finally {
+      try {
+        try { screening = screenReviewerFiles(out); }
+        finally {
+          // Remove the links even if a dirty checkout has to be retained for inspection.
+          if (kimiHome !== undefined) {
+            if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
+            try { rmSync(kimiHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+            catch {
+              removalRefusal = new Refusal(`Cannot remove the temporary Kimi home ${shown(kimiHome)}`,
+                `check its permissions or active processes and remove ${shown(kimiHome)}`);
+            }
           }
         }
       }
+      finally {
+        if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
+        const removed = reviewGit(root, ["worktree", "remove", checkout]);
+        if (removed.status !== 0) throw new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
+        if (removalRefusal === undefined) rmSync(temp, { recursive: true, force: true });
+      }
     }
-    finally {
-      if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
-      const removed = reviewGit(root, ["worktree", "remove", checkout]);
-      if (removed.status !== 0) throw new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
-      if (removalRefusal === undefined) rmSync(temp, { recursive: true, force: true });
+
+    // The warning prints before the refusal check because the stderr redaction happened either way, and it names no
+    // part of the redacted line: the kept file already holds the marker in its place.
+    for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
+    if (screening.refused.length) {
+      throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
+        `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);
     }
-  }
 
-  // The warning prints before the refusal check because the stderr redaction happened either way, and it names no
-  // part of the redacted line: the kept file already holds the marker in its place.
-  for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
-  if (screening.refused.length) {
-    throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
-      `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);
-  }
+    const stdout = join(out, STDOUT_FILE);
+    const response = join(out, RESPONSE_FILE);
+    const staged = join(out, RUN_REPORT_FILE);
+    const hasStagedReport = existsSync(staged);
+    const file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
+    const retry = hasStagedReport
+      ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
+      : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
+    if (outcome.reason !== undefined || outcome.code !== 0) {
+      throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
+    }
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > MAX_OUTPUT) throw new Refusal("The reviewer report is not a bounded regular file", retry);
 
-  const stdout = join(out, STDOUT_FILE);
-  const response = join(out, RESPONSE_FILE);
-  const staged = join(out, RUN_REPORT_FILE);
-  const hasStagedReport = existsSync(staged);
-  const file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
-  const retry = hasStagedReport
-    ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
-    : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
-  if (outcome.reason !== undefined || outcome.code !== 0) {
-    throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
-  }
-  const stat = lstatSync(file);
-  if (!stat.isFile() || stat.size > MAX_OUTPUT) throw new Refusal("The reviewer report is not a bounded regular file", retry);
-
-  const source = readFileSync(file, "utf8");
-  let id: string;
-  try {
-    const raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
-    id = raw === undefined
-      ? importReviewFile(root, file, "brief", run).id
-      : recordReview(root, raw, { label: file, run }).id;
+    const source = readFileSync(file, "utf8");
+    let id: string;
+    try {
+      const raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
+      id = raw === undefined
+        ? importReviewFile(root, file, "brief", run).id
+        : recordReview(root, raw, { label: file, run }).id;
+    } catch (error) {
+      throw new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
+    }
+    console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
+    if (removalRefusal !== undefined) throw removalRefusal;
+    return EXIT.ok;
   } catch (error) {
-    throw new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
+    if (removalRefusal !== undefined && error !== removalRefusal) {
+      for (const line of errorLine("arev", removalRefusal.message, "", { tty: false, next: removalRefusal.next })) {
+        console.error(line);
+      }
+    }
+    throw error;
   }
-  console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
-  if (removalRefusal !== undefined) throw removalRefusal;
-  return EXIT.ok;
 }

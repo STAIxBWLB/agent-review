@@ -6,6 +6,9 @@
   Both stdio and socket sessions use the caller's working directory and the
   environment keys listed in `MCP_ENV_KEYS`.
   [Issue #114](https://github.com/STAIxBWLB/agent-review/issues/114)
+- Update `@staix/mcp-stdio` to 1.2.1 to prevent intermittent socket startup
+  failures caused by case-insensitive filename collisions.
+  [Issue #32](https://github.com/STAIxBWLB/mcp-stdio/issues/32)
 
 ## 0.10.0
 

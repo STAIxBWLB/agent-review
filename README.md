@@ -337,6 +337,9 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 
 ## AGENTS.md background
 
+- On 2026-12-02, pinned the direct `@staix/mcp-stdio` dependency to 1.2.1
+  for reliable socket binding on case-insensitive filesystems.
+
 - On 2026-12-02, pinned the direct `@staix/mcp-stdio` dependency to 1.2.0
   for shared Unix socket sessions (#114).
 

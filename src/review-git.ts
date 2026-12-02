@@ -69,15 +69,12 @@ export function repositoryRoot(cwd: string): string {
 export function mainCheckout(root: string): string {
   const result = reviewGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]);
   const [common, current] = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
-  if (result.status !== 0 || !common || !current) {
-    throw new Error("Cannot locate the main checkout. Check the repository's Git worktree metadata.");
-  }
-  if (current === common) return root;
+  if (result.status !== 0 || !common || !current || current === common) return root;
   if (basename(common) === ".git") return dirname(common);
 
   const configured = reviewGit(root, ["config", "--file", join(common, "config"), "--path", "--null", "--get", "core.worktree"]);
   if (configured.status !== 0 || !configured.stdout.endsWith("\0") || configured.stdout.length === 1) {
-    throw new Error("Cannot locate the main checkout. Check core.worktree in the common Git directory.");
+    return root;
   }
   return resolve(common, configured.stdout.slice(0, -1));
 }

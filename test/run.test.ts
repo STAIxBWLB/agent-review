@@ -850,6 +850,22 @@ test("the reviewer prompt uses the main checkout for a plain or submodule linked
   }
 });
 
+test("a linked worktree of a bare repository uses its own root in the reviewer prompt", () => {
+  const { dir, git, home, userHome, sandbox, out, argvFile } = reviewer("json", "# Review\n", "kimi");
+  const bare = join(sandbox, "repo.git"), linked = join(sandbox, "linked");
+  git("clone", "--bare", dir, bare);
+  git("-C", bare, "update-ref", "refs/remotes/origin/main", "HEAD^");
+  git("-C", bare, "worktree", "add", "--detach", linked, "HEAD");
+  const result = spawnSync(process.execPath,
+    [join(import.meta.dir, "../bin/arev.js"), "run", "--host", "kimi", "--implementer", "qwen", "--out", out], {
+      cwd: linked, encoding: "utf8", env: { HOME: userHome, AGENTHUB_HOME: home,
+        PATH: `${join(sandbox, "bin")}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  expect(result.status, result.stderr).toBe(0);
+  const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  expect(argv[argv.indexOf("-p") + 1]).toContain(`The source repository is at ${JSON.stringify(repositoryRoot(linked))}.`);
+});
+
 test("the reviewer prompt opens with the merge-base root AGENTS.md as instructions before the bundle", () => {
   const { dir, git, write } = fixture();
   write("AGENTS.md", "BASE_AGENT_INSTRUCTION\n");

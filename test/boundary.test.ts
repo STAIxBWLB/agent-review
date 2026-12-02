@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkBoundary } from "../scripts/check-boundary.ts";
+import ts from "typescript";
 import manifest from "../package.json";
 
 function fixture(source: string, bootstrap = "", dependencies = manifest.dependencies): string[] {
@@ -48,6 +49,7 @@ test("rejects runtime dependencies in source and the bootstrap", () => {
 
 test("rejects a loosened pin and an extra manifest dependency", () => {
   expect(fixture("", "", { ...manifest.dependencies, "@staix/cli-output": "^0.1.5" })).toHaveLength(1);
+  expect(fixture("", "", { ...manifest.dependencies, "@staix/mcp-stdio": "^1.2.0" })).toHaveLength(1);
   const extra = { ...manifest.dependencies, thirdParty: "1.0.0" };
   expect(fixture("", "", extra)).toHaveLength(1);
 });
@@ -80,4 +82,37 @@ test("rejects unlisted module bindings and indirect loader properties", () => {
   expect(errors[2]).toContain("instead of require");
   expect(errors[3]).toContain("instead of getBuiltinModule");
   expect(errors[4]).toContain("instead of require");
+});
+
+// The listed reads remain in CLI entry points or in the lazy fallback for review calls outside a session.
+// Any new process-global read in the MCP handler graph must use the session instead.
+test("review source keeps process cwd and environment reads at the CLI boundaries", () => {
+  const root = join(import.meta.dir, "../src");
+  const reads: string[] = [];
+  for (const file of readdirSync(root, { recursive: true, encoding: "utf8" }).filter(path => path.endsWith(".ts"))) {
+    const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+          ts.isIdentifier(node.expression) && node.expression.text === "process") {
+        const member = ts.isPropertyAccessExpression(node) ? node.name : node.argumentExpression;
+        if ((ts.isIdentifier(member) || ts.isStringLiteral(member)) && (member.text === "env" || member.text === "cwd")) {
+          reads.push(`${file}: ${node.parent.getText(source)}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  expect(reads.sort()).toEqual([
+    "cli.ts: process.cwd()",
+    "host.ts: modelOf(choice.host, process.env.HOME ?? homedir(), process.env)",
+    "host.ts: process.env.HOME",
+    "host.ts: process.env.PATH",
+    "review-git.ts: reviewSession.getStore()?.env ?? process.env",
+    "run.ts: process.env.HOME",
+    "run.ts: process.env.PATH",
+    "run.ts: process.env[key]",
+    "run.ts: process.env[key]",
+    "setup.ts: env: NodeJS.ProcessEnv = process.env",
+  ].sort());
 });

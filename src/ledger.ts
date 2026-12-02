@@ -8,9 +8,9 @@
  */
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { reviewGit } from "./review-git.ts";
+import { reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
 
 /** A refusal a person or agent can act on: the cause, and the command, setting or file that fixes it. */
 export class Refusal extends Error {
@@ -252,7 +252,13 @@ export function reviewProjectId(cwd: string): string {
 }
 
 /** `$AGENTHUB_HOME` (default `~/.agenthub`), resolved. */
-export const reviewHome = (home?: string): string => resolve(home ?? (process.env.AGENTHUB_HOME?.trim() || join(homedir(), ".agenthub")));
+export function reviewHome(home?: string): string {
+  const cwd = reviewSessionCwd();
+  const env = reviewEnv();
+  const directory = home ?? (env.AGENTHUB_HOME?.trim() || join(
+    cwd === undefined ? homedir() : env.HOME?.trim() || userInfo().homedir, ".agenthub"));
+  return cwd === undefined ? resolve(directory) : resolve(cwd, directory);
+}
 
 /** A path with its existing ancestors resolved, so a symlinked temp root compares as the worktree does. */
 export function comparablePath(path: string): string {

@@ -26,7 +26,6 @@ const RUN = {
   show: showCommand,
   evidence: evidenceCommand,
   gate: gateCommand,
-  mcp: mcpCommand,
   setup: setupCommand,
 } as const satisfies Record<string, Runner>;
 const dispatchable = (name: string): name is keyof typeof RUN => Object.hasOwn(RUN, name);
@@ -36,12 +35,14 @@ export async function main(args: readonly string[]): Promise<number> {
   const command = commands.find(({ name, aliases }) =>
     name === first || aliases.some(alias => alias === first));
 
-  if (command && dispatchable(command.name)) {
+  if (command && (command.name === "mcp" || dispatchable(command.name))) {
     if (extra.length === 1 && ["-h", "--help"].includes(extra[0]!)) {
       console.log(commandUsage(command));
       return EXIT.ok;
     }
     try {
+      if (command.name === "mcp") return mcpCommand(extra);
+      if (!dispatchable(command.name)) return EXIT.usage;
       const code = await RUN[command.name](process.cwd(), extra);
       return typeof code === "number" ? code : EXIT.ok;
     } catch (error) {

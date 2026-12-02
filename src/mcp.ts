@@ -1,5 +1,5 @@
 /**
- * `arev mcp`: the six review tools of AC9 over newline JSON-RPC on stdin and stdout, through `@staix/mcp-stdio`.
+ * `arev mcp`: the six review tools of AC9 over stdio or Unix sockets, through `@staix/mcp-stdio`.
  *
  * A handler returns data and never prints. The protocol owns stdout, so a command wrapper that writes there would
  * corrupt the stream: every tool calls the same function its command calls and hands back the result. `arev_resolve`
@@ -9,14 +9,18 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
-import { serve, type Handler, type Tool } from "@staix/mcp-stdio";
+import { listen, serve, type Handler, type ServeOptions, type Tool } from "@staix/mcp-stdio";
 import { version } from "../package.json";
 import { gateReport } from "./gate.ts";
 import { MAX_REPORT_BYTES, Refusal, readLedger } from "./ledger.ts";
 import { buildPacket, packetBrief, packetResult, type PacketRequest, type ReviewPacket } from "./packet.ts";
-import { appendPacketEvent, packetSettings, rulesForPaths } from "./packet-cli.ts";
+import { appendPacketEvent, packetSettings, PacketUsageError, rulesForPaths } from "./packet-cli.ts";
 import { assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, resolveFinding, resolveHead, type ThreadSelector } from "./record.ts";
+
+import { inReviewSession } from "./review-git.ts";
+export { MCP_ENV_KEYS } from "./review-git.ts";
 
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() !== "" ? value : undefined;
@@ -83,27 +87,29 @@ export const MCP_TOOL_NAMES = ["arev_packet", "arev_rules", "arev_record", "arev
 export type McpToolName = typeof MCP_TOOL_NAMES[number];
 
 /**
- * The tool table and its handlers, bound to the repository `cwd`. Handlers are exported separately from `MCP_TOOLS` so
+ * The handlers use the directory and environment of their MCP session. They are exported separately from `MCP_TOOLS` so
  * a test can drive a tool directly and assert that nothing was printed.
  */
-export function mcpHandlers(cwd: string): Record<McpToolName, Handler> {
+export function mcpHandlers(): Record<McpToolName, Handler> {
+  const inSession = (handler: (cwd: string, args: Record<string, unknown>) => unknown): Handler =>
+    (args, context) => inReviewSession(context, () => handler(context.cwd, args));
   return {
-    arev_packet: args => {
+    arev_packet: inSession((cwd, args) => {
       const bundle = buildPacket(cwd, packetRequest(args));
       // `arev record` checks a report against the packet the ledger holds, so the tool writes it exactly as the command
       // does - the same cap from the same REVIEW.md - and only then hands the packet back.
       appendPacketEvent(cwd, bundle, packetSettings(cwd, bundle));
       return packetResult(bundle);
-    },
-    arev_rules: args => {
+    }),
+    arev_rules: inSession((cwd, args) => {
       const paths = pathsArgument(args.paths);
       if (paths === undefined) return fail("arev_rules needs paths: one or more repository-relative paths", "pass paths: the files whose rules you need");
       // The merge base is always the computed one: a caller-supplied base could name HEAD, and rules read from the head
       // are the rules the change itself rewrote, which is what AC2 exists to prevent.
       const { base, rules } = rulesForPaths(cwd, paths);
       return { base, ...rules };
-    },
-    arev_record: args => {
+    }),
+    arev_record: inSession((cwd, args) => {
       const report = args.report;
       if (!report || typeof report !== "object" || Array.isArray(report)) {
         return fail("arev_record needs report: the report body as an object", "pass report: the JSON you wrote for this packet");
@@ -113,8 +119,8 @@ export function mcpHandlers(cwd: string): Record<McpToolName, Handler> {
       // gate, so only `arev record --light` at a terminal states it (AC2). A server is never a person.
       return recordReview(cwd, report, { label: "argument",
         ...(implementer === undefined ? {} : { implementer }) });
-    },
-    arev_resolve: args => {
+    }),
+    arev_resolve: inSession((cwd, args) => {
       const finding = text(args.finding);
       if (finding === undefined || !FINDING_ID.test(finding)) {
         return fail("arev_resolve needs finding: a recorded finding id", "pass finding: an id from arev_show");
@@ -134,20 +140,20 @@ export function mcpHandlers(cwd: string): Record<McpToolName, Handler> {
       const head = reviewHead(args.head, "arev_resolve");
       const pr = reviewThread(args.pr);
       return resolveFinding(cwd, finding, { as, person: false, evidence, head, pr, rationale });
-    },
-    arev_show: args => {
+    }),
+    arev_show: inSession((cwd, args) => {
       const requested = reviewHead(args.head, "arev_show");
       const head = requested === undefined ? undefined : resolveHead(cwd, requested);
       const pr = reviewThread(args.pr);
       const events = readLedger(cwd);
       if (events.length === 0) return { events: 0 };
       return { events: events.length, view: ledgerEventsView(events, head, pr) };
-    },
-    arev_gate: args => {
+    }),
+    arev_gate: inSession((cwd, args) => {
       const head = reviewHead(args.head, "arev_gate");
       const pr = reviewThread(args.pr);
       return gateReport(cwd, { head, pr });
-    },
+    }),
   };
 }
 
@@ -365,23 +371,42 @@ export function mcpFailureText(error: unknown): string {
 
 const RUN_FRAME_BYTES = MAX_REPORT_BYTES + 8192;
 
-/** `arev mcp`: serve until stdin closes. `bin/arev.js` sets an exit code and leaves the loop alive on stdin. */
-export function mcpCommand(cwd: string, args: readonly string[]): number {
-  const run = args.length === 2 && args[0] === "--run" && args[1] ? resolve(cwd, args[1]) : undefined;
-  if (args.length > 0 && run === undefined) {
-    console.error("arev: mcp takes no arguments or --run DIR. Run arev mcp --help.");
-    return EXIT.usage;
+/** Start the selected transport. A run-scoped server is always a single stdio session. */
+export function mcpCommand(args: readonly string[]): number {
+  const usage = "Pass --run DIR or --listen SOCKET with optional --idle-exit-ms N. Run arev mcp --help.";
+  let parsed;
+  try {
+    parsed = parseArgs({ args: [...args], tokens: true, options: {
+      run: { type: "string" }, listen: { type: "string" }, "idle-exit-ms": { type: "string" },
+    } });
+  } catch { throw new PacketUsageError(usage); }
+  const { values, tokens } = parsed;
+  const run = values.run, socket = values.listen, idle = values["idle-exit-ms"];
+  const idleExitMs = idle === undefined ? undefined : Number(idle);
+  if (new Set(tokens.map(token => token.kind === "option" ? token.name : token.kind)).size !== tokens.length
+      || run === "" || socket === "" || (run !== undefined && socket !== undefined)
+      || (idle !== undefined && (socket === undefined || !/^\d+$/.test(idle) || idleExitMs! > 2_147_483_647))) {
+    throw new PacketUsageError(usage);
   }
-  void serve({ name: "arev", version,
+  let scoped: ReturnType<typeof runHandlers> | undefined;
+  const handlers = run === undefined ? mcpHandlers() : Object.fromEntries(RUN_TOOL_NAMES.map(name => [
+    name, ((arguments_, context) => {
+      scoped ??= runHandlers(resolve(context.cwd, run));
+      return scoped[name](arguments_, context);
+    }) satisfies Handler,
+  ]));
+  const options: ServeOptions = {
+    name: "arev", version,
     tools: run === undefined ? MCP_TOOLS : RUN_TOOLS,
-    handlers: run === undefined ? mcpHandlers(cwd) : runHandlers(run),
+    handlers,
     instructions: run === undefined ? INSTRUCTIONS : "Read the active packet with arev_packet, then stage one report using arev_record. The runner records it after checkout verification.",
     failureText: mcpFailureText,
     ...(run === undefined ? {} : { limits: { frameBytes: RUN_FRAME_BYTES, resultBytes: 32 * 1024 * 1024 } }),
-  })
-    .catch(error => {
-      console.error(`arev mcp: ${error instanceof Error ? error.message : "the server stopped"}`);
-      process.exitCode = EXIT.fail;
-    });
+  };
+  const serving = socket === undefined ? serve(options) : listen({ ...options, socket, idleExitMs });
+  void serving.catch(error => {
+    console.error(`arev mcp: ${error instanceof Error ? error.message : "the server stopped"}`);
+    process.exitCode = EXIT.fail;
+  });
   return EXIT.ok;
 }

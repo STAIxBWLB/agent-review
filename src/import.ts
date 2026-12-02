@@ -6,7 +6,7 @@ import { assertSafeExchange, deniedReportPath } from "./deny.ts";
 import { appendEvent, ledgerPath, readLedger, recordId, Refusal, secretShaped, shown, withLedgerLock, type LedgerEvent, type ReviewSource } from "./ledger.ts";
 import { MAX_MATERIAL_CARDS } from "./packet.ts";
 import { PacketUsageError, runPacket } from "./packet-cli.ts";
-import { parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
+import { assertPacketStillCurrent, parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
 
 export { assertSafeExchange } from "./deny.ts";
 
@@ -250,8 +250,7 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
     invalid("The report needs its own full head and base Git object IDs");
   }
   if (hub?.head !== undefined && hub.head !== head) invalid("The hub_review head differs from the report head");
-  return withLedgerLock(ledgerPath(cwd), () => {
-    const events = readLedger(cwd);
+  const selectPacketId = (events: LedgerEvent[]) => {
     let packetId = report.packet_id;
     if (packetId === undefined) {
       const candidates = events.filter((event): event is Extract<LedgerEvent, { type: "packet" }> =>
@@ -263,37 +262,45 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
       if (packetId === undefined) invalid("No packet for the report's head and base is in the ledger. Run arev packet for that subject.");
     }
     if (typeof packetId !== "string" || !/^[a-f0-9]{64}$/.test(packetId)) invalid("The report packet_id must be the SHA-256 from packet.json");
-    const event = requireCurrentPacket(cwd, head, packetId, events);
-    if (event.packet.subject.base !== base) invalid("The report base differs from the packet base");
+    return packetId;
+  };
+  const events = readLedger(cwd);
+  const packetId = selectPacketId(events);
+  const event = requireCurrentPacket(cwd, head, packetId, events);
+  if (event.packet.subject.base !== base) invalid("The report base differs from the packet base");
 
-    const input = hub ?? report;
-    const findings = requireRows(input.findings ?? (format === "ocr" ? input.comments : undefined) ?? (hub ? [] : undefined),
-      "findings").map(finding => mapFinding(finding, format));
-    const call = report.call ?? (hub ? { ok: true } : undefined);
-    const verdict = input.verdict ?? (
-      findings.some(finding => finding.severity === "blocking" && finding.disposition === "open") ||
-      requireRow(call, "call").ok !== true ? "changes_requested" : "approved"
-    );
-    const reviewer = typeof report.reviewer === "string"
-      ? { id: report.reviewer, modelFamily: report.modelFamily, ...(report.model === undefined ? {} : { model: report.model }) }
-      : requireRow(report.reviewer, "reviewer");
-    const record = parseReviewRecord({
-      v: 1, packet: event.packet, findings, verdict, call,
-      coverage: coverageOf(input),
-      ...(report.rubricSha256 === undefined ? {} : { rubricSha256: report.rubricSha256 }),
-      ...(report.rubricScores === undefined ? {} : { rubricScores: report.rubricScores }),
-      reviewer: {
-        started: "manual",
-        sameFamilyFallback: false,
-        ...reviewer,
-      },
-    }, {
-      packet: event.packet, maxAdvisories: event.review?.advisory_cap, run,
-      retryCommand: `arev import --from ${from} '${shown(file).replaceAll("'", "'\\''")}'`,
-    });
-    const id = recordId(record);
+  const input = hub ?? report;
+  const findings = requireRows(input.findings ?? (format === "ocr" ? input.comments : undefined) ?? (hub ? [] : undefined),
+    "findings").map(finding => mapFinding(finding, format));
+  const call = report.call ?? (hub ? { ok: true } : undefined);
+  const verdict = input.verdict ?? (
+    findings.some(finding => finding.severity === "blocking" && finding.disposition === "open") ||
+    requireRow(call, "call").ok !== true ? "changes_requested" : "approved"
+  );
+  const reviewer = typeof report.reviewer === "string"
+    ? { id: report.reviewer, modelFamily: report.modelFamily, ...(report.model === undefined ? {} : { model: report.model }) }
+    : requireRow(report.reviewer, "reviewer");
+  const record = parseReviewRecord({
+    v: 1, packet: event.packet, findings, verdict, call,
+    coverage: coverageOf(input),
+    ...(report.rubricSha256 === undefined ? {} : { rubricSha256: report.rubricSha256 }),
+    ...(report.rubricScores === undefined ? {} : { rubricScores: report.rubricScores }),
+    reviewer: {
+      started: "manual",
+      sameFamilyFallback: false,
+      ...reviewer,
+    },
+  }, {
+    packet: event.packet, maxAdvisories: event.review?.advisory_cap, run,
+    retryCommand: `arev import --from ${from} '${shown(file).replaceAll("'", "'\\''")}'`,
+  });
+  const id = recordId(record);
+  withLedgerLock(ledgerPath(cwd), () => {
+    const current = readLedger(cwd);
+    if (selectPacketId(current) !== packetId) invalid("The matching packet changed while preparing the import. Supply packet_id and retry.");
+    assertPacketStillCurrent(event, current);
     appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record,
       source: { format, report } });
-    return { id, head };
   });
+  return { id, head };
 }

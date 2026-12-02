@@ -15,7 +15,7 @@ import { parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "
 import { blocksApproval, findingTally, findingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
 import { deniedReportPath } from "./deny.ts";
 import { sanitize } from "./frame.ts";
-import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
+import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, type PacketRequest } from "./packet.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { reviewGit } from "./review-git.ts";
@@ -433,12 +433,27 @@ function rebuildRequest(subject: PacketBlock["subject"]): PacketRequest | undefi
   return undefined;
 }
 
+function packetEventById(events: readonly LedgerEvent[], packetId: string) {
+  return events.findLast((event): event is Extract<LedgerEvent, { type: "packet" }> =>
+    event.type === "packet" && event.packet.id === packetId);
+}
+
+/** Recheck only the packet and review constraints used by the prepared record. */
+export function assertPacketStillCurrent(prepared: Extract<LedgerEvent, { type: "packet" }>, events: readonly LedgerEvent[]): void {
+  const current = packetEventById(events, prepared.packet.id);
+  const payload = ({ packet, review }: typeof prepared) => canonicalJson({ packet, review });
+  if (current === undefined || payload(current) !== payload(prepared)) {
+    throw new Refusal("The ledger packet changed while the review was being prepared",
+      "rebuild the packet and retry recording the review");
+  }
+}
+
 /** Check the exact packet ID and rebuild the subject before reusing its review obligations. */
 export function requireCurrentPacket(cwd: string, head: string, packetId: string, events = readLedger(cwd)) {
   if (!FULL_OID.test(head) || !PACKET_ID.test(packetId)) {
     throw new Refusal("The review does not name a full head and packet ID", "use the head and id from packet.json");
   }
-  const packetEvent = [...events].reverse().find(event => event.type === "packet" && event.packet.id === packetId);
+  const packetEvent = packetEventById(events, packetId);
   if (!packetEvent || packetEvent.type !== "packet") {
     throw new Refusal(`no packet ${packetId} is in the ledger`,
       `run arev packet for the head this report reviews (arev packet --pr N --out DIR), then write the report from its packet.json`);
@@ -751,24 +766,24 @@ export function recordReview(
     throw new Refusal(`the report ${label} has no full commit SHA at packet.subject.head`,
       "write the report from the packet.json arev wrote: arev packet --pr N --out DIR");
   }
-  return withLedgerLock(ledgerPath(cwd), () => {
-    const events = readLedger(cwd);
-    // The report names the packet it was written from, and that is the one it is checked against: one head SHA can carry
-    // a packet for each of two PRs opened against different bases, so the newest packet for the head is not the report's.
-    const packetId = own(own(raw, "packet"), "id");
-    if (typeof packetId !== "string" || !PACKET_ID.test(packetId)) {
-      throw new Refusal(`the report ${label} has no packet id at packet.id`,
-        "write the report from the packet.json arev wrote: arev packet --pr N --out DIR");
-    }
-    const packetEvent = requireCurrentPacket(cwd, head, packetId, events);
-    const cap = packetEvent.review?.advisory_cap ?? DEFAULT_ADVISORY_CAP;
-    const record = parseReviewRecord(raw, { packet: packetEvent.packet, maxAdvisories: cap, run,
-      ...(implementer === undefined ? {} : { implementer }), ...(light ? { light: true } : {}) });
-    const id = recordId(record);
+  // The report names the packet it was written from, and that is the one it is checked against: one head SHA can carry
+  // a packet for each of two PRs opened against different bases, so the newest packet for the head is not the report's.
+  const packetId = own(own(raw, "packet"), "id");
+  if (typeof packetId !== "string" || !PACKET_ID.test(packetId)) {
+    throw new Refusal(`the report ${label} has no packet id at packet.id`,
+      "write the report from the packet.json arev wrote: arev packet --pr N --out DIR");
+  }
+  const packetEvent = requireCurrentPacket(cwd, head, packetId);
+  const cap = packetEvent.review?.advisory_cap ?? DEFAULT_ADVISORY_CAP;
+  const record = parseReviewRecord(raw, { packet: packetEvent.packet, maxAdvisories: cap, run,
+    ...(implementer === undefined ? {} : { implementer }), ...(light ? { light: true } : {}) });
+  const id = recordId(record);
+  withLedgerLock(ledgerPath(cwd), () => {
+    assertPacketStillCurrent(packetEvent, readLedger(cwd));
     appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record });
-    const blockingOpen = record.findings.filter(finding => finding.severity === "blocking" && finding.disposition === "open").length;
-    return { id, head: record.packet.subject.head, verdict: record.verdict, call: record.call, findings: record.findings.length, blockingOpen };
   });
+  const blockingOpen = record.findings.filter(finding => finding.severity === "blocking" && finding.disposition === "open").length;
+  return { id, head: record.packet.subject.head, verdict: record.verdict, call: record.call, findings: record.findings.length, blockingOpen };
 }
 
 /** `arev record <report.json> [--implementer NAME] [--light] [--json]`. */

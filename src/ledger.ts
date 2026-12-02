@@ -8,9 +8,9 @@
  */
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { constants as osConstants, homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { dlopen, FFIType } from "bun:ffi";
+import { dlopen, FFIType, read } from "bun:ffi";
 import { reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
 
 /** A refusal a person or agent can act on: the cause, and the command, setting or file that fixes it. */
@@ -377,7 +377,24 @@ const LOCK_WAIT_MS = 1_000;
 const LOCK_POLL_MS = 20;
 const LOCK_EX = 2, LOCK_NB = 4;
 const heldLedgerLocks = new Set<string>();
-let flock: ((fd: number, operation: number) => number) | undefined;
+type TryLedgerLock = (fd: number) => number;
+let tryLedgerLock: TryLedgerLock | undefined;
+
+/** Load the native primitive once. Its result is zero on success or the captured errno. */
+export function loadLedgerFlock(library: string): TryLedgerLock {
+  const errnoSymbol = process.platform === "darwin" ? "__error" : "__errno_location";
+  try {
+    const native = dlopen(library, {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      [errnoSymbol]: { args: [], returns: FFIType.ptr },
+    });
+    const errno = native.symbols[errnoSymbol]!;
+    return fd => native.symbols.flock(fd, LOCK_EX | LOCK_NB) === 0 ? 0 : (read.i32(errno()!) || -1);
+  } catch {
+    throw new Refusal("Cannot load the native flock library for ledger locking",
+      "use Bun with the platform C library available, then retry");
+  }
+}
 
 function holderPid(fd: number): number | undefined {
   const bytes = Buffer.alloc(256);
@@ -400,9 +417,7 @@ export function withLedgerLock<T>(file: string, use: () => T): T {
   if (process.platform !== "darwin" && process.platform !== "linux") {
     throw new Refusal("Ledger locking is unavailable on this platform", "write the review ledger on macOS or Linux");
   }
-  const lock = flock ??= dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
-    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-  }).symbols.flock;
+  const lock = tryLedgerLock ??= loadLedgerFlock(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   const visible = shown(path);
@@ -411,7 +426,14 @@ export function withLedgerLock<T>(file: string, use: () => T): T {
     if (!actual.isFile() || actual.nlink !== 1) throw new Refusal(`The ledger lock ${visible} is not a private regular file`,
       "inspect the lock path before retrying");
     const deadline = performance.now() + LOCK_WAIT_MS;
-    while (lock(fd, LOCK_EX | LOCK_NB) !== 0) {
+    let errno: number;
+    while ((errno = lock(fd)) !== 0) {
+      const known = osConstants.errno;
+      if (errno !== known.EWOULDBLOCK && errno !== known.EAGAIN && errno !== known.EINTR) {
+        const cause = Object.entries(known).find(([, code]) => code === errno)?.[0] ?? `errno ${errno}`;
+        throw new Refusal(`Cannot lock the review ledger at ${visible}: flock returned ${cause}`,
+          "check AGENTHUB_HOME permissions and use a local filesystem that supports flock");
+      }
       const remaining = deadline - performance.now();
       if (remaining <= 0) {
         const pid = holderPid(fd);

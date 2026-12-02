@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { canonicalJson, comparablePath, ledgerPath, lineShaped, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, withLedgerLock, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
+import { canonicalJson, comparablePath, ledgerPath, lineShaped, loadLedgerFlock, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, withLedgerLock, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 
 test("keyword screening exempts only a whole lowercase word with one closing mark", () => {
   for (const mark of ".,;:)") {
@@ -84,6 +84,18 @@ const resolveEvent = (rationale?: string): LedgerEvent => ({
 });
 
 const ledgerModule = new URL("../src/ledger.ts", import.meta.url).href;
+
+test("an unavailable native lock library gives a refusal with a next step", () => {
+  const missing = join(tmpdir(), "arev-fixture-missing-libc.so");
+  try {
+    loadLedgerFlock(missing);
+    throw new Error("expected native library refusal");
+  } catch (error) {
+    expect(error).toBeInstanceOf(Refusal);
+    expect((error as Refusal).message).toContain("Cannot load the native flock library");
+    expect((error as Refusal).next).toContain("platform C library");
+  }
+});
 
 test("concurrent processes append intact newline-terminated ledger events", async () => {
   const { repo, home } = fixture();

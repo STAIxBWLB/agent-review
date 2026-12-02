@@ -1,11 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ledgerEventsView, parseReviewRecord, recordCommand, recordReview } from "../src/record.ts";
-import { Refusal, appendEvent, ledgerPath, readLedger, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
-
-import { inReviewSession } from "../src/review-git.ts";
+import { ledgerEventsView, parseReviewRecord, recordCommand } from "../src/record.ts";
+import { Refusal, appendEvent, ledgerPath, readLedger, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -955,7 +953,7 @@ test("the view takes its base and packet from the record, not from a later packe
 });
 
 test("a resolve waiting on a record transaction reads the committed record", async () => {
-  const { repo, home } = fixture();
+  const { repo, home, root } = fixture();
   git(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base", "--allow-empty"]);
   const base = gitOut(repo, ["rev-parse", "HEAD"]);
   writeFileSync(join(repo, "src.ts"), "export const changed = true;\n");
@@ -968,15 +966,67 @@ test("a resolve waiting on a record transaction reads the committed record", asy
     packet, coverage: { reviewed: ["src.ts"], skipped: [] },
     findings: [finding()], verdict: "changes_requested",
   });
+  const record = parseReviewRecord(report, { packet });
   const env = { ...process.env, AGENTHUB_HOME: home };
+  const waiting = join(root, "resolve-waiting");
+  const entry = new URL("../src/cli.ts", import.meta.url).href;
   const child = withLedgerLock(ledgerPath(repo, { home }), () => {
-    const resolve = Bun.spawn([process.execPath, join(import.meta.dir, "../bin/arev.js"),
-      "resolve", "bugs:missing-frame", "--as", "fixed"], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
-    Bun.sleepSync(120);
-    inReviewSession({ cwd: repo, env }, () => recordReview(repo, report, { label: "fixture" }));
+    const resolve = Bun.spawn([process.execPath, "-e", `
+      import { writeFileSync } from "node:fs";
+      import { main } from ${JSON.stringify(entry)};
+      const sleep = Bun.sleepSync.bind(Bun);
+      Bun.sleepSync = ms => { writeFileSync(${JSON.stringify(waiting)}, "waiting"); sleep(ms); };
+      process.exitCode = await main(["resolve", "bugs:missing-frame", "--as", "fixed"]);
+    `], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
+    const deadline = performance.now() + 3_000;
+    while (!existsSync(waiting) && performance.now() < deadline) Bun.sleepSync(5);
+    expect(existsSync(waiting)).toBe(true);
+    appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00.000Z", id: recordId(record), record }, { home });
     return resolve;
   });
   const code = await child.exited;
   expect(code, await new Response(child.stderr).text()).toBe(0);
   expect(readLedger(repo, { home }).map(event => event.type)).toEqual(["packet", "record", "resolve"]);
+}, 10_000);
+
+test("an append completes while another writer is rebuilding its review packet", async () => {
+  const { repo, home, root } = fixture();
+  git(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base", "--allow-empty"]);
+  const base = gitOut(repo, ["rev-parse", "HEAD"]);
+  writeFileSync(join(repo, "src.ts"), "export const changed = true;\n");
+  git(repo, ["add", "."]);
+  git(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "head"]);
+  const built = run(repo, home, "packet", "--from", base, "--to", "HEAD", "--json");
+  expect(built.code, built.stderr).toBe(0);
+  const packet = JSON.parse(built.stdout);
+  const report = join(root, "report.json");
+  writeFileSync(report, JSON.stringify(reportFor(packet.subject.head, {
+    packet, coverage: { reviewed: ["src.ts"], skipped: [] },
+  })));
+  const bin = join(root, "bin"), waiting = join(root, "rebuild-waiting"), release = join(root, "rebuild-release");
+  mkdirSync(bin);
+  const realGit = Bun.which("git")!;
+  const shell = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  writeFileSync(join(bin, "git"), [
+    "#!/bin/sh",
+    'case " $* " in',
+    `*" --numstat "*) : > ${shell(waiting)}; while [ ! -f ${shell(release)} ]; do sleep 0.02; done ;;`,
+    "esac",
+    `exec ${shell(realGit)} "$@"`,
+  ].join("\n") + "\n", { mode: 0o755 });
+  const env = { ...process.env, AGENTHUB_HOME: home, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../bin/arev.js"), "record", report],
+    { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
+  try {
+    const deadline = performance.now() + 3_000;
+    while (!existsSync(waiting) && performance.now() < deadline) await Bun.sleep(5);
+    expect(existsSync(waiting)).toBe(true);
+    appendEvent(repo, { v: 1, type: "gate", at: "2026-01-01T00:00:00.000Z", head: packet.subject.head, ok: false }, { home });
+    expect(readLedger(repo, { home }).map(event => event.type)).toEqual(["packet", "gate"]);
+  } finally {
+    writeFileSync(release, "continue");
+    await child.exited;
+  }
+  expect(child.exitCode, await new Response(child.stderr).text()).toBe(0);
+  expect(readLedger(repo, { home }).map(event => event.type)).toEqual(["packet", "gate", "record"]);
 }, 10_000);

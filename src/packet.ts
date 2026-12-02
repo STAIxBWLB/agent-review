@@ -23,7 +23,7 @@ export type PacketRequest =
   | FileProfileRequest
   // `pr` rides on the range request so a packet built with `--pr` can be rebuilt by `arev record` without asking `gh`
   // again: the subject the rebuild must reproduce is the one the packet event stored.
-  | { kind: "range"; base: string; head: string; pr?: number }
+  | { kind: "range"; base: string; head: string; pr?: number; baseRef?: string }
   | { kind: "commit"; commit: string }
   | { kind: "workspace" }
   | { kind: "files"; paths: readonly string[] }
@@ -37,6 +37,7 @@ export interface PacketSubject {
   commit?: string;
   /** The PR this packet was built for (`--pr`), which is the review thread a finding's lifecycle is scoped to. */
   pr?: number;
+  baseRef?: string;
 }
 export interface PacketUnit { path: string; status: string; insertions: number; deletions: number }
 export interface PacketExcluded { path: string; reason: "generated" | "binary" | "denied" | "too large" }
@@ -175,7 +176,14 @@ function reviewMetadata(cwd: string, repository: string, kind: "pr" | "issue", n
   return data as Record<string, unknown>;
 }
 
-function prRefs(cwd: string, number: string, onPrCi?: PacketBuildOptions["onPrCi"]): { base: string; head: string; contract: ContractArtifact } {
+/** The literal form must pass; Git can also expand @{-N} to a different branch. */
+export function validPrBaseRef(cwd: string, value: unknown): value is string {
+  if (typeof value !== "string" || value === "" || value.startsWith("-") || value.startsWith("@{-") || secretShaped(value) || /[\p{Cc}\p{Cf}]/u.test(value)) return false;
+  const result = reviewGit(cwd, ["check-ref-format", "--branch", value]);
+  return result.status === 0 && result.stdout.replace(/\r?\n$/, "") === value;
+}
+
+function prRefs(cwd: string, number: string, onPrCi?: PacketBuildOptions["onPrCi"]): { base: string; head: string; baseRef?: string; contract: ContractArtifact } {
   if (!/^[1-9][0-9]*$/.test(number) || !Number.isSafeInteger(Number(number))) {
     throw new Error("Invalid PR number. Pass a positive integer to --pr.");
   }
@@ -185,14 +193,17 @@ function prRefs(cwd: string, number: string, onPrCi?: PacketBuildOptions["onPrCi
     throw new Error("A PR packet names the GitHub repository origin gives, and this repository's origin does not name one. Set origin to the GitHub repository URL (gh repo view --json url prints it).");
   }
   const deadline = Date.now() + GH_REVIEW_TIMEOUT;
-  const fields = "baseRefOid,headRefOid,title,body";
-  const { baseRefOid, headRefOid, title, body, statusCheckRollup } = reviewMetadata(
+  const fields = "baseRefOid,headRefOid,title,body,baseRefName";
+  const { baseRefOid, headRefOid, title, body, baseRefName, statusCheckRollup } = reviewMetadata(
     cwd, repository, "pr", number, onPrCi === undefined ? fields : fields + ",statusCheckRollup", deadline);
   if (typeof baseRefOid !== "string" || !FULL_OID.test(baseRefOid) ||
       typeof headRefOid !== "string" || !FULL_OID.test(headRefOid)) {
     throw new Error("PR metadata lacks full commit IDs. Check the PR in gh and retry.");
   }
 
+  if (baseRefName !== undefined && !validPrBaseRef(cwd, baseRefName)) {
+    throw new Error("PR metadata has an invalid baseRefName. Check the PR target branch in gh and retry.");
+  }
   onPrCi?.({ head: headRefOid, checks: statusCheckRollup });
 
   const label = `PR #${number}`;
@@ -210,16 +221,16 @@ function prRefs(cwd: string, number: string, onPrCi?: PacketBuildOptions["onPrCi
     bytes += Buffer.byteLength(section) + 1;
   }
   return {
-    base: baseRefOid, head: headRefOid,
+    base: baseRefOid, head: headRefOid, baseRef: baseRefName,
     contract: contractArtifact(references.length ? "issue" : "brief", label, sections, withheld),
   };
 }
 
 function resolveSubject(cwd: string, request: Exclude<PacketRequest, { kind: "pr" | "file-set" }>): PacketSubject {
   if (request.kind === "range") {
-    const { pr } = request;
+    const { pr, baseRef } = request;
     const base = commitOid(cwd, request.base), head = commitOid(cwd, request.head);
-    return { kind: "range", base, head, mergeBase: mergeBaseOid(cwd, base, head), ...(pr === undefined ? {} : { pr }) };
+    return { kind: "range", base, head, mergeBase: mergeBaseOid(cwd, base, head), ...(pr === undefined ? {} : { pr, ...(baseRef === undefined ? {} : { baseRef }) }) };
   }
   if (request.kind === "commit") {
     const head = commitOid(cwd, request.commit);
@@ -676,7 +687,7 @@ export function buildPacket(cwd: string, request: PacketRequest, options: Packet
     if (options.contractFile !== undefined) throw new Error("Use --contract FILE without --pr.");
     const pr = prRefs(root, request.number, options.onPrCi);
     contract = pr.contract;
-    subject = resolveSubject(root, { kind: "range", base: pr.base, head: pr.head, pr: Number(request.number) });
+    subject = resolveSubject(root, { kind: "range", base: pr.base, head: pr.head, pr: Number(request.number), baseRef: pr.baseRef });
   } else {
     subject = resolveSubject(root, request);
     if (options.contractFile !== undefined) contract = localContract(cwd, options.contractFile);

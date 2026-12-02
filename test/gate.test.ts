@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { mcpHandlers } from "../src/mcp.ts";
 import { gateReport } from "../src/gate.ts";
 import { appendEvent, ledgerPath, recordId, Refusal, secretShaped, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 import { parseReviewRecord } from "../src/record.ts";
@@ -69,6 +70,64 @@ function fixture(review: string | null = "# Review\n- Every change is reviewed a
 function upstream(repo: string, sha: string): void {
   gitOut(repo, ["update-ref", "refs/remotes/origin/main", sha]);
 }
+
+test("PR packet, record and offline gates use the recorded non-default target", () => {
+  const { repo, home, older, base, head } = fixture();
+  const target = "release/stable";
+  const ref = `refs/remotes/origin/${target}`;
+  upstream(repo, older);
+  gitOut(repo, ["update-ref", ref, base]);
+  const bin = temp("arev-base-gh-");
+  const source = join(bin, "gh");
+  const env = { AGENTHUB_HOME: home, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+  const fake = (baseRefName: string) => {
+    const metadata = JSON.stringify({ baseRefOid: base, headRefOid: head, baseRefName });
+    writeFileSync(source, `#!/bin/sh\nprintf '%s\\n' '${metadata}'\n`, { mode: 0o755 });
+  };
+  fake("--help");
+  const invalid = run(repo, env, "packet", "--pr", "7", "--json");
+  expect(invalid.code).toBe(1);
+  expect(invalid.stderr).toContain("invalid baseRefName");
+  expect(invalid.stderr).not.toContain("invalid baseRefName --help");
+  const canary = "ghp_" + "a".repeat(36);
+  fake(canary);
+  const secret = run(repo, env, "packet", "--pr", "7", "--json");
+  expect(secret.code).toBe(1);
+  expect(secret.stderr).toContain("invalid baseRefName");
+  expect(secret.stdout + secret.stderr).not.toContain("ghp_");
+  expect(secret.stdout + secret.stderr).not.toContain("a".repeat(36));
+  fake(target);
+  const built = run(repo, env, "packet", "--pr", "7", "--json");
+  expect(built.code, built.stderr).toBe(0);
+  const { packet } = JSON.parse(built.stdout);
+  expect(packet.subject).toMatchObject({ head, baseRef: target, mergeBase: base });
+  const report = join(bin, "report.json");
+  writeFileSync(report, JSON.stringify({ ...reportFor(packet.subject), packet }));
+  const recorded = run(repo, env, "record", report);
+  expect(recorded.code, recorded.stderr).toBe(0);
+  const unexpected = join(bin, "unexpected-gh");
+  writeFileSync(source, `#!/bin/sh\n: > ${JSON.stringify(unexpected)}\nexit 1\n`);
+  const check = (...args: string[]) => run(repo, env, "gate", ...args, "--json");
+  const context = { cwd: repo, env, sessionId: "offline-gate-fixture" };
+  const mcpGate = mcpHandlers().arev_gate;
+  for (const flags of [[], ["--pr", "7"]]) {
+    const result = check(...flags);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, mergeBase: base });
+  }
+  expect(mcpGate({ pr: 7 }, context)).toMatchObject({ ok: true, mergeBase: base });
+  gitOut(repo, ["update-ref", ref, older]);
+  const stale = check("--pr", "7");
+  expect(stale.code).toBe(1);
+  const expected = { ok: false, mergeBase: older, open: [expect.stringContaining("current merge base")] };
+  expect(JSON.parse(stale.stdout)).toMatchObject(expected);
+  expect(mcpGate({ pr: 7 }, context)).toMatchObject(expected);
+  gitOut(repo, ["update-ref", "-d", ref]);
+  const missing = check("--pr", "7");
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain(`git fetch origin ${target}`);
+  expect(existsSync(unexpected)).toBe(false);
+});
 
 const PACKET = "d".repeat(64);
 type Subject = PacketBlock["subject"];
@@ -588,7 +647,7 @@ test("--post reads every page of the pulls reply, so an open PR on page 2 still 
 
 test("--post re-checks the review's merge base against the PR's own base, so a retargeted PR is never posted", () => {
   const { repo, older, base, head, home } = fixture();
-  const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+  const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7, baseRef: "main" };
   seed({ repo, home, subject, record: recordFor(subject) });
   const args = join(home, "gh-args.txt");
   const posted = (baseSha: string) => run(repo,

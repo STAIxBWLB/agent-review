@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PR packets record the target branch so the offline gate checks the
+  correct local merge base for PRs into release or integration branches.
+  [Issue #126](https://github.com/STAIxBWLB/agent-review/issues/126)
+
 ## 0.12.0
 
 PR reviewers see CI results for the commit they are reviewing. Code briefs

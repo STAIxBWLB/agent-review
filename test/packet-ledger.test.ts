@@ -152,7 +152,7 @@ test("arev packet --pr N names the PR in the packet's subject, and the report wr
 
   // The repository is origin's, never the one gh resolves for itself: a fork's PR 7 is not the PR this packet reviews.
   const argv = readFileSync(join(bin, "gh-args.txt"), "utf8").trim().split("\n");
-  expect(argv).toEqual(["pr", "view", "7", "--repo", "github.com/owner/repo", "--json", "baseRefOid,headRefOid,title,body"]);
+  expect(argv).toEqual(["pr", "view", "7", "--repo", "github.com/owner/repo", "--json", "baseRefOid,headRefOid,title,body,baseRefName"]);
 
   // The packet event carries the thread, and `record`'s rebuild has to reproduce it: a rebuild that dropped `pr` would
   // build a different id and refuse this report.

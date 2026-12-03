@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { argumentError, runTranscripts } from "@staix/mcp-stdio";
+import { argumentError, runTranscripts, type ServeOptions, type TranscriptCase } from "@staix/mcp-stdio";
 import { Refusal, appendEvent, readLedger } from "../src/ledger.ts";
 import { version } from "../package.json";
-import { MCP_ENV_KEYS, MCP_TOOLS, RUN_STATE_FILE, mcpFailureText, mcpHandlers } from "../src/mcp.ts";
+import { MCP_ENV_KEYS, MCP_INSTRUCTIONS, MCP_TOOLS, RUN_STATE_FILE, mcpFailureText, mcpHandlers } from "../src/mcp.ts";
 import { buildPacket } from "../src/packet.ts";
 
 const cleanup: string[] = [];
@@ -219,6 +219,32 @@ test.each(["stdio", "socket"] as const)("the MCP server passes shared protocol t
     name: "arev", version: "fixture", tools: MCP_TOOLS, handlers: mcpHandlers(), failureText: mcpFailureText,
   }, transport);
   expect(results.filter(result => !result.passed)).toEqual([]);
+});
+
+type RecordedCase = TranscriptCase & { tools?: ServeOptions["tools"]; frameBytes?: number };
+
+test.each(["stdio", "socket"] as const)("the MCP server replays the published arev transcript pair over %s", async transport => {
+  repo();
+  const handlers = mcpHandlers();
+  const packageEntry = import.meta.resolve("@staix/mcp-stdio");
+  for (const name of ["agent-review", "agent-review-protocol"]) {
+    const url = new URL(`../fixtures/v1/${name}.jsonl`, packageEntry);
+    const cases = readFileSync(url, "utf8").trimEnd().split("\n")
+      .map(line => JSON.parse(line) as RecordedCase);
+    for (const item of cases) {
+      const [result] = await runTranscripts([item], {
+        name: "arev",
+        version: "0.14.0",
+        // The recording carries its historical schema when it checks tools/list or validates arguments.
+        tools: item.tools ?? MCP_TOOLS,
+        handlers,
+        instructions: MCP_INSTRUCTIONS,
+        failureText: mcpFailureText,
+        ...(item.frameBytes === undefined ? {} : { limits: { frameBytes: item.frameBytes } }),
+      }, transport);
+      expect(result?.actual, item.id).toBe(item.packageOutput ?? item.output);
+    }
+  }
 });
 
 test("one socket backend isolates repository and ledger state across sessions", async () => {

@@ -2,12 +2,28 @@
 
 ## Unreleased
 
+## 0.14.0
+
+Host setup survives arev upgrades, and installers can read the MCP tool
+manifest.
+
 - Host setup registers `arev mcp` through PATH, targets the personal MCP config
   and skill directory for managed Orca profiles, and directs suite-owned entries to `asuite sync`.
   [Issue #131](https://github.com/STAIxBWLB/agent-review/issues/131)
 - `arev manifest --json` advertises shared MCP sessions, their environment keys,
   and the MCP tool list to installers.
   [Issue #114](https://github.com/STAIxBWLB/agent-review/issues/114)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.14.0`. Bun 1.4.4 or newer is required.
+
+An entry written by an earlier `arev setup` launches arev through the Bun
+binary and install path of that version. Run `arev setup <host> --undo` and
+then `arev setup <host> --apply` to switch it to the PATH launch. Entries owned
+by agent-suite are updated with `asuite sync --apply`.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.13.0...v0.14.0)
 
 ## 0.13.0
 

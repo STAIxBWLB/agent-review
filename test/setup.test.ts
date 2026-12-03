@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setupCommand, setupHosts } from "../src/setup.ts";
 
-const HOST_VARS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "JCODE_HOME", "AGENTHUB_HOME", "HOME"];
+const HOST_VARS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "JCODE_HOME", "AGENTHUB_HOME", "AGENT_SUITE_HOME", "ORCA_USER_DATA_PATH", "HOME"];
 const cleanup: string[] = [];
 const saved = new Map<string, string | undefined>();
 let home = "", state = "";
@@ -56,8 +56,7 @@ test("--apply registers the server beside what the file already had, and --undo 
   const applied = JSON.parse(readFileSync(config, "utf8")) as { theme: string; mcpServers: Record<string, { command?: string; args?: string[] }> };
   expect(applied.theme).toBe("dark");
   expect(applied.mcpServers.other).toEqual({ command: "other" });
-  expect(applied.mcpServers.arev?.args?.at(-1)).toBe("mcp");
-  expect(applied.mcpServers.arev?.args?.[0]).toContain("bin");
+  expect(applied.mcpServers.arev).toMatchObject({ command: "arev", args: ["mcp"] });
   expect(existsSync(join(home, ".claude", "skills", "arev-review", "SKILL.md"))).toBe(true);
   expect(receipts()).toHaveLength(1);
 
@@ -95,6 +94,79 @@ test("agy registers into the workspace, and the table follows each host's own di
   process.env.QWEN_HOME = elsewhere;
   expect(setupHosts(home).qwen.config).toBe(join(elsewhere, "settings.json"));
   expect(setupHosts(home).agy.config).toBe(join(home, ".agents", "mcp_config.json"));
+});
+
+test("an Orca Claude profile previews the personal MCP config and skill directory", () => {
+  process.env.CLAUDE_CONFIG_DIR = join(home, "Library", "Application Support", "orca", "claude-profiles", "example", "home");
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    expect(setupCommand(home, ["claude"])).toBe(0);
+    expect(log.mock.calls[0]?.[0]).toContain(join(home, ".claude.json"));
+    const preview = log.mock.calls.flat().join("\n");
+    expect(preview).toContain(join(home, ".claude", "skills"));
+    expect(preview).not.toContain(process.env.CLAUDE_CONFIG_DIR);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test.each(["codex-accounts/example/home", "codex-runtime-home/home"])(
+  "Orca Codex profile %s uses the personal MCP config and skill directory", profile => {
+    const orca = join(home, "custom-orca");
+    process.env.ORCA_USER_DATA_PATH = orca;
+    process.env.CODEX_HOME = join(orca, profile);
+    const target = setupHosts(home).codex;
+    expect(target.config).toBe(join(home, ".codex", "config.toml"));
+    expect(target.skills).toBe(join(home, ".codex", "skills"));
+  },
+);
+
+test("managed Claude apply and undo use the personal config and skill directory", () => {
+  const orca = join(home, "custom-orca");
+  const profile = join(orca, "claude-profiles", "example", "home");
+  process.env.ORCA_USER_DATA_PATH = orca;
+  process.env.CLAUDE_CONFIG_DIR = profile;
+  const source = join(home, ".claude", "skills", "arev-review", "SKILL.md");
+  expect(setupCommand(home, ["claude", "--apply"])).toBe(0);
+  expect(existsSync(source)).toBe(true);
+  expect(existsSync(profile)).toBe(false);
+  expect(setupCommand(home, ["claude", "--undo"])).toBe(0);
+  expect(existsSync(source)).toBe(false);
+  expect(existsSync(join(home, ".claude.json"))).toBe(false);
+});
+
+test("undo can still find a receipt for a Claude profile configured before the redirect", () => {
+  const orca = join(home, "custom-orca");
+  const profile = join(orca, "claude-profiles", "example", "home");
+  const config = join(profile, ".claude.json");
+  process.env.CLAUDE_CONFIG_DIR = profile;
+  write(config, "{}");
+  expect(setupCommand(home, ["claude", "--apply"])).toBe(0);
+  process.env.ORCA_USER_DATA_PATH = orca;
+  expect(setupCommand(home, ["claude", "--undo"])).toBe(0);
+  expect(readFileSync(config, "utf8")).toBe("{}");
+  expect(existsSync(join(home, ".claude.json"))).toBe(false);
+});
+
+test("a suite-owned Claude entry refuses apply without writing any files", () => {
+  const suite = join(state, "custom-suite");
+  process.env.AGENT_SUITE_HOME = suite;
+  const file = join(fs.realpathSync(home), ".claude.json");
+  const key = createHash("sha256").update(JSON.stringify([file, "arev"])).digest("hex");
+  const image = { bytes: null, mode: null };
+  write(join(suite, "receipts", `entry-${key}.json`), JSON.stringify({
+    version: 1, host: "claude", file, name: "arev", owner: "asuite", intent: "0".repeat(64), before: image, after: image,
+  }));
+  const before = snapshot(state);
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(setupCommand(home, ["claude", "--apply"])).not.toBe(0);
+    expect(error.mock.calls.flat().join(" ")).toContain("run asuite sync");
+    expect(readdirSync(home)).toEqual([]);
+    expect(snapshot(state)).toEqual(before);
+  } finally {
+    error.mockRestore();
+  }
 });
 
 test("an unknown host, two modes at once, and an undo with no receipt are refused by name", () => {

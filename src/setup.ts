@@ -2,10 +2,8 @@
  * `arev setup claude|codex|kimi|pi|qwen|jcode|agy [--apply|--undo]`: register `arev mcp` with a coding host and install
  * the `arev-review` skill. The console target registers the review plugin. All targets preview by default.
  *
- * ponytail: the host table is hand-written because `@staix/agent-hosts` is not released. Ceiling: a host that moves its
- * config file or renames its server key needs this table edited, and the skill directory for pi, jcode and agy is the
- * sibling family's rule (`<host dir>/skills`) rather than a documented path of its own. The upgrade path is to read the
- * table from that package once it ships, which deletes this file's per-host knowledge and its environment overrides.
+ * ponytail: this host table mirrors agent-hosts profile routing and suite receipt identity. Changes to those
+ * contracts need to be reflected here until setup can use agent-hosts directly.
  *
  * The receipt is what makes `--undo` safe: it keeps the bytes the config had before the write AND the bytes the write
  * produced, so undo restores only a file still holding what arev wrote and refuses to discard anything a person changed
@@ -15,9 +13,10 @@
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { EXIT } from "@staix/cli-output";
-import { Refusal, reviewHome } from "./ledger.ts";
+import { comparablePath, Refusal, reviewHome } from "./ledger.ts";
+import { reviewEnv } from "./review-git.ts";
 
 export interface SetupHost {
   /** The file that holds the host's MCP server entries. */
@@ -46,7 +45,7 @@ const root = (env: NodeJS.ProcessEnv, home: string, name: string, fallback: stri
  * The seven hosts of AC9 with the paths and formats the sibling family uses: JSON under `mcpServers` (jcode under
  * `servers`), codex's TOML under `mcp_servers`, and each host's own directory environment variable when it sets one.
  */
-export function setupHosts(cwd: string, env: NodeJS.ProcessEnv = process.env): Record<SetupHostName, SetupHost> {
+export function setupHosts(cwd: string, env: NodeJS.ProcessEnv = process.env, redirectManagedProfiles = true): Record<SetupHostName, SetupHost> {
   const home = resolve(env.HOME?.trim() || homedir());
   const claude = root(env, home, "CLAUDE_CONFIG_DIR", ".claude");
   const codex = root(env, home, "CODEX_HOME", ".codex");
@@ -54,12 +53,22 @@ export function setupHosts(cwd: string, env: NodeJS.ProcessEnv = process.env): R
   const pi = root(env, home, "PI_CODING_AGENT_DIR", join(".pi", "agent"));
   const qwen = root(env, home, "QWEN_HOME", ".qwen");
   const jcode = root(env, home, "JCODE_HOME", ".jcode");
-  // Claude keeps `settings.json` and its skills inside `$CLAUDE_CONFIG_DIR` (or `~/.claude`), but its server list
-  // lives in `.claude.json` beside the home directory unless the variable moves that file too.
-  const claudeConfig = env.CLAUDE_CONFIG_DIR?.trim() ? join(claude, ".claude.json") : join(home, ".claude.json");
+  const orca = comparablePath(env.ORCA_USER_DATA_PATH?.trim() || join(home, "Library", "Application Support", "orca"));
+  const managedProfile = (hostRoot: string, profiles: string): boolean => {
+    const parts = relative(orca, comparablePath(hostRoot)).split(sep);
+    return redirectManagedProfiles && parts.length === 3 && parts[0] === profiles && !!parts[1] && parts[2] === "home";
+  };
+  const claudeManaged = managedProfile(claude, "claude-profiles");
+  const claudeConfig = env.CLAUDE_CONFIG_DIR?.trim() && !claudeManaged
+    ? join(claude, ".claude.json") : join(home, ".claude.json");
+  const claudeSkills = claudeManaged ? join(home, ".claude", "skills") : join(claude, "skills");
+  const codexProfile = relative(orca, comparablePath(codex));
+  const codexManaged = managedProfile(codex, "codex-accounts")
+    || (redirectManagedProfiles && codexProfile === join("codex-runtime-home", "home"));
+  const codexSource = codexManaged ? join(home, ".codex") : codex;
   return {
-    claude: { config: claudeConfig, format: "json", key: "mcpServers", skills: join(claude, "skills") },
-    codex: { config: join(codex, "config.toml"), format: "toml", key: "mcp_servers", skills: join(codex, "skills") },
+    claude: { config: claudeConfig, format: "json", key: "mcpServers", skills: claudeSkills },
+    codex: { config: join(codexSource, "config.toml"), format: "toml", key: "mcp_servers", skills: join(codexSource, "skills") },
     kimi: { config: join(kimi, "mcp.json"), format: "json", key: "mcpServers", skills: join(kimi, "skills") },
     pi: { config: join(pi, "mcp.json"), format: "json", key: "mcpServers", skills: join(pi, "skills"),
       note: "pi reads this server from its agent directory; confirm pi's skill directory before relying on the installed skill." },
@@ -72,9 +81,9 @@ export function setupHosts(cwd: string, env: NodeJS.ProcessEnv = process.env): R
   };
 }
 
-/** The command a host launches: the running Bun, then this package's own entry point. */
+/** The host resolves the installed launcher on PATH on each start. */
 function launch(): { command: string; args: string[] } {
-  return { command: process.execPath, args: [join(dirname(import.meta.dir), "bin", "arev.js"), "mcp"] };
+  return { command: SERVER, args: ["mcp"] };
 }
 
 interface ReceiptFile { name: string; sha: string }
@@ -125,6 +134,41 @@ function parseReceipt<T>(text: string, path: string): T {
   } catch {
     throw new Refusal(`the arev setup receipt at ${path} is not valid JSON`,
       "restore an intact copy of the receipt, or inspect and remove the registration by hand and then remove the receipt");
+  }
+}
+
+/** Read the entry receipt using the same path identity as agent-hosts. */
+function assertSuiteOwnership(host: SetupHostName, config: string, env: NodeJS.ProcessEnv): void {
+  const home = resolve(env.HOME?.trim() || homedir());
+  const suite = env.AGENT_SUITE_HOME?.trim();
+  const hub = env.AGENTHUB_HOME?.trim();
+  const root = suite || join(hub || join(home, ".agenthub"), "suite");
+  if (!isAbsolute(root)) {
+    throw new Refusal("the suite receipt directory is relative",
+      `unset ${suite ? "AGENT_SUITE_HOME" : "AGENTHUB_HOME"} or set it to an absolute path`);
+  }
+  const file = comparablePath(config);
+  const key = sha256(JSON.stringify([file, SERVER]));
+  const path = join(comparablePath(root), "receipts", `entry-${key}.json`);
+  const text = attempt(() => {
+    try { return readFileSync(path, "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  }, path, "read the suite receipt at");
+  if (text === null) return;
+  let receipt;
+  try {
+    receipt = JSON.parse(text);
+  } catch {
+    throw new Refusal(`the suite receipt at ${path} is not valid JSON`, "run asuite sync");
+  }
+  if (receipt?.version !== 1 || receipt.host !== host || receipt.file !== file || receipt.name !== SERVER) {
+    throw new Refusal(`the suite receipt at ${path} does not match the entry`, "run asuite sync");
+  }
+  if (receipt.owner === "asuite") {
+    throw new Refusal(`${config}: suite-managed entry`, "run asuite sync");
   }
 }
 
@@ -385,16 +429,25 @@ export function setupCommand(cwd: string, args: readonly string[]): number {
     if (!HOST_NAMES.includes(host as SetupHostName)) {
       throw new Refusal(`setup does not know a target named ${host}`, `pass one of ${TARGET_NAMES.join(", ")}`);
     }
-    const name = host as SetupHostName, hosts = setupHosts(cwd), target = hosts[name];
-    const receipt = receiptPath(name, target.config);
+    const env = reviewEnv();
+    const name = host as SetupHostName, hosts = setupHosts(cwd, env), target = hosts[name];
+    let receipt = receiptPath(name, target.config);
 
     if (flags.includes("--undo")) {
-      const stored = readOrNull(receipt);
+      let stored = readOrNull(receipt);
+      if (stored === null) {
+        const legacy = receiptPath(name, setupHosts(cwd, env, false)[name].config);
+        if (legacy !== receipt) {
+          receipt = legacy;
+          stored = readOrNull(legacy);
+        }
+      }
       if (stored === null) {
         throw new Refusal(`there is no arev setup receipt for ${name} at ${target.config}`,
           `run arev setup ${name} --apply first, or edit ${target.config} by hand`);
       }
       const saved = parseReceipt<Receipt>(stored, receipt);
+      assertSuiteOwnership(name, saved.config.path, env);
       const current = readOrNull(saved.config.path);
       // Undo puts `before` back only over the bytes this install wrote: anything else is somebody's later work.
       if (current !== saved.config.after && current !== saved.config.before) {
@@ -429,6 +482,7 @@ export function setupCommand(cwd: string, args: readonly string[]): number {
       return EXIT.ok;
     }
 
+    assertSuiteOwnership(name, target.config, env);
     const lines = setupPreview(name, hosts);
     if (!flags.includes("--apply")) {
       for (const line of lines) console.log(line);
@@ -478,6 +532,7 @@ export function setupCommand(cwd: string, args: readonly string[]): number {
     const saved: Receipt = { v: 2, host: name, config: { path: target.config, before, after },
       skill: { dir: skillTarget, files }, created };
     const installed: string[] = [];
+    assertSuiteOwnership(name, target.config, env);
     try {
       attempt(() => {
         mkdirSync(dirname(target.config), { recursive: true });

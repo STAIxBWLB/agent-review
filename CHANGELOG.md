@@ -21,7 +21,7 @@ Update with `bun add -g @staix/agent-review@0.14.0`. Bun 1.4.4 or newer is requi
 An entry written by an earlier `arev setup` launches arev through the Bun
 binary and install path of that version. Run `arev setup <host> --undo` and
 then `arev setup <host> --apply` to switch it to the PATH launch. Entries owned
-by agent-suite are updated with `asuite sync`.
+by agent-suite are updated with `asuite sync --apply`.
 
 [Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.13.0...v0.14.0)
 

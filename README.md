@@ -158,7 +158,7 @@ ID from `arev show --json`.
 Skipped review units block the gate and appear in `arev show` as
 `coverage:<path>`. Review the path and record a new report, or accept the
 skip from your terminal with
-`arev resolve 'coverage:<path>' --as accepted --rationale '<reason>'`.
+`arev resolve 'coverage:<path>' --pr N --head SHA --as accepted --rationale '<reason>'`.
 Use the exact ID shown, including the stored spelling of the path. Acceptance
 applies to the selected head and PR. Packet exclusions do not block the gate.
 Use a prefix other than `coverage:` for findings you write in a review.

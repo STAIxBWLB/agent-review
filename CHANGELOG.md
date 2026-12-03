@@ -23,9 +23,9 @@ Update with `bun add -g @staix/agent-review@0.16.0`. Bun 1.4.4 or newer is requi
 
 A record that lists packet units under `coverage.skipped` now fails `arev gate`
 until a later record at the same head reviews them or a person runs
-`arev resolve 'coverage:<path>' --as accepted --rationale '<reason>'` from a
-terminal. Records with full coverage gate as before. `arev record` refuses
-reports whose finding ids start with `coverage:`.
+`arev resolve 'coverage:<path>' --pr N --head SHA --as accepted --rationale '<reason>'`
+from a terminal, naming the gated PR and head. Records with full coverage gate
+as before. `arev record` refuses reports whose finding ids start with `coverage:`.
 
 [Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.15.0...v0.16.0)
 

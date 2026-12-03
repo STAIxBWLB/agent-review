@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+## 0.15.0
+
+Reviewers started by `arev run` look past the claimed acceptance criteria,
+and a run record's call states what arev observed.
+
 - Pin `@staix/mcp-stdio` to 1.3.0 and replay the published arev transcript pair
   over stdio and Unix sockets.
   [Issue #139](https://github.com/STAIxBWLB/agent-review/issues/139)
-
 - The reviewer prompt asks for defects beyond the claimed acceptance criteria:
   option combinations, out-of-range values, all-filtered results, and output
   shape and exit status across early returns.
@@ -14,6 +18,17 @@
   reviewer's own `call` field, so a blocked local check no longer shows as a
   failed reviewer call in `arev gate`.
   [Issue #136](https://github.com/STAIxBWLB/agent-review/issues/136)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.15.0`. Bun 1.4.4 or newer is required.
+
+Records made by `arev run` from this version store `call: { ok: true }`
+whatever the reviewer wrote in its own `call` field: arev records only after
+the reviewer exits 0 within the timeout with a report it can read. Records
+from `arev record` and `arev import` keep the reported call.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.14.0...v0.15.0)
 
 ## 0.14.0
 

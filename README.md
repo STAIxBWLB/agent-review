@@ -235,6 +235,10 @@ running.
 
 ## Setup receipts
 
+A coding host launches `arev mcp` through its own PATH. Setup writes the
+personal MCP config for Orca-managed Claude and Codex profiles. If agent-suite
+owns the entry, run `asuite sync` to manage it.
+
 `arev setup <host> --apply` stores its undo receipt under
 `$AGENTHUB_HOME/setup/` (default `~/.agenthub/setup/`). The receipt is scoped
 to the host configuration path. Run `arev setup <host> --undo` in the same

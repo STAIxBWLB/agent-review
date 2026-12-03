@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Host setup registers `arev mcp` through PATH, targets the personal MCP config
+  for managed Orca profiles, and directs suite-owned entries to `asuite sync`.
+  [Issue #131](https://github.com/STAIxBWLB/agent-review/issues/131)
+
 ## 0.13.0
 
 The gate checks a PR against the branch it targets, and concurrent arev

@@ -2,16 +2,32 @@
 
 ## Unreleased
 
+## 0.16.0
+
+The gate blocks skipped review units until a person accepts them, and resolve
+and export can name the exact record they act on.
+
 - Block the gate on skipped review units until a new review covers them or a
   person accepts the skip. Show coverage IDs and report counts in gate JSON.
   [Issue #141](https://github.com/STAIxBWLB/agent-review/issues/141)
-
 - Pin finding resolutions to the latest record with `arev resolve --record`
   or the equivalent MCP argument. Stale record selectors leave the ledger unchanged.
   [Issue #142](https://github.com/STAIxBWLB/agent-review/issues/142)
 - Use `arev export --record` with Markdown and hub exports to select an exact
   review record.
   [Issue #143](https://github.com/STAIxBWLB/agent-review/issues/143)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.16.0`. Bun 1.4.4 or newer is required.
+
+A record that lists packet units under `coverage.skipped` now fails `arev gate`
+until a later record at the same head reviews them or a person runs
+`arev resolve 'coverage:<path>' --as accepted --rationale '<reason>'` from a
+terminal. Records with full coverage gate as before. `arev record` refuses
+reports whose finding ids start with `coverage:`.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.15.0...v0.16.0)
 
 ## 0.15.0
 

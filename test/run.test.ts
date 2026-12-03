@@ -312,6 +312,7 @@ test("a brief imported by arev run stores the observed call, not the reviewer's 
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
     record: { call: { ok: true }, verdict: "approved" }, source: { format: "brief" } });
   const gate = cli("gate");
+  expect(gate.status, gate.stdout + gate.stderr).toBe(0);
   expect(gate.stdout + gate.stderr).not.toContain("call failed");
 });
 

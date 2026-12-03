@@ -158,7 +158,7 @@ ID from `arev show --json`.
 Skipped review units block the gate and appear in `arev show` as
 `coverage:<path>`. Review the path and record a new report, or accept the
 skip from your terminal with
-`arev resolve 'coverage:<path>' --as accepted --rationale '<reason>'`.
+`arev resolve 'coverage:<path>' --pr N --head SHA --as accepted --rationale '<reason>'`.
 Use the exact ID shown, including the stored spelling of the path. Acceptance
 applies to the selected head and PR. Packet exclusions do not block the gate.
 Use a prefix other than `coverage:` for findings you write in a review.
@@ -343,15 +343,15 @@ to `release.yml`, and allow `npm publish`. Validate a new connection by
 publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 - From the verified release commit on `main`, create and push the tag that
-  matches `package.json`. For 0.15.0, run
-  `git tag -a v0.15.0 -m "v0.15.0"` and `git push origin v0.15.0`.
-- Confirm the publish job succeeded with `npm view @staix/agent-review@0.15.0 version`.
+  matches `package.json`. For 0.16.0, run
+  `git tag -a v0.16.0 -m "v0.16.0"` and `git push origin v0.16.0`.
+- Confirm the publish job succeeded with `npm view @staix/agent-review@0.16.0 version`.
   The job checks ancestry, version, tests and package contents before publishing via OIDC.
 - After npm publishes, the `github-release` job creates or updates the
   [GitHub Release](https://github.com/STAIxBWLB/agent-review/releases)
   using the matching changelog section. If it fails, rerun that job alone or
   create the GitHub Release by hand with the notes from
-  `bun scripts/release-notes.ts 0.15.0`.
+  `bun scripts/release-notes.ts 0.16.0`.
 
 ## Development
 

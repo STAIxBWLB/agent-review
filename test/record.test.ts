@@ -2,8 +2,8 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ledgerEventsView, parseReviewRecord, recordCommand } from "../src/record.ts";
-import { Refusal, appendEvent, ledgerPath, readLedger, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
+import { ledgerEventsView, parseReviewRecord, recordCommand, resolveFindingAt } from "../src/record.ts";
+import { Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -628,6 +628,26 @@ test("resolve --record requires the latest matching record and leaves a stale le
   const settled = run(repo, home, ...args, "--record", recordId(latest).slice(0, 8).toUpperCase());
   expect(settled.code, settled.stderr).toBe(0);
   expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", head: HEAD, pr: PR, as: "fixed" });
+});
+
+test("the console can accept coverage using its confirmed ledger snapshot", () => {
+  const { repo, home } = fixture();
+  const record = parseReviewRecord(reportFor(HEAD), options);
+  appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00.000Z", id: recordId(record), record }, { home });
+  const file = ledgerPath(repo, { home });
+  const { revision, events } = readLedgerSnapshotAt(file, { home });
+  expect(ledgerEventsView(events, HEAD, PR, { includeCoverage: true }).openBlocking).toContain("coverage:src/b.ts");
+  const confirmed = { home, head: HEAD, pr: PR, actor: "person", confirmed: true, revision, rationale: "Reviewed the risk." } as const;
+  expect(() => resolveFindingAt(file, "coverage:src/b.ts", { ...confirmed, as: "fixed" })).toThrow("can only be accepted");
+  expect(readLedgerSnapshotAt(file, { home }).revision).toBe(revision);
+  resolveFindingAt(file, "coverage:src/b.ts", { ...confirmed, as: "accepted" });
+  expect(ledgerEventsView(readLedger(repo, { home }), HEAD, PR, { includeCoverage: true }).openBlocking).toEqual([]);
+});
+
+test("record rejects an authored finding using the coverage id prefix", () => {
+  expect(() => parseReviewRecord(reportFor(HEAD, {
+    findings: [finding({ id: "coverage:src.b.ts" })], verdict: "changes_requested",
+  }), options)).toThrow("reserved coverage: prefix");
 });
 
 test("record stores a report's texts through sanitize, so the event holds more bytes than the file it read", () => {

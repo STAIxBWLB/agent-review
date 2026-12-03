@@ -21,6 +21,35 @@ import { PacketUsageError } from "./packet-cli.ts";
 import { reviewGit } from "./review-git.ts";
 import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP } from "./review-md.ts";
 
+export const COVERAGE_PREFIX = "coverage:";
+
+type CoverageSkip = ReviewRecordV1["coverage"]["skipped"][number];
+
+function skippedCoverage(record: ReviewRecordV1): CoverageSkip[] {
+  const { units, excluded } = record.packet;
+  if (!units?.length) return [];
+  const excludedPaths = new Set(excluded?.map(({ path }) => path));
+  const reviewable = new Set(units.filter(({ path }) => !excludedPaths.has(path))
+    .map(({ path }) => sanitize(path.trim())));
+  const skips = new Map<string, CoverageSkip>();
+  for (const skip of record.coverage.skipped) {
+    if (reviewable.has(skip.path)) skips.set(skip.path, skip);
+  }
+  return [...skips.values()];
+}
+
+export function coverageState(record: ReviewRecordV1, events: readonly LedgerEvent[]) {
+  const { head, pr } = record.packet.subject;
+  const acceptedIds = new Set(events.flatMap(event =>
+    event.type === "resolve" && event.as === "accepted" && event.head === head && event.pr === pr ? [event.finding] : []));
+  const skips = skippedCoverage(record);
+  const open = skips.filter(({ path }) => !acceptedIds.has(COVERAGE_PREFIX + path));
+  return {
+    open,
+    counts: { reviewed: record.coverage.reviewed.length, skipped: record.coverage.skipped.length, accepted: skips.length - open.length },
+  };
+}
+
 const MAX_FINDINGS = MAX_ADVISORY_CAP, MAX_FINDING_BYTES = 64 * 1024;
 const MAX_ID = 96, MAX_PATH = 512, MAX_TEXT = 2048, MAX_REF = 512, MAX_NAME = 128, MAX_FAMILY = 64, MAX_EVIDENCE = 16;
 const TERMS = ["bugs", "security", "compliance"] as const, SEVERITIES = ["blocking", "advisory"] as const;
@@ -308,6 +337,9 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     if (!finding) refuse(`${at} must be a plain object with only ${FINDING_FIELDS.join(", ")}`, `correct ${at} in the report`);
     const id = text(finding.id, MAX_ID, `${at}.id`);
     if (!/^[A-Za-z0-9._:-]+$/.test(id)) refuse(`${at}.id must match ^[A-Za-z0-9._:-]{1,96}$`, "use a semantic id such as compliance:unpinned-dependency");
+    if (id.startsWith(COVERAGE_PREFIX)) {
+      refuse(`${at}.id uses the reserved coverage: prefix`, "report skipped paths in coverage.skipped and use a different finding id");
+    }
     if (ids.has(id)) refuse(`${at}.id ${echoName(id)} repeats an earlier finding's id`, "give each finding its own id");
     ids.add(id);
     if (positionalFindingId(id)) {
@@ -593,7 +625,7 @@ function inThread(subjectThread: number | undefined, subjectHead: string, thread
  * settles it for later heads of the same PR too. A resolve naming an id no report of the thread carried is ignored.
  */
 export function ledgerEventsView(
-  events: readonly LedgerEvent[], head?: string, pr?: ThreadSelector, options: { includeSettled?: boolean } = {},
+  events: readonly LedgerEvent[], head?: string, pr?: ThreadSelector, options: { includeSettled?: boolean; includeCoverage?: boolean } = {},
 ): ReviewView {
   // `--pr N` without `--head` reads that PR's newest review: a caller that knows the thread need not name a head, and a
   // head two PRs share cannot answer for both. `--pr none` is a thread too - the one with no PR - so it is `null` here
@@ -675,6 +707,11 @@ export function ledgerEventsView(
       ...(evidence.has(finding.id) ? { evidence: evidence.get(finding.id)! } : {}),
     };
   });
+  if (options.includeCoverage && recordEvent?.type === "record") {
+    for (const { path, reason } of coverageState(recordEvent.record, events).open) {
+      findings.push({ id: COVERAGE_PREFIX + path, path, text: reason, pass: "compliance", severity: "important", disposition: "open" });
+    }
+  }
   // `recordedPacket` is the packet the head's record was validated against, taken above so the replay is scoped to the
   // same thread the view reports.
   const subject = recordedPacket?.subject ?? (packetEvent?.type === "packet" ? packetEvent.packet.subject : undefined);
@@ -890,9 +927,17 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
   consoleRationaleRequired = false,
 ) {
   const { as, rationale, head: headFlag, pr } = options;
+  const coveragePath = id.startsWith(COVERAGE_PREFIX) ? id.slice(COVERAGE_PREFIX.length) : undefined;
+  if (coveragePath !== undefined && as !== "accepted") {
+    throw new Refusal("Skipped coverage can only be accepted", "record a new review that covers the path, or have a person use --as accepted with --rationale");
+  }
   const visibleId = shown(id) === "<withheld>" ? "<withheld>" : echoName(id);
   const evidence = (options.evidence ?? []).map((ref, index) => cliText(ref, MAX_REF, `--evidence[${index}]`));
   if (as === "accepted" && !options.person) {
+    if (coveragePath !== undefined) {
+      throw new Refusal("Accepting skipped coverage needs a person's interactive terminal",
+        'get the coverage id from arev show and run arev resolve "<coverage-id>" --as accepted --rationale "<reason>" at your terminal');
+    }
     throw new Refusal("accepted is the person's decision and is refused outside an interactive terminal", `run arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" from your own terminal`);
   }
   if (as === "accepted" && rationale === undefined) throw new Refusal("--as accepted needs --rationale", `pass --rationale "<what was accepted>"`);
@@ -928,10 +973,17 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
       throw new Refusal(`${cause}; the latest record is ${shown(latest.id)}`, next);
     }
   }
-  const reports = (event: LedgerEvent): boolean =>
-    event.type === "record" && event.record.findings.some(finding => finding.id === id)
-    && inThread(threadOf(event.record.packet.subject), event.record.packet.subject.head, thread, head);
+  const reports = (event: LedgerEvent): boolean => {
+    if (event.type !== "record") return false;
+    const subject = event.record.packet.subject;
+    if (!inThread(threadOf(subject), subject.head, thread, head)) return false;
+    return coveragePath === undefined ? event.record.findings.some(finding => finding.id === id)
+      : event.record.coverage.skipped.some(skip => skip.path === coveragePath);
+  };
   if (!events.some(reports)) {
+    if (coveragePath !== undefined) {
+      throw new Refusal("No record in the selected review thread lists that skipped path", "run arev show for that head and PR to list the open coverage ids");
+    }
     throw new Refusal(thread === undefined
       ? `no record at ${shown(head)} reports the finding ${visibleId}`
       : `no record of PR ${thread} reports the finding ${visibleId}`,
@@ -1000,7 +1052,7 @@ export function showCommand(cwd: string, args: readonly string[]): number {
       console.log(`no review ledger for ${reviewProjectId(cwd)} yet; next: arev packet --pr N --out DIR`);
       return EXIT.ok;
     }
-    const view = ledgerEventsView(events, head, pr);
+    const view = ledgerEventsView(events, head, pr, { includeCoverage: true });
     if (parsed.flags["--json"] !== undefined) {
       console.log(JSON.stringify(view, null, 2));
       return EXIT.ok;

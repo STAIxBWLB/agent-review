@@ -10,7 +10,7 @@ import {
   Refusal, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
   type LedgerEvent,
 } from "../ledger.ts";
-import { consoleRationale, ledgerEventsView, resolveFindingAt } from "../record.ts";
+import { COVERAGE_PREFIX, consoleRationale, ledgerEventsView, resolveFindingAt } from "../record.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
 type Finding = ReturnType<typeof ledgerEventsView>["findings"][number];
@@ -248,7 +248,7 @@ function findingDetails(finding: Finding, key: string, read?: CopyReader) {
 function projectRow(project: string, event: RecordEvent, events: LedgerEvent[]) {
   const { head, pr } = event.record.packet.subject;
   const key = projectKey(project) + ":" + hash([head, pr]);
-  const view = ledgerEventsView(events, head, pr ?? "none", { includeSettled: true });
+  const view = ledgerEventsView(events, head, pr ?? "none", { includeSettled: true, includeCoverage: true });
   const reviewer = event.record.reviewer;
   return {
     key, view,
@@ -361,7 +361,7 @@ const plugin: ConsolePlugin = {
                 const finding = findingDetails(raw, row.key);
                 items.push({ id: finding.key, kind: "blocking-finding", group: "review", title: finding.id,
                   detail: finding.text, actor: row.reviewer, project: row.project, at: findingOpenedAt(result.events, event, raw.id),
-                  verbs, link: { panel: "reviews", params: { key: row.key } } });
+                  verbs: raw.id.startsWith(COVERAGE_PREFIX) ? verbs.filter(verb => verb.id === "resolve.accepted") : verbs, link: { panel: "reviews", params: { key: row.key } } });
               }
             }
           }
@@ -391,6 +391,9 @@ const plugin: ConsolePlugin = {
             for (const { event, eligible, row, view } of result.reviews) {
               const finding = view.findings.find(item => findingKey(row.key, item.id) === input.id);
               if (!finding || finding.disposition !== "open") continue;
+              if (finding.id.startsWith(COVERAGE_PREFIX) && as !== "accepted") {
+                return fail("Skipped coverage can only be accepted. Accept the risk or record a new review that covers the path.");
+              }
               if (!eligible) return fail("This review head is older than the latest record in its thread. Open the latest review to resolve the finding.");
               const { head, pr } = event.record.packet.subject;
               const fingerprint = createHmac("sha256", key)

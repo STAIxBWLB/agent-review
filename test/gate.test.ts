@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { mcpHandlers } from "../src/mcp.ts";
 import { gateReport } from "../src/gate.ts";
 import { appendEvent, ledgerPath, recordId, Refusal, secretShaped, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
-import { parseReviewRecord } from "../src/record.ts";
+import { parseReviewRecord, resolveCommand } from "../src/record.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -231,7 +231,7 @@ test("the gate passes a head whose review is complete", () => {
   const id = seed({ repo, home, subject, record: recordFor(subject) });
 
   const result = gateReport(repo, { head, home });
-  expect(result).toEqual({ head, base, mergeBase: base, record: id, verdict: "approved", ok: true, open: [] });
+  expect(result).toEqual({ head, base, mergeBase: base, record: id, verdict: "approved", coverage: { reviewed: 1, skipped: 0, accepted: 0 }, ok: true, open: [] });
   // Same inputs, same answer: the gate reads the ledger and git only (AC4).
   expect(gateReport(repo, { head, home })).toEqual(result);
   // The head defaults to the repository's own HEAD.
@@ -249,6 +249,95 @@ test("the gate passes a head whose review is complete", () => {
   expect(refusal(`ghp_${"a".repeat(36)}`)).toBe("--head must be a full commit SHA (got 40 characters that are not a hexadecimal commit SHA)");
 });
 
+test("skipped units block independently and show their stored coverage ids", () => {
+  const { repo, home, base, head } = fixture();
+  const subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+  const packet = {
+    ...packetFor(subject),
+    units: [{ path: "src/a.ts" }, { path: "--- from fixture" }],
+    excluded: [{ path: "--- from generated", reason: "generated" }],
+  };
+  const raw = reportFor(subject, { coverage: { reviewed: [], skipped: [
+    { path: "src/a.ts", reason: "not inspected" },
+    { path: "--- from fixture", reason: "not inspected" },
+    { path: "--- from generated", reason: "excluded by packet" },
+  ] } });
+  const record = parseReviewRecord(raw, { packet });
+  const recordEvent = { v: 1, type: "record", at: "2026-01-01T00:00:01.000Z", id: recordId(record), record } as const;
+  appendEvent(repo, recordEvent, { home });
+  const env = { AGENTHUB_HOME: home };
+  const flags = ["--pr", "7", "--head", head];
+  const before = run(repo, env, "gate", ...flags, "--json");
+  expect(before.code).toBe(1);
+  expect(JSON.parse(before.stdout)).toMatchObject({
+    coverage: { reviewed: 0, skipped: 3, accepted: 0 },
+    open: [expect.stringContaining("coverage:src/a.ts"), expect.stringContaining("coverage:> --- from fixture")],
+  });
+
+  const shown = run(repo, env, "show", ...flags, "--json");
+  expect(shown.code).toBe(0);
+  expect(JSON.parse(shown.stdout).openBlocking).toEqual(["coverage:src/a.ts", "coverage:> --- from fixture"]);
+
+  // A disposition on the same path from a different head or PR does not waive this gate.
+  for (const other of [{ head: base, pr: 7 }, { head, pr: 8 }]) {
+    appendEvent(repo, { v: 1, type: "resolve", at: recordEvent.at, finding: "coverage:src/a.ts",
+      as: "accepted", rationale: "different review", ...other }, { home });
+  }
+  expect(gateReport(repo, { head, pr: 7, home }).coverage?.accepted).toBe(0);
+
+  const file = ledgerPath(repo, { home });
+  const bytes = readFileSync(file);
+  const mcpResolve = mcpHandlers().arev_resolve;
+  const context = { cwd: repo, env, sessionId: "coverage-gate-fixture" };
+  expect(() => mcpResolve({ finding: "coverage:> --- from fixture", as: "accepted", pr: 7, head }, context))
+    .toThrow("refused over MCP");
+  expect(readFileSync(file)).toEqual(bytes);
+  for (const as of ["accepted", "fixed", "false_positive"]) {
+    const refusal = run(repo, env, "resolve", "coverage:src/a.ts", ...flags, "--as", as, "--rationale", "fixture");
+    expect(refusal.code).toBe(1);
+    expect(refusal.stderr).toContain(as === "accepted" ? "interactive terminal" : "can only be accepted");
+    expect(readFileSync(file)).toEqual(bytes);
+  }
+
+  const saved = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY, home: process.env.AGENTHUB_HOME };
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    process.stdin.isTTY = process.stdout.isTTY = true;
+    process.env.AGENTHUB_HOME = home;
+    expect(resolveCommand(repo, ["coverage:unknown.ts", ...flags, "--as", "accepted", "--rationale", "fixture"])).toBe(1);
+    expect(error.mock.calls.flat().join(" ")).toContain("No record in the selected review thread lists that skipped path");
+    expect(readFileSync(file)).toEqual(bytes);
+    for (const id of ["coverage:src/a.ts", "coverage:> --- from fixture"]) {
+      expect(resolveCommand(repo, [id, ...flags, "--as", "accepted", "--rationale", "owner accepted this skip"])).toBe(0);
+    }
+  } finally {
+    process.stdin.isTTY = saved.stdin;
+    process.stdout.isTTY = saved.stdout;
+    if (saved.home === undefined) delete process.env.AGENTHUB_HOME;
+    else process.env.AGENTHUB_HOME = saved.home;
+    log.mockRestore();
+    error.mockRestore();
+  }
+
+  const rerecorded = { ...record, reviewer: { ...record.reviewer, id: "qwen" } };
+  appendEvent(repo, { ...recordEvent, id: recordId(rerecorded), record: rerecorded }, { home });
+  const after = run(repo, env, "gate", ...flags, "--json");
+  expect(after.code, after.stderr).toBe(0);
+  expect(JSON.parse(after.stdout)).toMatchObject({ open: [], coverage: { reviewed: 0, skipped: 3, accepted: 2 } });
+});
+
+test("a packet with no review units retains its gate result", () => {
+  const { repo, home, base, head } = fixture();
+  const subject = { kind: "range", base, head, mergeBase: base };
+  const packet = { ...packetFor(subject), units: [], excluded: [{ path: "generated", reason: "generated" }] };
+  const record = parseReviewRecord(reportFor(subject, { coverage: { reviewed: [], skipped: [] } }), { packet });
+  appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:01.000Z", id: recordId(record), record }, { home });
+  expect(gateReport(repo, { head, home })).toMatchObject({
+    ok: true, open: [], coverage: { reviewed: 0, skipped: 0, accepted: 0 },
+  });
+});
+
 test("a head with no record fails, and a record for an older head never passes", () => {
   const { repo, older, base, head, home } = fixture();
   const empty = gateReport(repo, { head, home });
@@ -263,7 +352,7 @@ test("a head with no record fails, and a record for an older head never passes",
   const id = seed({ repo, home, subject, record: recordFor(subject) });
 
   expect(gateReport(repo, { head, home })).toMatchObject({ head, ok: false, open: [`no record for head ${head}; run arev record with the report for this head`] });
-  expect(gateReport(repo, { head: base, home })).toEqual({ head: base, base: older, mergeBase: older, record: id, verdict: "approved", ok: true, open: [] });
+  expect(gateReport(repo, { head: base, home })).toEqual({ head: base, base: older, mergeBase: older, record: id, verdict: "approved", coverage: { reviewed: 1, skipped: 0, accepted: 0 }, ok: true, open: [] });
 });
 
 test("an unrecorded file-set head names the missing record, exits 1 and writes nothing (#74)", () => {

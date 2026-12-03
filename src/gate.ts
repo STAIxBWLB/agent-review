@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { Refusal, appendEvent, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
 import { validPrBaseRef } from "./packet.ts";
-import { PR_NUMBER, ledgerEventsView, threadsAtHead } from "./record.ts";
+import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
 import { parseReviewMd } from "./review-md.ts";
 import { commitOid, mergeBaseOid, reviewGit } from "./review-git.ts";
 import { readRules } from "./rules.ts";
@@ -25,6 +25,7 @@ export interface GateResult {
   /** The review thread the record belongs to, which is the PR a status posted here would speak for. */
   pr?: number;
   verdict?: ReviewRecordV1["verdict"];
+  coverage?: ReturnType<typeof coverageState>["counts"];
   ok: boolean;
   open: string[];
 }
@@ -182,6 +183,7 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
   const mergeBase = fileSet ? undefined : currentMergeBase(cwd, head, baseRef);
   const base = fileSet ? packet?.subject.commit : recordEvent ? ruleBase(recordEvent.record) : undefined;
   const open: string[] = [];
+  const coverage = recordEvent && coverageState(recordEvent.record, events);
 
   if (!recordEvent) {
     open.push(`no record for head ${head}; run arev record with the report for this head`);
@@ -222,6 +224,9 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
       }
     }
     if (view.openBlocking.length) open.push(`blocking findings are open: ${view.openBlocking.join(", ")}`);
+    for (const { path } of coverage?.open ?? []) {
+      open.push(`${COVERAGE_PREFIX}${shown(path)} was skipped; review it in a new record, or have a person accept the skip with arev resolve --as accepted --rationale`);
+    }
     if (!record.call.ok) open.push(`the reviewer call failed${record.call.error ? `: ${record.call.error}` : ""}`);
     // `--light` belongs to the record (spec #1, Decisions 2026-11-26): the reviewer states it, the gate reads it.
     if (record.light !== true && !(rules ?? []).some(rule => rule.name === "REVIEW.md")) {
@@ -239,6 +244,7 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
       verdict: recordEvent.record.verdict,
       ...(recordEvent.record.packet.subject.pr === undefined ? {} : { pr: recordEvent.record.packet.subject.pr }),
     } : {}),
+    ...(coverage === undefined ? {} : { coverage: coverage.counts }),
     ok: open.length === 0 && recordEvent !== undefined,
     open,
   };

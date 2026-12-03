@@ -155,6 +155,15 @@ MCP) to require the latest record at the selected head and PR to match the
 full ID or a unique prefix of at least eight hex characters. Get the record
 ID from `arev show --json`.
 
+Skipped review units block the gate and appear in `arev show` as
+`coverage:<path>`. Review the path and record a new report, or accept the
+skip from your terminal with
+`arev resolve 'coverage:<path>' --as accepted --rationale '<reason>'`.
+Use the exact ID shown, including the stored spelling of the path. Acceptance
+applies to the selected head and PR. Packet exclusions do not block the gate.
+`arev gate --json` reports reviewed, skipped and accepted coverage counts
+when a review is recorded.
+
 For a local file-set check, pass the packet's content head to
 `arev gate --head SHA`. GitHub status posting requires a branch review.
 

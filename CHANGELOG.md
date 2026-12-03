@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Block the gate on skipped review units until a new review covers them or a
+  person accepts the skip. Show coverage IDs and report counts in gate JSON.
+  [Issue #141](https://github.com/STAIxBWLB/agent-review/issues/141)
+
 - Pin finding resolutions to the latest record with `arev resolve --record`
   or the equivalent MCP argument. Stale record selectors leave the ledger unchanged.
   [Issue #142](https://github.com/STAIxBWLB/agent-review/issues/142)

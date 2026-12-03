@@ -162,7 +162,7 @@ skip from your terminal with
 Use the exact ID shown, including the stored spelling of the path. Acceptance
 applies to the selected head and PR. Packet exclusions do not block the gate.
 `arev gate --json` reports reviewed, skipped and accepted coverage counts
-when a review is recorded.
+for the packet's review units when a review is recorded.
 
 For a local file-set check, pass the packet's content head to
 `arev gate --head SHA`. GitHub status posting requires a branch review.

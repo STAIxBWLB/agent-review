@@ -641,7 +641,9 @@ test("the console can accept coverage using its confirmed ledger snapshot", () =
   expect(() => resolveFindingAt(file, "coverage:src/b.ts", { ...confirmed, as: "fixed" })).toThrow("can only be accepted");
   expect(readLedgerSnapshotAt(file, { home }).revision).toBe(revision);
   resolveFindingAt(file, "coverage:src/b.ts", { ...confirmed, as: "accepted" });
-  expect(ledgerEventsView(readLedger(repo, { home }), HEAD, PR, { includeCoverage: true }).openBlocking).toEqual([]);
+  const settled = ledgerEventsView(readLedger(repo, { home }), HEAD, PR, { includeCoverage: true, includeSettled: true });
+  expect(settled.openBlocking).toEqual([]);
+  expect(settled.findings).toMatchObject([{ id: "coverage:src/b.ts", disposition: "accepted", rationale: confirmed.rationale }]);
 });
 
 test("record rejects an authored finding using the coverage id prefix", () => {

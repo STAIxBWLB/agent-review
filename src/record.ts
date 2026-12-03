@@ -25,29 +25,30 @@ export const COVERAGE_PREFIX = "coverage:";
 
 type CoverageSkip = ReviewRecordV1["coverage"]["skipped"][number];
 
-function skippedCoverage(record: ReviewRecordV1): CoverageSkip[] {
-  const { units, excluded } = record.packet;
-  if (!units?.length) return [];
-  const excludedPaths = new Set(excluded?.map(({ path }) => path));
-  const reviewable = new Set(units.filter(({ path }) => !excludedPaths.has(path))
+export function coverageState(record: ReviewRecordV1, events: readonly LedgerEvent[]) {
+  const { head, pr } = record.packet.subject;
+  const excluded = new Set(record.packet.excluded?.map(({ path }) => path));
+  const reviewable = new Set(record.packet.units?.filter(({ path }) => !excluded.has(path))
     .map(({ path }) => sanitize(path.trim())));
+  const acceptedById = new Map<string, Extract<LedgerEvent, { type: "resolve" }>>();
+  for (const event of events) {
+    if (event.type === "resolve" && event.as === "accepted" && event.head === head && event.pr === pr) {
+      acceptedById.set(event.finding, event);
+    }
+  }
   const skips = new Map<string, CoverageSkip>();
   for (const skip of record.coverage.skipped) {
     if (reviewable.has(skip.path)) skips.set(skip.path, skip);
   }
-  return [...skips.values()];
-}
-
-export function coverageState(record: ReviewRecordV1, events: readonly LedgerEvent[]) {
-  const { head, pr } = record.packet.subject;
-  const acceptedIds = new Set(events.flatMap(event =>
-    event.type === "resolve" && event.as === "accepted" && event.head === head && event.pr === pr ? [event.finding] : []));
-  const skips = skippedCoverage(record);
-  const open = skips.filter(({ path }) => !acceptedIds.has(COVERAGE_PREFIX + path));
-  return {
-    open,
-    counts: { reviewed: record.coverage.reviewed.length, skipped: record.coverage.skipped.length, accepted: skips.length - open.length },
-  };
+  const open: CoverageSkip[] = [];
+  const accepted: (CoverageSkip & { rationale?: string })[] = [];
+  for (const skip of skips.values()) {
+    const resolution = acceptedById.get(COVERAGE_PREFIX + skip.path);
+    if (resolution === undefined) open.push(skip);
+    else accepted.push({ ...skip, ...(resolution.rationale === undefined ? {} : { rationale: resolution.rationale }) });
+  }
+  const reviewed = new Set(record.coverage.reviewed.filter(path => reviewable.has(path))).size;
+  return { open, accepted, counts: { reviewed, skipped: skips.size, accepted: accepted.length } };
 }
 
 const MAX_FINDINGS = MAX_ADVISORY_CAP, MAX_FINDING_BYTES = 64 * 1024;
@@ -708,8 +709,16 @@ export function ledgerEventsView(
     };
   });
   if (options.includeCoverage && recordEvent?.type === "record") {
-    for (const { path, reason } of coverageState(recordEvent.record, events).open) {
-      findings.push({ id: COVERAGE_PREFIX + path, path, text: reason, pass: "compliance", severity: "important", disposition: "open" });
+    const coverage = coverageState(recordEvent.record, events);
+    const coverageFinding = ({ path, reason }: CoverageSkip) => ({
+      id: COVERAGE_PREFIX + path, path, text: reason, pass: "compliance", severity: "important",
+    } as const);
+    for (const skip of coverage.open) findings.push({ ...coverageFinding(skip), disposition: "open" });
+    if (options.includeSettled) {
+      for (const skip of coverage.accepted) {
+        findings.push({ ...coverageFinding(skip), disposition: "accepted",
+          ...(skip.rationale === undefined ? {} : { rationale: skip.rationale }) });
+      }
     }
   }
   // `recordedPacket` is the packet the head's record was validated against, taken above so the replay is scoped to the

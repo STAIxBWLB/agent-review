@@ -270,7 +270,7 @@ test("skipped units block independently and show their stored coverage ids", () 
   const before = run(repo, env, "gate", ...flags, "--json");
   expect(before.code).toBe(1);
   expect(JSON.parse(before.stdout)).toMatchObject({
-    coverage: { reviewed: 0, skipped: 3, accepted: 0 },
+    coverage: { reviewed: 0, skipped: 2, accepted: 0 },
     open: [expect.stringContaining("coverage:src/a.ts"), expect.stringContaining("coverage:> --- from fixture")],
   });
 
@@ -324,7 +324,7 @@ test("skipped units block independently and show their stored coverage ids", () 
   appendEvent(repo, { ...recordEvent, id: recordId(rerecorded), record: rerecorded }, { home });
   const after = run(repo, env, "gate", ...flags, "--json");
   expect(after.code, after.stderr).toBe(0);
-  expect(JSON.parse(after.stdout)).toMatchObject({ open: [], coverage: { reviewed: 0, skipped: 3, accepted: 2 } });
+  expect(JSON.parse(after.stdout)).toMatchObject({ open: [], coverage: { reviewed: 0, skipped: 2, accepted: 2 } });
 });
 
 test("a packet with no review units retains its gate result", () => {

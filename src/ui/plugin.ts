@@ -236,10 +236,12 @@ function findingDetails(finding: Finding, key: string, read?: CopyReader) {
       if (range) excerpt = anchorExcerpt(material.text, range);
     }
   }
+  const detail = finding.id.startsWith(COVERAGE_PREFIX) && finding.rationale !== undefined
+    ? [finding.text, `Acceptance rationale: ${finding.rationale}`].filter(Boolean).join("\n") : finding.text;
   return {
     key: findingKey(key, finding.id), id: safe(finding.id), severity: finding.severity,
     disposition: finding.disposition, ...(path === undefined ? {} : { path: safePath(path) }),
-    ...(finding.text === undefined ? {} : { text: prose(finding.text) }),
+    ...(detail === undefined ? {} : { text: prose(detail) }),
     ...(finding.anchor === undefined ? {} : { anchorStatus: placement?.status ?? "unavailable" }),
     ...(excerpt === undefined ? {} : { excerpt }),
   };

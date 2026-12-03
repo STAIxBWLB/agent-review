@@ -2,9 +2,25 @@
 
 ## Unreleased
 
+## 0.17.0
+
+Other tools can import arev's review core as a versioned library, starting
+with agent-hub's adoption of the review ledger.
+
 - Export the library API at `@staix/agent-review/core` with `CORE_CONTRACT = "1.0.0"`.
   Ship the shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
   [Issue #147](https://github.com/STAIxBWLB/agent-review/issues/147)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.17.0`. Bun 1.4.4 or newer is required.
+
+The CLI, MCP tools and ledger format are unchanged. Library callers import
+`@staix/agent-review/core` and check `CORE_CONTRACT`: the core contract is
+versioned apart from the package, and a major bump of it removes or changes a
+listed export. Pin the exact package version.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.16.0...v0.17.0)
 
 ## 0.16.0
 

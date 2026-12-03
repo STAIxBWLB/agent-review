@@ -359,10 +359,15 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
       "drop the weakest advisories or raise review.advisory_cap in REVIEW.md");
   }
   if (Buffer.byteLength(JSON.stringify(findings)) > MAX_FINDING_BYTES) refuse(`the findings exceed ${MAX_FINDING_BYTES} bytes`, "shorten their text");
-  const callRow = closed(row.call, ["ok", "error"], "call");
-  if (!callRow) refuse("call must be a plain object with ok and an optional error", "add call: { ok: true } or call: { ok: false, error } to the report");
-  if (typeof callRow.ok !== "boolean") refuse("call.ok must be true or false", "set call.ok to whether the review call itself succeeded");
-  const call: ReviewRecordV1["call"] = { ok: callRow.ok, ...(callRow.error === undefined ? {} : { error: text(callRow.error, MAX_TEXT, "call.error") }) };
+  // Issue #136: a run record states the call arev observed, the way its reviewer block does: `arev run` records only
+  // after the reviewer exited 0 within the timeout with a report it parsed. The reviewer's own call field is not read.
+  let call: ReviewRecordV1["call"] = { ok: true };
+  if (!options.run) {
+    const callRow = closed(row.call, ["ok", "error"], "call");
+    if (!callRow) refuse("call must be a plain object with ok and an optional error", "add call: { ok: true } or call: { ok: false, error } to the report");
+    if (typeof callRow.ok !== "boolean") refuse("call.ok must be true or false", "set call.ok to whether the review call itself succeeded");
+    call = { ok: callRow.ok, ...(callRow.error === undefined ? {} : { error: text(callRow.error, MAX_TEXT, "call.error") }) };
+  }
   if (findings.length === 0 && call.ok !== true) refuse("an empty finding list is accepted only with call.ok true", "a failed call cannot report a clean review; set call.ok to false and name the failure, or record what you found");
 
   const rubricScores = validateRubricScores(row, options.packet);

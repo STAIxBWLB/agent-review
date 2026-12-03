@@ -272,7 +272,8 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
   const input = hub ?? report;
   const findings = requireRows(input.findings ?? (format === "ocr" ? input.comments : undefined) ?? (hub ? [] : undefined),
     "findings").map(finding => mapFinding(finding, format));
-  const call = report.call ?? (hub ? { ok: true } : undefined);
+  // Issue #136: under `arev run` the call is the outcome arev observed, so the reviewer's own call is not read.
+  const call = run ? { ok: true } : report.call ?? (hub ? { ok: true } : undefined);
   const verdict = input.verdict ?? (
     findings.some(finding => finding.severity === "blocking" && finding.disposition === "open") ||
     requireRow(call, "call").ok !== true ? "changes_requested" : "approved"

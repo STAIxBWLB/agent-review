@@ -6,7 +6,9 @@ import { checkBoundary } from "../scripts/check-boundary.ts";
 import ts from "typescript";
 import manifest from "../package.json";
 
-function fixture(source: string, bootstrap = "", dependencies = manifest.dependencies): string[] {
+function fixture(
+  source: string, bootstrap = "", dependencies = manifest.dependencies, modules: Record<string, string> = {},
+): string[] {
   const root = mkdtempSync(join(tmpdir(), "arev-boundary-"));
   try {
     mkdirSync(join(root, "src"));
@@ -15,6 +17,9 @@ function fixture(source: string, bootstrap = "", dependencies = manifest.depende
     writeFileSync(join(root, "src", "cli.ts"), source);
     writeFileSync(join(root, "bin", "arev.js"), bootstrap);
     writeFileSync(join(root, "outside.js"), "");
+    for (const [name, contents] of Object.entries(modules)) {
+      writeFileSync(join(root, "src", name), contents);
+    }
     return checkBoundary(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -31,6 +36,23 @@ test("accepts approved dependencies and the type-only anchor contract", () => {
     import type { ReviewAnchor } from "@staix/agent-console/contract";
   `, 'import "../src/cli.ts";')).toEqual([]);
 });
+
+test("core can use shared modules also imported by the CLI", () => {
+  expect(fixture('import "./shared.ts";', "", manifest.dependencies, {
+    "core.ts": 'export { shared } from "./shared.ts";',
+    "shared.ts": "export const shared = true;",
+  })).toEqual([]);
+});
+
+test.each(['import "./cli.ts";', 'export * from "./cli.ts";'])(
+  "core rejects transitive CLI edges through %s",
+  edge => {
+    expect(fixture("", "", manifest.dependencies, {
+      "core.ts": 'export * from "./shared.ts";',
+      "shared.ts": edge,
+    })).toEqual(["Core dependency reaches a CLI module: src/core.ts -> src/shared.ts -> src/cli.ts"]);
+  },
+);
 
 test("rejects runtime dependencies in source and the bootstrap", () => {
   const errors = fixture(`

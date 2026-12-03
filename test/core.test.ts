@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import * as core from "../src/core.ts";
+import * as core from "@staix/agent-review/core";
 import { fixture } from "./packet-fixture.ts";
 
 test("the core runtime exports match contract 1.0.0", () => {
@@ -13,6 +13,12 @@ test("the core runtime exports match contract 1.0.0", () => {
     "reviewAnchorContractProblems", "reviewAnchorErrorMessage", "reviewHome", "reviewProjectId",
     "reviewThreadContractProblems", "reviewThreadsContractProblems", "safeCopyText", "sanitize",
   ].sort());
+});
+
+test("the package exports the shared anchor fixture", () => {
+  expect(import.meta.resolve("@staix/agent-review/fixtures/review-cases.json")).toBe(
+    new URL("../fixtures/review/cases.json", import.meta.url).href,
+  );
 });
 
 test("core records a blocking finding and gates the head after resolution", () => {

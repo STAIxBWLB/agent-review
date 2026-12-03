@@ -4,7 +4,7 @@ import { PacketUsageError } from "./packet-cli.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
 import { readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
-import { PR_NUMBER, ledgerEventsView, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
+import { PR_NUMBER, RECORD_SELECTOR, ledgerEventsView, matchingReviewRecords, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
 import { commitOid } from "./review-git.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
@@ -70,7 +70,7 @@ function hubFinding(finding: EffectiveFinding, filled: FilledRationale[]) {
   return generated;
 }
 
-function exportHub(event: RecordEvent, view: ReviewView): unknown {
+function exportHub(event: RecordEvent, view: Pick<ReviewView, "findings">): unknown {
   const { record, source } = event;
   const filled: FilledRationale[] = [];
   const original = source?.format === "hub" ? source.report.hub_review : undefined;
@@ -119,21 +119,21 @@ function frameReceiptFinding(finding: EffectiveFinding): EffectiveFinding {
   };
 }
 
-function selectAresRecord(
-  events: readonly LedgerEvent[], head: string | undefined, thread: ThreadSelector | undefined, selector: string | undefined,
+function selectExportRecord(
+  events: readonly LedgerEvent[], selector: string, head?: string, thread?: ThreadSelector,
 ): RecordEvent {
+  const matches = matchingReviewRecords(events, selector, head, thread);
+  if (matches.length > 1) throw new Error("The record prefix is ambiguous. Pass the full record id to --record.");
+  const event = matches[0];
+  if (event) return event;
+  throw new Error("No review record matches --record. Check the record id and the selected head or PR.");
+}
+
+function selectAresRecord(events: readonly LedgerEvent[], head?: string, thread?: ThreadSelector): RecordEvent {
   const records = events.filter((event): event is RecordEvent => event.type === "record");
   const inScope = records.filter(({ record: { packet: { subject } } }) =>
     (head === undefined || subject.head === head) &&
     (thread === undefined || subject.pr === (thread === "none" ? undefined : thread)));
-  if (selector !== undefined) {
-    const prefix = selector.toLowerCase();
-    const matches = new Map(inScope.filter(event => event.id.startsWith(prefix)).map(event => [event.id, event]));
-    if (matches.size > 1) throw new Error("The record prefix is ambiguous. Pass the full record id to --record.");
-    const event = matches.values().next().value;
-    if (event) return event;
-    throw new Error("No review record matches --record. Check the record id and the selected head or PR.");
-  }
   const newest = inScope.at(-1);
   if (!newest) throw new Error("No review record matches the head. Import or record a review first.");
   const target = newest.record.packet.subject.head;
@@ -208,7 +208,7 @@ function renderFinding(finding: EffectiveFinding): string {
   ].filter(Boolean).join("\n"));
 }
 
-function renderMarkdown(record: ReviewRecordV1, view: ReviewView, source?: RecordEvent["source"]): string {
+function renderMarkdown(record: ReviewRecordV1, view: Pick<ReviewView, "record" | "findings">, source?: RecordEvent["source"]): string {
   const subject = record.packet.subject;
   return [
     "# Review record",
@@ -251,10 +251,7 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
     throw new PacketUsageError(usage);
   }
   const record = values.record;
-  if (record !== undefined && values.to !== "ares") {
-    throw new PacketUsageError("Use --record only with --to ares.");
-  }
-  if (record !== undefined && !/^[a-f0-9]{8,64}$/i.test(record)) {
+  if (record !== undefined && !RECORD_SELECTOR.test(record)) {
     throw new PacketUsageError("Pass a full record id or at least 8 hexadecimal characters to --record.");
   }
   const pr = values.pr;
@@ -265,8 +262,9 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
   const events = readLedger(cwd);
   const head = values.head === undefined ? undefined
     : /^[a-f0-9]{4,64}$/.test(values.head) ? resolveHead(cwd, values.head) : commitOid(cwd, values.head);
+  const selected = record === undefined ? undefined : selectExportRecord(events, record, head, thread);
   if (values.to === "ares") {
-    const event = selectAresRecord(events, head, thread, record);
+    const event = selected ?? selectAresRecord(events, head, thread);
     const subject = event.record.packet.subject;
     const findings = record === undefined
       ? ledgerEventsView(events, subject.head, subject.pr ?? "none", { includeSettled: true }).findings
@@ -276,8 +274,9 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
     console.log(JSON.stringify(receipt, null, 2));
     return;
   }
-  const view = ledgerEventsView(events, head, thread, { includeSettled: true });
-  const event = events.findLast((item): item is RecordEvent =>
+  const view = selected === undefined ? ledgerEventsView(events, head, thread, { includeSettled: true })
+    : { record: selected.id, head: selected.record.packet.subject.head, findings: selectedRecordFindings(events, selected) };
+  const event = selected ?? events.findLast((item): item is RecordEvent =>
     item.type === "record" && item.id === view.record && item.record.packet.subject.head === view.head);
   if (!event) throw new Error("No review record matches the head. Import or record a review first.");
   if (values.to === "hub") {

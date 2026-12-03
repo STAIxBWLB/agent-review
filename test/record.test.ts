@@ -609,6 +609,27 @@ test("the thread with no PR reads only its own head's events, never a numbered P
   expect(refused.stderr).toContain("→ pass --head of a head whose record reports it, or record that review first");
 });
 
+test("resolve --record requires the latest matching record and leaves a stale ledger unchanged", () => {
+  const { repo, home } = fixture();
+  const path = ledgerPath(repo, { home });
+  const older = recordAt(HEAD, [finding()], "changes_requested");
+  const latest = { ...older, reviewer: { ...older.reviewer, id: "codex" } };
+  const laterHead = recordAt(NEXT, [finding()], "changes_requested");
+  for (const record of [older, latest, laterHead]) {
+    appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: recordId(record), record }, { home });
+  }
+  const before = readFileSync(path);
+  const args = ["resolve", "bugs:missing-frame", "--as", "fixed", "--head", HEAD, "--pr", String(PR)];
+  const stale = run(repo, home, ...args, "--record", recordId(older));
+  expect(stale.code).toBe(1);
+  expect(stale.stderr).toContain(recordId(latest));
+  expect(stale.stderr).toContain("arev show");
+  expect(readFileSync(path)).toEqual(before);
+  const settled = run(repo, home, ...args, "--record", recordId(latest).slice(0, 8).toUpperCase());
+  expect(settled.code, settled.stderr).toBe(0);
+  expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", head: HEAD, pr: PR, as: "fixed" });
+});
+
 test("record stores a report's texts through sanitize, so the event holds more bytes than the file it read", () => {
   const { root, repo, home } = fixture();
   const commit = (body: string, message: string) => {

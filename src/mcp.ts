@@ -151,7 +151,11 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
       const rationale = text(args.rationale);
       const head = reviewHead(args.head, "arev_resolve");
       const pr = reviewThread(args.pr);
-      return resolveFinding(cwd, finding, { as, person: false, evidence, head, pr, rationale });
+      const record = args.record;
+      if (record !== undefined && typeof record !== "string") {
+        return fail("arev_resolve record must be a string", "pass the record id from arev_show");
+      }
+      return resolveFinding(cwd, finding, { as, person: false, evidence, head, pr, rationale, record });
     }),
     arev_show: inSession((cwd, args) => {
       const requested = reviewHead(args.head, "arev_show");
@@ -254,6 +258,7 @@ export const MCP_TOOLS: readonly (Tool & { name: McpToolName })[] = [
         rationale: { type: "string", description: "What was settled and why, at most 2048 bytes." },
         head: { type: "string", description: "Full head SHA to resolve against; defaults to the newest record's." },
         pr: THREAD_SCHEMA,
+        record: { type: "string", description: "Require the latest record to match this id or unique 8+ hex prefix." },
       },
       required: ["finding", "as"],
       additionalProperties: false,

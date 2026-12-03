@@ -185,9 +185,13 @@ test("ares exports a single selected record and applies only its later dispositi
   expect(cli(...exportArgs, "--record", first.id).stdout).toBe(firstReceipt.stdout);
 
   for (const target of ["hub", "markdown"]) {
-    const usage = cli("export", "--to", target, "--record", first.id);
-    expect(usage.status).toBe(2);
-    expect(usage.stdout).toBe("");
-    expect(usage.stderr).toContain("Use --record only with --to ares");
+    const options = ["export", "--to", target, "--head", head];
+    for (const [selector, message] of [["0".repeat(64), "No review record matches --record"],
+      [prefix, "The record prefix is ambiguous"]]) {
+      const refusal = cli(...options, "--record", selector!);
+      expect(refusal.status).toBe(1);
+      expect(refusal.stdout).toBe("");
+      expect(refusal.stderr).toContain(message!);
+    }
   }
 });

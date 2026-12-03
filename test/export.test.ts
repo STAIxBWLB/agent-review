@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendEvent } from "../src/ledger.ts";
+import { appendEvent, readLedger } from "../src/ledger.ts";
 import { parseReviewFindings } from "../src/findings.ts";
 import { isolatedPacket } from "./packet-fixture.ts";
 import { exchangeFixture } from "./exchange-fixture.ts";
@@ -34,6 +34,34 @@ test("Markdown export frames user text and shows the lifecycle, finding and cove
     pass: "security", severity: "important", disposition: "false_positive",
     anchor: { selectors: [{ startLine: 3, endLine: 3 }] },
   });
+});
+
+test("markdown and hub exports can select an earlier record at the same PR head", () => {
+  const { dir, home, cli, ingest, load, base, head } = exchangeFixture();
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
+  const report = load("hub");
+  const hub = report.hub_review as Record<string, unknown>;
+  const first = { ...hub, note: "first review" };
+  const second = { ...hub, note: "second review", findings: [], verdict: "approved" };
+  for (const hub_review of [first, second]) {
+    expect(ingest("hub", { ...report, packet_id: packet.id, hub_review }).status).toBe(0);
+  }
+  const records = readLedger(dir, { home }).filter(event => event.type === "record");
+  const args = ["--pr", "7", "--head", head];
+  const older = records[0]!, newest = records[1]!;
+  for (const [id, finding] of [[older.id, "compliance:port-behaviour-changes-unlisted"], [newest.id, "No findings recorded."]]) {
+    const exported = cli("export", "--to", "markdown", ...args, "--record", id!.slice(0, 8));
+    expect(exported.status, exported.stderr).toBe(0);
+    expect(exported.stdout).toContain(`Record: ${id}`);
+    expect(exported.stdout).toContain(finding!);
+  }
+  const selected = cli("export", "--to", "hub", ...args, "--record", older.id);
+  expect(selected.status, selected.stderr).toBe(0);
+  expect(JSON.parse(selected.stdout)).toEqual(first);
+  expect(JSON.parse(cli("export", "--to", "hub", ...args).stdout).note).toBe("second review");
+  const wrongPr = cli("export", "--to", "markdown", "--pr", "8", "--head", head, "--record", older.id);
+  expect(wrongPr.stderr).toContain("No review record matches --record");
 });
 
 for (const [initial, disposition] of [["open", "fixed"], ["fixed", "false_positive"]] as const) {

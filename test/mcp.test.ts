@@ -6,7 +6,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { argumentError, runTranscripts, type ServeOptions, type TranscriptCase } from "@staix/mcp-stdio";
-import { Refusal, appendEvent, readLedger } from "../src/ledger.ts";
+import { Refusal, appendEvent, ledgerPath, readLedger } from "../src/ledger.ts";
 import { version } from "../package.json";
 import { MCP_ENV_KEYS, MCP_INSTRUCTIONS, MCP_TOOLS, RUN_STATE_FILE, mcpFailureText, mcpHandlers } from "../src/mcp.ts";
 import { buildPacket } from "../src/packet.ts";
@@ -176,6 +176,23 @@ test("arev_resolve refuses arguments it will not echo: the id and the head", () 
   const headMessage = complaint({ finding: "bugs:x", as: "fixed", head: "HEAD-of-someone" });
   expect(headMessage).toContain("arev_resolve needs head: a full commit SHA");
   expect(headMessage).not.toContain("HEAD-of-someone");
+});
+
+test("arev_resolve refuses stale record selectors without changing the ledger", () => {
+  const { dir, base, home } = repo();
+  const { report } = flow(dir, base);
+  const handlers = fixtureHandlers(dir);
+  const older = handlers.arev_record({ report }) as { id: string };
+  const latest = handlers.arev_record({
+    report: { ...report, reviewer: { ...(report.reviewer as object), id: "claude" } },
+  }) as { id: string };
+  const path = ledgerPath(dir, { home });
+  const before = readFileSync(path);
+  const args = { finding: "bugs:fixture", as: "fixed", record: older.id };
+  expect(argumentError(args, schemaOf("arev_resolve"))).toBeUndefined();
+  expect(() => handlers.arev_resolve(args)).toThrow(latest.id);
+  expect(() => handlers.arev_resolve({ ...args, record: " " })).toThrow("Invalid record id");
+  expect(readFileSync(path)).toEqual(before);
 });
 
 test("a failed tool call carries a cause and a next step, and never an internal message", () => {

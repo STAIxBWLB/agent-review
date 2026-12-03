@@ -369,7 +369,7 @@ const RUN_TOOLS: readonly Tool[] = RUN_TOOL_NAMES.map(name => ({
     : { type: "object", properties: {}, additionalProperties: false },
 }));
 
-const INSTRUCTIONS = "arev is deterministic review tooling. Build a packet, read its brief, record the report you wrote, settle findings, then gate the head. accepted findings, arev record --light and arev gate --post are CLI-only.";
+export const MCP_INSTRUCTIONS = "arev is deterministic review tooling. Build a packet, read its brief, record the report you wrote, settle findings, then gate the head. accepted findings, arev record --light and arev gate --post are CLI-only.";
 
 /**
  * What a failed tool call answers with. A refusal already carries its cause and the next step. Anything else is an
@@ -411,7 +411,7 @@ export function mcpCommand(args: readonly string[]): number {
     name: MCP_SERVER_NAME, version,
     tools: run === undefined ? MCP_TOOLS : RUN_TOOLS,
     handlers,
-    instructions: run === undefined ? INSTRUCTIONS : "Read the active packet with arev_packet, then stage one report using arev_record. The runner records it after checkout verification.",
+    instructions: run === undefined ? MCP_INSTRUCTIONS : "Read the active packet with arev_packet, then stage one report using arev_record. The runner records it after checkout verification.",
     failureText: mcpFailureText,
     ...(run === undefined ? {} : { limits: { frameBytes: RUN_FRAME_BYTES, resultBytes: 32 * 1024 * 1024 } }),
   };

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Pin `@staix/mcp-stdio` to 1.3.0 and replay the published arev transcript pair
+  over stdio and Unix sockets.
+  [Issue #139](https://github.com/STAIxBWLB/agent-review/issues/139)
+
 - The reviewer prompt asks for defects beyond the claimed acceptance criteria:
   option combinations, out-of-range values, all-filtered results, and output
   shape and exit status across early returns.

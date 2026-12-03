@@ -2,7 +2,7 @@
 
 - Plan of record: entelecheia/ai-workspace#78. Implement the accepted phase spec (V1 is #1) on a branch with a draft PR. Change the spec first when the code must differ.
 - Source is in `src/`, the bootstrap in `bin/`, checks in `scripts/`, tests and synthetic fixtures in `test/`.
-- Strict TypeScript, `.ts` imports, `noUncheckedIndexedAccess`. Runtime imports: relative files, Node builtins, `bun:` and `@staix/cli-output` at the spec's exact pin and `@staix/mcp-stdio` at exact `1.2.1` plus `@staix/agent-mem/platform` with the manifest range `>=0.40.0 <1.0.0`; `scripts/check-boundary.ts` enforces it.
+- Strict TypeScript, `.ts` imports, `noUncheckedIndexedAccess`. Runtime imports: relative files, Node builtins, `bun:` and `@staix/cli-output` at the spec's exact pin and `@staix/mcp-stdio` at exact `1.3.0` plus `@staix/agent-mem/platform` with the manifest range `>=0.40.0 <1.0.0`; `scripts/check-boundary.ts` enforces it.
 - `src/commands-table.ts` is the single CLI source; usage, help and the README command list are generated from it. Add a command there first, and keep unimplemented phases out of it.
 - Verify with `bun install --frozen-lockfile && bun run check`, and paste the output in `hub_task_done`.
 - Add user-visible PR changes under `## Unreleased` in `CHANGELOG.md`. In release PRs, move those entries into the new version section and leave `## Unreleased` empty.

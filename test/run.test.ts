@@ -25,7 +25,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -162,7 +162,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     if (mode === "invalid") { console.log("unparseable fixture"); process.exit(0); }
     const reviewer = { id: "untrusted-name", modelFamily: "untrusted-family", started: "self", sameFamilyFallback: false };
     const coverage = { reviewed: packet.units.map(unit => unit.path), skipped: [] };
-    const call = { ok: true };
+    const call = mode === "call-false" ? { ok: false } : { ok: true };
     if (mode === "mcp" || mode === "mcp-dirty" || mode === "mcp-failed") {
       const config = Object.fromEntries(process.argv.filter(arg => arg.startsWith("mcp_servers.arev."))
         .map(arg => [arg.slice(0, arg.indexOf("=")), JSON.parse(arg.slice(arg.indexOf("=") + 1))]));
@@ -249,6 +249,16 @@ test("run records the exact PR packet, attests the host, and gates", () => {
   expect(readFileSync(join(out, "contract.md"), "utf8")).toContain("> Contract fixture text");
   expect(cli("gate", "--head", head, "--pr", "7").status).toBe(0);
   expect(git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+});
+
+test("a run record stores the observed call, so a reviewer's own call.ok false does not fail the gate (#136)", () => {
+  const { cli, dir, home, out, head } = reviewer("call-false");
+  const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).find(event => event.type === "record")).toMatchObject({ record: { call: { ok: true } } });
+  const gate = cli("gate", "--head", head, "--pr", "7");
+  expect(gate.status, gate.stdout + gate.stderr).toBe(0);
+  expect(gate.stdout + gate.stderr).not.toContain("call failed");
 });
 
 for (const allow of [false, true]) {

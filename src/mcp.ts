@@ -17,7 +17,7 @@ import { gateReport } from "./gate.ts";
 import { MAX_REPORT_BYTES, Refusal, readLedger } from "./ledger.ts";
 import { buildPacket, packetBrief, packetResult, type PacketRequest, type ReviewPacket } from "./packet.ts";
 import { appendPacketEvent, packetSettings, PacketUsageError, rulesForPaths } from "./packet-cli.ts";
-import { assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, resolveFinding, resolveHead, type ThreadSelector } from "./record.ts";
+import { COVERAGE_PREFIX, assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, resolveFinding, resolveHead, type ThreadSelector } from "./record.ts";
 
 import { inReviewSession, MCP_ENV_KEYS } from "./review-git.ts";
 export { MCP_ENV_KEYS } from "./review-git.ts";
@@ -134,7 +134,7 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
     }),
     arev_resolve: inSession((cwd, args) => {
       const finding = text(args.finding);
-      if (finding === undefined || !FINDING_ID.test(finding)) {
+      if (finding === undefined || (!finding.startsWith(COVERAGE_PREFIX) && !FINDING_ID.test(finding))) {
         return fail("arev_resolve needs finding: a recorded finding id", "pass finding: an id from arev_show");
       }
       const as = args.as;
@@ -163,7 +163,7 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
       const pr = reviewThread(args.pr);
       const events = readLedger(cwd);
       if (events.length === 0) return { events: 0 };
-      return { events: events.length, view: ledgerEventsView(events, head, pr) };
+      return { events: events.length, view: ledgerEventsView(events, head, pr, { includeCoverage: true }) };
     }),
     arev_gate: inSession((cwd, args) => {
       const head = reviewHead(args.head, "arev_gate");

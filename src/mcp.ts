@@ -151,8 +151,8 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
       const rationale = text(args.rationale);
       const head = reviewHead(args.head, "arev_resolve");
       const pr = reviewThread(args.pr);
-      const record = text(args.record);
-      if (args.record !== undefined && record === undefined) {
+      const record = args.record;
+      if (record !== undefined && typeof record !== "string") {
         return fail("arev_resolve record must be a string", "pass the record id from arev_show");
       }
       return resolveFinding(cwd, finding, { as, person: false, evidence, head, pr, rationale, record });

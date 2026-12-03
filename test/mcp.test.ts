@@ -191,6 +191,7 @@ test("arev_resolve refuses stale record selectors without changing the ledger", 
   const args = { finding: "bugs:fixture", as: "fixed", record: older.id };
   expect(argumentError(args, schemaOf("arev_resolve"))).toBeUndefined();
   expect(() => handlers.arev_resolve(args)).toThrow(latest.id);
+  expect(() => handlers.arev_resolve({ ...args, record: " " })).toThrow("Invalid record id");
   expect(readFileSync(path)).toEqual(before);
 });
 

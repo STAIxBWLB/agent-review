@@ -5,6 +5,9 @@
 - Host setup registers `arev mcp` through PATH, targets the personal MCP config
   and skill directory for managed Orca profiles, and directs suite-owned entries to `asuite sync`.
   [Issue #131](https://github.com/STAIxBWLB/agent-review/issues/131)
+- `arev manifest --json` advertises shared MCP sessions, their environment keys,
+  and the MCP tool list to installers.
+  [Issue #114](https://github.com/STAIxBWLB/agent-review/issues/114)
 
 ## 0.13.0
 

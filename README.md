@@ -26,6 +26,7 @@ bun add -g @staix/agent-review
 - `arev show`: Show the recorded review for a head
 - `arev evidence`: Request, attach or list evidence for unsupported claims
 - `arev gate`: Answer whether this exact head is reviewed, and post the status with --post
+- `arev manifest`: Show the package version, MCP tools and command names
 - `arev mcp`: Serve the review tools over MCP on stdio or a Unix socket
 - `arev setup`: Set up a coding host or register the agent-console plugin
 - `arev --help`: Show usage
@@ -263,6 +264,9 @@ the new version.
 for each same-user Unix socket connection. Both stdio and socket sessions
 use the caller's working directory and the environment keys listed in
 `MCP_ENV_KEYS`. Socket clients supply these in their hello frame.
+
+`arev manifest --json` reports the package version, command names, MCP tools
+and environment key names used by the shared server.
 
 ## Running a review
 

@@ -1,8 +1,8 @@
 import { EXIT, errorLine } from "@staix/cli-output";
-import { version } from "../package.json";
+import { name, version } from "../package.json";
 import { commandUsage, commands, usage } from "./commands-table.ts";
 import { setupCommand } from "./setup.ts";
-import { mcpCommand } from "./mcp.ts";
+import { mcpCommand, mcpManifest } from "./mcp.ts";
 import { gateCommand } from "./gate.ts";
 import { runCommand } from "./run.ts";
 import { hostCommand } from "./host.ts";
@@ -12,6 +12,25 @@ import { recordCommand, resolveCommand, showCommand } from "./record.ts";
 import { importCommand } from "./import.ts";
 import { exportCommand } from "./export.ts";
 import { evidenceCommand } from "./evidence.ts";
+
+function manifestCommand(_cwd: string, args: readonly string[]): number {
+  if (args.length > 1 || (args.length === 1 && args[0] !== "--json")) {
+    throw new PacketUsageError("Pass only --json to arev manifest.");
+  }
+  const manifest = { name, version, mcp: mcpManifest(), commands: commands.map(command => command.name) };
+  if (args[0] === "--json") {
+    console.log(JSON.stringify(manifest));
+  } else {
+    console.log([
+      `${manifest.name} ${manifest.version}`,
+      `MCP server: ${manifest.mcp.server} (shared Unix socket)`,
+      `MCP environment keys: ${manifest.mcp.env.join(", ")}`,
+      `MCP tools: ${manifest.mcp.tools.map(tool => typeof tool === "string" ? tool : tool.name).join(", ")}`,
+      `Commands: ${manifest.commands.join(", ")}`,
+    ].join("\n"));
+  }
+  return EXIT.ok;
+}
 
 type Runner = (cwd: string, args: readonly string[]) => number | void | Promise<number>;
 const RUN = {
@@ -26,6 +45,7 @@ const RUN = {
   show: showCommand,
   evidence: evidenceCommand,
   gate: gateCommand,
+  manifest: manifestCommand,
   setup: setupCommand,
 } as const satisfies Record<string, Runner>;
 const dispatchable = (name: string): name is keyof typeof RUN => Object.hasOwn(RUN, name);

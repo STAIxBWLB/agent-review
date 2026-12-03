@@ -2,6 +2,9 @@
  * `arev setup claude|codex|kimi|pi|qwen|jcode|agy [--apply|--undo]`: register `arev mcp` with a coding host and install
  * the `arev-review` skill. The console target registers the review plugin. All targets preview by default.
  *
+ * ponytail: this host table mirrors agent-hosts profile routing and suite receipt identity. Changes to those
+ * contracts need to be reflected here until setup can use agent-hosts directly.
+ *
  * The receipt is what makes `--undo` safe: it keeps the bytes the config had before the write AND the bytes the write
  * produced, so undo restores only a file still holding what arev wrote and refuses to discard anything a person changed
  * afterwards. It is keyed by the config path, because `agy` is workspace-scoped and two workspaces are two
@@ -55,15 +58,17 @@ export function setupHosts(cwd: string, env: NodeJS.ProcessEnv = process.env, re
     const parts = relative(orca, comparablePath(hostRoot)).split(sep);
     return redirectManagedProfiles && parts.length === 3 && parts[0] === profiles && !!parts[1] && parts[2] === "home";
   };
-  const claudeConfig = env.CLAUDE_CONFIG_DIR?.trim() && !managedProfile(claude, "claude-profiles")
+  const claudeManaged = managedProfile(claude, "claude-profiles");
+  const claudeConfig = env.CLAUDE_CONFIG_DIR?.trim() && !claudeManaged
     ? join(claude, ".claude.json") : join(home, ".claude.json");
+  const claudeSkills = claudeManaged ? join(home, ".claude", "skills") : join(claude, "skills");
   const codexProfile = relative(orca, comparablePath(codex));
-  const codexConfig = managedProfile(codex, "codex-accounts")
-    || (redirectManagedProfiles && codexProfile === join("codex-runtime-home", "home"))
-    ? join(home, ".codex", "config.toml") : join(codex, "config.toml");
+  const codexManaged = managedProfile(codex, "codex-accounts")
+    || (redirectManagedProfiles && codexProfile === join("codex-runtime-home", "home"));
+  const codexSource = codexManaged ? join(home, ".codex") : codex;
   return {
-    claude: { config: claudeConfig, format: "json", key: "mcpServers", skills: join(claude, "skills") },
-    codex: { config: codexConfig, format: "toml", key: "mcp_servers", skills: join(codex, "skills") },
+    claude: { config: claudeConfig, format: "json", key: "mcpServers", skills: claudeSkills },
+    codex: { config: join(codexSource, "config.toml"), format: "toml", key: "mcp_servers", skills: join(codexSource, "skills") },
     kimi: { config: join(kimi, "mcp.json"), format: "json", key: "mcpServers", skills: join(kimi, "skills") },
     pi: { config: join(pi, "mcp.json"), format: "json", key: "mcpServers", skills: join(pi, "skills"),
       note: "pi reads this server from its agent directory; confirm pi's skill directory before relying on the installed skill." },

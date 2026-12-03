@@ -96,23 +96,43 @@ test("agy registers into the workspace, and the table follows each host's own di
   expect(setupHosts(home).agy.config).toBe(join(home, ".agents", "mcp_config.json"));
 });
 
-test("an Orca Claude profile previews the personal MCP config", () => {
+test("an Orca Claude profile previews the personal MCP config and skill directory", () => {
   process.env.CLAUDE_CONFIG_DIR = join(home, "Library", "Application Support", "orca", "claude-profiles", "example", "home");
   const log = spyOn(console, "log").mockImplementation(() => {});
   try {
     expect(setupCommand(home, ["claude"])).toBe(0);
     expect(log.mock.calls[0]?.[0]).toContain(join(home, ".claude.json"));
-    expect(log.mock.calls[0]?.[0]).not.toContain(process.env.CLAUDE_CONFIG_DIR);
+    const preview = log.mock.calls.flat().join("\n");
+    expect(preview).toContain(join(home, ".claude", "skills"));
+    expect(preview).not.toContain(process.env.CLAUDE_CONFIG_DIR);
   } finally {
     log.mockRestore();
   }
 });
 
-test("a managed Codex home uses the personal MCP config", () => {
+test.each(["codex-accounts/example/home", "codex-runtime-home/home"])(
+  "Orca Codex profile %s uses the personal MCP config and skill directory", profile => {
+    const orca = join(home, "custom-orca");
+    process.env.ORCA_USER_DATA_PATH = orca;
+    process.env.CODEX_HOME = join(orca, profile);
+    const target = setupHosts(home).codex;
+    expect(target.config).toBe(join(home, ".codex", "config.toml"));
+    expect(target.skills).toBe(join(home, ".codex", "skills"));
+  },
+);
+
+test("managed Claude apply and undo use the personal config and skill directory", () => {
   const orca = join(home, "custom-orca");
+  const profile = join(orca, "claude-profiles", "example", "home");
   process.env.ORCA_USER_DATA_PATH = orca;
-  process.env.CODEX_HOME = join(orca, "codex-accounts", "example", "home");
-  expect(setupHosts(home).codex.config).toBe(join(home, ".codex", "config.toml"));
+  process.env.CLAUDE_CONFIG_DIR = profile;
+  const source = join(home, ".claude", "skills", "arev-review", "SKILL.md");
+  expect(setupCommand(home, ["claude", "--apply"])).toBe(0);
+  expect(existsSync(source)).toBe(true);
+  expect(existsSync(profile)).toBe(false);
+  expect(setupCommand(home, ["claude", "--undo"])).toBe(0);
+  expect(existsSync(source)).toBe(false);
+  expect(existsSync(join(home, ".claude.json"))).toBe(false);
 });
 
 test("undo can still find a receipt for a Claude profile configured before the redirect", () => {

@@ -7,9 +7,26 @@ import { isDenied } from "@staix/agent-mem/platform";
 import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
-import { githubRepository, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { appendEvent, githubRepository, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
 import { readAttributes, readRules, renderRules, rootInstructions, type RuleMissing, type RuleText } from "./rules.ts";
+
+/** Read the settings for the authoritative tree the packet uses. */
+export function packetSettings(cwd: string, bundle: PacketBundle): ReviewMdSettings {
+  const { subject } = bundle.packet;
+  if (subject.kind === "file-set" && subject.commit === undefined) return parseReviewMd([]);
+  return parseReviewMd(readRules(repositoryRoot(cwd), subject.mergeBase, []).rules);
+}
+
+export function appendPacketEvent(
+  cwd: string, bundle: PacketBundle, settings: ReviewMdSettings, copy?: Extract<LedgerEvent, { type: "packet" }>["copy"],
+): void {
+  appendEvent(cwd, { v: 1, type: "packet", at: new Date().toISOString(), packet: bundle.packet,
+    review: { advisory_cap: settings.advisoryCap }, ...(copy === undefined ? {} : { copy }) });
+}
+
+export class PacketUsageError extends Error {}
 
 type FileProfileRequest = {
   kind: "file-set";

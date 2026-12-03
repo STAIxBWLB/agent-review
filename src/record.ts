@@ -16,8 +16,7 @@ import { blocksApproval, findingTally, findingsForHead, positionalFindingId, typ
 import { deniedReportPath } from "./deny.ts";
 import { sanitize } from "./frame.ts";
 import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
-import { bindPacketContract, buildPacket, type PacketRequest } from "./packet.ts";
-import { PacketUsageError } from "./packet-cli.ts";
+import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP } from "./review-md.ts";
 

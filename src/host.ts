@@ -17,7 +17,7 @@ import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
 import { secretShaped } from "./ledger.ts";
-import { PacketUsageError } from "./packet-cli.ts";
+import { PacketUsageError } from "./packet.ts";
 import { PR_NUMBER } from "./record.ts";
 
 /** The default rotation order and the only ids `--hosts`, `--unavailable` and a host config accept. */

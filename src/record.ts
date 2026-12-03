@@ -31,8 +31,14 @@ export function coverageState(record: ReviewRecordV1, events: readonly LedgerEve
   const reviewable = new Set(record.packet.units?.filter(({ path }) => !excluded.has(path))
     .map(({ path }) => sanitize(path.trim())));
   const acceptedById = new Map<string, Extract<LedgerEvent, { type: "resolve" }>>();
+  const authoredIds = new Set<string>();
   for (const event of events) {
-    if (event.type === "resolve" && event.as === "accepted" && event.head === head && event.pr === pr) {
+    if (event.type === "record" && inThread(threadOf(event.record.packet.subject), event.record.packet.subject.head, pr, head)) {
+      for (const finding of event.record.findings) {
+        if (finding.id.startsWith(COVERAGE_PREFIX)) authoredIds.add(finding.id);
+      }
+    } else if (event.type === "resolve" && event.as === "accepted" && event.head === head && event.pr === pr &&
+        !authoredIds.has(event.finding)) {
       acceptedById.set(event.finding, event);
     }
   }
@@ -711,7 +717,7 @@ export function ledgerEventsView(
   if (options.includeCoverage && recordEvent?.type === "record") {
     const coverage = coverageState(recordEvent.record, events);
     const coverageFinding = ({ path, reason }: CoverageSkip) => ({
-      id: COVERAGE_PREFIX + path, path, text: reason, pass: "compliance", severity: "important",
+      id: COVERAGE_PREFIX + path, path, text: reason, kind: "coverage-skip", pass: "compliance", severity: "important",
     } as const);
     for (const skip of coverage.open) findings.push({ ...coverageFinding(skip), disposition: "open" });
     if (options.includeSettled) {
@@ -937,9 +943,6 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
 ) {
   const { as, rationale, head: headFlag, pr } = options;
   const coveragePath = id.startsWith(COVERAGE_PREFIX) ? id.slice(COVERAGE_PREFIX.length) : undefined;
-  if (coveragePath !== undefined && as !== "accepted") {
-    throw new Refusal("Skipped coverage can only be accepted", "record a new review that covers the path, or have a person use --as accepted with --rationale");
-  }
   const visibleId = shown(id) === "<withheld>" ? "<withheld>" : echoName(id);
   const evidence = (options.evidence ?? []).map((ref, index) => cliText(ref, MAX_REF, `--evidence[${index}]`));
   if (as === "accepted" && !options.person) {
@@ -950,9 +953,13 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
     throw new Refusal("accepted is the person's decision and is refused outside an interactive terminal", `run arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" from your own terminal`);
   }
   if (as === "accepted" && rationale === undefined) throw new Refusal("--as accepted needs --rationale", `pass --rationale "<what was accepted>"`);
-  if (as === "false_positive" && !consoleRationaleRequired && evidence.length === 0) {
-    throw new Refusal("--as false_positive needs --evidence", `pass --evidence path:line (or the command output) that settles ${visibleId}`);
-  }
+  const needsEvidence = as === "false_positive" && !consoleRationaleRequired && evidence.length === 0;
+  const requireEvidence = () => {
+    if (needsEvidence) {
+      throw new Refusal("--as false_positive needs --evidence", `pass --evidence path:line (or the command output) that settles ${visibleId}`);
+    }
+  };
+  if (coveragePath === undefined) requireEvidence();
   const events = read();
   // `--pr N` resolves inside that thread, and without `--head` it reads that PR's newest record rather than the ledger's
   // newest: two PRs can share a head, and the newest record there belongs to whichever was recorded last. `--pr none`
@@ -982,22 +989,23 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
       throw new Refusal(`${cause}; the latest record is ${shown(latest.id)}`, next);
     }
   }
-  const reports = (event: LedgerEvent): boolean => {
-    if (event.type !== "record") return false;
-    const subject = event.record.packet.subject;
-    if (!inThread(threadOf(subject), subject.head, thread, head)) return false;
-    return coveragePath === undefined ? event.record.findings.some(finding => finding.id === id)
-      : event.record.coverage.skipped.some(skip => skip.path === coveragePath);
-  };
-  if (!events.some(reports)) {
-    if (coveragePath !== undefined) {
+  const records = events.filter((event): event is Extract<LedgerEvent, { type: "record" }> =>
+    event.type === "record" && inThread(threadOf(event.record.packet.subject), event.record.packet.subject.head, thread, head));
+  const reportedFinding = records.some(event => event.record.findings.some(finding => finding.id === id));
+  if (coveragePath !== undefined && !reportedFinding) {
+    if (as !== "accepted") {
+      throw new Refusal("Skipped coverage can only be accepted", "record a new review that covers the path, or have a person use --as accepted with --rationale");
+    }
+    if (!records.some(event => event.record.coverage.skipped.some(skip => skip.path === coveragePath))) {
       throw new Refusal("No record in the selected review thread lists that skipped path", "run arev show for that head and PR to list the open coverage ids");
     }
+  } else if (!reportedFinding) {
     throw new Refusal(thread === undefined
       ? `no record at ${shown(head)} reports the finding ${visibleId}`
       : `no record of PR ${thread} reports the finding ${visibleId}`,
       thread === undefined ? `pass --head of a head whose record reports it, or record that review first` : "run arev show to list the finding ids recorded for that PR");
   }
+  if (coveragePath !== undefined && reportedFinding) requireEvidence();
   const event: LedgerEvent = {
     v: 1, type: "resolve", at: new Date().toISOString(), head, finding: id, as,
     ...(thread === undefined ? {} : { pr: thread }),

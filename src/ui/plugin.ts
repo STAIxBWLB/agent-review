@@ -10,7 +10,7 @@ import {
   Refusal, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
   type LedgerEvent,
 } from "../ledger.ts";
-import { COVERAGE_PREFIX, consoleRationale, ledgerEventsView, resolveFindingAt } from "../record.ts";
+import { consoleRationale, ledgerEventsView, resolveFindingAt } from "../record.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
 type Finding = ReturnType<typeof ledgerEventsView>["findings"][number];
@@ -236,7 +236,7 @@ function findingDetails(finding: Finding, key: string, read?: CopyReader) {
       if (range) excerpt = anchorExcerpt(material.text, range);
     }
   }
-  const detail = finding.id.startsWith(COVERAGE_PREFIX) && finding.rationale !== undefined
+  const detail = finding.kind === "coverage-skip" && finding.rationale !== undefined
     ? [finding.text, `Acceptance rationale: ${finding.rationale}`].filter(Boolean).join("\n") : finding.text;
   return {
     key: findingKey(key, finding.id), id: safe(finding.id), severity: finding.severity,
@@ -363,7 +363,7 @@ const plugin: ConsolePlugin = {
                 const finding = findingDetails(raw, row.key);
                 items.push({ id: finding.key, kind: "blocking-finding", group: "review", title: finding.id,
                   detail: finding.text, actor: row.reviewer, project: row.project, at: findingOpenedAt(result.events, event, raw.id),
-                  verbs: raw.id.startsWith(COVERAGE_PREFIX) ? verbs.filter(verb => verb.id === "resolve.accepted") : verbs, link: { panel: "reviews", params: { key: row.key } } });
+                  verbs: raw.kind === "coverage-skip" ? verbs.filter(verb => verb.id === "resolve.accepted") : verbs, link: { panel: "reviews", params: { key: row.key } } });
               }
             }
           }
@@ -393,7 +393,7 @@ const plugin: ConsolePlugin = {
             for (const { event, eligible, row, view } of result.reviews) {
               const finding = view.findings.find(item => findingKey(row.key, item.id) === input.id);
               if (!finding || finding.disposition !== "open") continue;
-              if (finding.id.startsWith(COVERAGE_PREFIX) && as !== "accepted") {
+              if (finding.kind === "coverage-skip" && as !== "accepted") {
                 return fail("Skipped coverage can only be accepted. Accept the risk or record a new review that covers the path.");
               }
               if (!eligible) return fail("This review head is older than the latest record in its thread. Open the latest review to resolve the finding.");

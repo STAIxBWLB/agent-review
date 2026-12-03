@@ -161,6 +161,7 @@ skip from your terminal with
 `arev resolve 'coverage:<path>' --as accepted --rationale '<reason>'`.
 Use the exact ID shown, including the stored spelling of the path. Acceptance
 applies to the selected head and PR. Packet exclusions do not block the gate.
+Use a prefix other than `coverage:` for findings you write in a review.
 `arev gate --json` reports reviewed, skipped and accepted coverage counts
 for the packet's review units when a review is recorded.
 

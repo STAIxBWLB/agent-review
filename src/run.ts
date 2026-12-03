@@ -125,6 +125,7 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     JSON.stringify({ v: 1, packet: { id: packet.id, subject: packet.subject }, reviewer: {},
       coverage: { reviewed: ["example.ts"], skipped: [] }, findings: [], verdict: "approved", call: { ok: true } }),
     "```",
+    "The coverage: prefix is reserved for skipped units. Use a different id for an authored finding.",
     "Each finding needs a semantic id, term (bugs, security or compliance), severity (blocking or advisory),",
     "disposition (open, fixed or false_positive), origin (introduced, pre_existing or indeterminate), and text.",
     `This packet allows at most ${advisoryCap} advisory findings. arev refuses a report with more. Keep the strongest.`,

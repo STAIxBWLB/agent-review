@@ -646,6 +646,16 @@ test("the console can accept coverage using its confirmed ledger snapshot", () =
   expect(settled.findings).toMatchObject([{ id: "coverage:src/b.ts", disposition: "accepted", rationale: confirmed.rationale }]);
 });
 
+test("a coverage-prefixed finding recorded before the reservation can still be resolved", () => {
+  const { repo, home } = fixture();
+  const record = recordAt(HEAD, [finding()], "changes_requested");
+  record.findings[0]!.id = "coverage:older-finding";
+  appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00.000Z", id: recordId(record), record }, { home });
+  const settled = run(repo, home, "resolve", "coverage:older-finding", "--as", "fixed");
+  expect(settled.code, settled.stderr).toBe(0);
+  expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", as: "fixed", finding: "coverage:older-finding" });
+});
+
 test("record rejects an authored finding using the coverage id prefix", () => {
   expect(() => parseReviewRecord(reportFor(HEAD, {
     findings: [finding({ id: "coverage:src.b.ts" })], verdict: "changes_requested",

@@ -134,6 +134,14 @@ test("an empty finding list is accepted only with call.ok true", () => {
     .toHaveLength(1);
 });
 
+test("a run record stores the call arev observed, not the reviewer's call field (#136)", () => {
+  const run = { packetId: options.packet.id, host: "codex", model: "m", implementer: "claude", sameFamilyFallback: false };
+  const report = reportFor(HEAD, { findings: [finding()], verdict: "changes_requested", call: { ok: false } });
+  expect(parseReviewRecord(report, { ...options, run }).call).toEqual({ ok: true });
+  expect(parseReviewRecord(reportFor(HEAD, { call: undefined }), { ...options, run }).call).toEqual({ ok: true });
+  expect(parseReviewRecord(report, options).call).toEqual({ ok: false });
+});
+
 test("unknown fields, accessors, proxies and inherited keys are refused without running them", () => {
   let executed = false;
   const accessor = Object.defineProperty(reportFor(HEAD), "verdict", { enumerable: true, get() { executed = true; return "approved"; } });

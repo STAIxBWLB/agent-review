@@ -280,6 +280,9 @@ installed reviewer explicitly.
 
 Supported reviewers submit one validated report over the scoped MCP stdio
 channel. The runner records the staged report after it verifies the checkout.
+The record's `call` is the outcome the runner observed: it records only after
+the reviewer exits 0 within the timeout with a report it can read, so a run
+record always has `call.ok` true and ignores the reviewer's own `call` field.
 Codex waits for the run-scoped server and pre-approves only its four review
 tools. Its global approval policy and read-only sandbox still apply. A
 server startup failure stops the Codex run.

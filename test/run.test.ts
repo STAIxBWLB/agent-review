@@ -431,6 +431,11 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   expect(prompt.split("\n").some(line => line.startsWith("PR CI"))).toBe(false);
   expect(prompt).toContain("exactly one fenced json block");
   expect(prompt).toContain("coverage.reviewed entry must be a string");
+  // Issues #135 and #136.
+  expect(promptLines[checkoutLine + 3]).toStartWith("Check the acceptance criteria the change claims, then look for defects they do not name.");
+  expect(prompt).toContain("Leave call as in the example: arev records the call outcome it observed.");
+  expect(prompt).toContain("List each unit you could not review in coverage.skipped with the reason.");
+  expect(prompt).not.toContain("Set verdict, findings and call");
   const fence = String.fromCharCode(96).repeat(3);
   const sections = prompt.split(fence);
   expect(sections).toHaveLength(3);

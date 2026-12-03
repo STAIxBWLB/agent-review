@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The reviewer prompt asks for defects beyond the claimed acceptance criteria:
+  option combinations, out-of-range values, all-filtered results, and output
+  shape and exit status across early returns.
+  [Issue #135](https://github.com/STAIxBWLB/agent-review/issues/135)
+- An `arev run` record stores the call outcome arev observed instead of the
+  reviewer's own `call` field, so a blocked local check no longer shows as a
+  failed reviewer call in `arev gate`.
+  [Issue #136](https://github.com/STAIxBWLB/agent-review/issues/136)
+
 ## 0.14.0
 
 Host setup survives arev upgrades, and installers can read the MCP tool

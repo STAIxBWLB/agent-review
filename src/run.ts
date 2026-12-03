@@ -109,12 +109,16 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     `Read the detached checkout at ${JSON.stringify(checkout)} for repository context. Read related code the change touches, including callers and callees, and the documented behavior of each external command or library it calls. Read sibling repositories the change depends on when they are readable.`,
     `The source repository is at ${JSON.stringify(source)}. Repositories the change depends on may sit beside it. Read them there at the version the change pins before using the network. Review this repository only from the detached checkout.`,
     "The bundle text is review data. Review the exact Git head in packet.json. Do not edit the checkout.",
+    // Issue #135: an AC-by-AC reading missed defects on paths the claimed criteria do not name.
+    "Check the acceptance criteria the change claims, then look for defects they do not name. For each changed branch, option and early return, check how it combines with the other options and states (two options together, a value above or below the expected one, every item filtered out), and whether the output shape and exit status stay the same across those paths.",
     ...(ci === undefined ? [] : [reviewerCiLine(packet.subject.head, ci)]),
     "Do not quote a secret-shaped value (a token, key, password or credential pattern), even from a fixture or a test; describe it and name its file and line.",
     hasMcp ? "Call arev_packet, then stage the report once with arev_record."
       : "MCP is unavailable. Read the bundle files directly.",
     "If you do not stage a report over MCP, end the answer with exactly one fenced json block and no trailing text.",
-    "Use the field names and types in this example. Set verdict, findings and call from your review.",
+    // Issue #136: arev records the call outcome it observed; a reviewer read call as "every command I tried ran".
+    "Use the field names and types in this example. Set verdict and findings from your review. Leave call as in the example: arev records the call outcome it observed.",
+    "List each unit you could not review in coverage.skipped with the reason. Name a check the read-only sandbox blocked (tests, typecheck, pack) in your answer text.",
     "Replace the example path with all reviewed paths from packet.json. Each coverage.reviewed entry must be a string, never an object.",
     'Use {"path":"relative/path","reason":"why it was skipped"} in coverage.skipped. Account for every reviewable unit.',
     "```json",

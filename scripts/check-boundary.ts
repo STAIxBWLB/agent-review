@@ -16,6 +16,7 @@ const extensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs"
 export function checkBoundary(directory: string): string[] {
   const root = realpathSync(directory);
   const failures: string[] = [];
+  const imports = new Map<string, Set<string>>();
   const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
   const declared = manifest.dependencies ?? {};
   if (Object.keys(declared).length !== Object.keys(dependencies).length ||
@@ -27,6 +28,8 @@ export function checkBoundary(directory: string): string[] {
   }
 
   function checkFile(path: string): void {
+    const targets = new Set<string>();
+    imports.set(relative(root, path), targets);
     const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
 
     function checkImport(
@@ -54,7 +57,10 @@ export function checkBoundary(directory: string): string[] {
           const rel = relative(root, target);
           const runtimeFile = extensions.has(extname(target)) &&
             (rel.startsWith("src/") || rel.startsWith("bin/"));
-          if ((runtimeFile || rel === "package.json") && lstatSync(target).isFile()) return;
+          if ((runtimeFile || rel === "package.json") && lstatSync(target).isFile()) {
+            if (runtimeFile) targets.add(rel);
+            return;
+          }
         } catch {
           // Missing targets and targets outside the runtime tree get the same repair hint.
         }
@@ -123,6 +129,19 @@ export function checkBoundary(directory: string): string[] {
 
   walk(resolve(root, "src"));
   walk(resolve(root, "bin"));
+  const cliModules = new Set(["src/cli.ts", "src/mcp.ts", "src/run.ts", "src/setup.ts", "src/packet-cli.ts"]);
+  const visited = new Set<string>();
+  function checkCore(path: string, chain: string[]): void {
+    if (visited.has(path)) return;
+    visited.add(path);
+    const next = [...chain, path];
+    if (cliModules.has(path)) {
+      failures.push(`Core dependency reaches a CLI module: ${next.join(" -> ")}`);
+      return;
+    }
+    for (const target of imports.get(path) ?? []) checkCore(target, next);
+  }
+  checkCore("src/core.ts", []);
   return failures;
 }
 

@@ -4,27 +4,13 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { writePacketCopy } from "./copies.ts";
 import { deniedReportPath } from "./deny.ts";
-import { Refusal, appendEvent, comparablePath, type DocumentSourceLabel, type LedgerEvent } from "./ledger.ts";
-import { buildPacket, packetBrief, packetResult, repositoryPath, type PacketBuildOptions, type PacketBundle, type PacketRequest } from "./packet.ts";
-import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
+import { Refusal, comparablePath, type DocumentSourceLabel } from "./ledger.ts";
+import { appendPacketEvent, buildPacket, packetSettings, PacketUsageError, packetBrief, packetResult, repositoryPath, type PacketBuildOptions, type PacketBundle, type PacketRequest } from "./packet.ts";
+import type { ReviewMdSettings } from "./review-md.ts";
 import { commitOid, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
 import { readRules, renderRules } from "./rules.ts";
 
-/** Read the settings for the authoritative tree the packet uses. */
-export function packetSettings(cwd: string, bundle: PacketBundle): ReviewMdSettings {
-  const { subject } = bundle.packet;
-  if (subject.kind === "file-set" && subject.commit === undefined) return parseReviewMd([]);
-  return parseReviewMd(readRules(repositoryRoot(cwd), subject.mergeBase, []).rules);
-}
-
-export function appendPacketEvent(
-  cwd: string, bundle: PacketBundle, settings: ReviewMdSettings, copy?: Extract<LedgerEvent, { type: "packet" }>["copy"],
-): void {
-  appendEvent(cwd, { v: 1, type: "packet", at: new Date().toISOString(), packet: bundle.packet,
-    review: { advisory_cap: settings.advisoryCap }, ...(copy === undefined ? {} : { copy }) });
-}
-
-export class PacketUsageError extends Error {}
+export { appendPacketEvent, packetSettings, PacketUsageError } from "./packet.ts";
 
 /** A refusal whose own next step is the fix, printed as it stands rather than behind this command's help. */
 function refuse(error: Refusal): number {

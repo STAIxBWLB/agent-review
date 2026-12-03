@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+import * as core from "@staix/agent-review/core";
+import { fixture } from "./packet-fixture.ts";
+
+test("the core runtime exports match contract 1.0.0", () => {
+  expect(core.CORE_CONTRACT).toBe("1.0.0");
+  expect(Object.keys(core).sort()).toEqual([
+    "CORE_CONTRACT", "COVERAGE_PREFIX", "DEFAULT_MAX_NITS", "HOST_ORDER", "Refusal", "ReviewAnchorError",
+    "anchorStatus", "appendPacketEvent", "blocksApproval", "buildPacket", "chooseHost", "coverageGap",
+    "coverageState", "findingFollowUps", "findingHead", "findingTally", "findingsForHead", "frame",
+    "gateReport", "ledgerPath", "packetBrief", "packetSettings", "parseReviewAnchor", "parseReviewFindings",
+    "parseReviewRecord", "positionalFindingId", "readLedger", "recordId", "recordReview", "resolveFinding",
+    "reviewAnchorContractProblems", "reviewAnchorErrorMessage", "reviewHome", "reviewProjectId",
+    "reviewThreadContractProblems", "reviewThreadsContractProblems", "safeCopyText", "sanitize",
+  ].sort());
+});
+
+test("the package exports the shared anchor fixture", () => {
+  expect(import.meta.resolve("@staix/agent-review/fixtures/review-cases.json")).toBe(
+    new URL("../fixtures/review/cases.json", import.meta.url).href,
+  );
+});
+
+test("core records a blocking finding and gates the head after resolution", () => {
+  const { dir, home, git, write } = fixture();
+  write("REVIEW.md", "# Review rules\n");
+  git("add", "REVIEW.md");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", base);
+  write("feature.ts", "export const ready = true;\n");
+  git("add", "feature.ts");
+  git("commit", "-qm", "feature");
+  const head = git("rev-parse", "HEAD").trim();
+
+  const previous = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = home;
+  try {
+    const bundle = core.buildPacket(dir, { kind: "range", base, head });
+    core.appendPacketEvent(dir, bundle, core.packetSettings(dir, bundle));
+    const finding = "bugs:feature-validation";
+    core.recordReview(dir, {
+      v: 1,
+      packet: { id: bundle.packet.id, subject: { head } },
+      reviewer: { id: "fixture-reviewer", modelFamily: "fixture-reviewer", started: "self",
+        implementer: "fixture-author", sameFamilyFallback: false },
+      coverage: { reviewed: ["feature.ts"], skipped: [] },
+      findings: [{ id: finding, term: "bugs", severity: "blocking", disposition: "open", origin: "introduced",
+        text: "Verify the feature readiness check." }],
+      verdict: "changes_requested",
+      call: { ok: true },
+    }, { label: "fixture" });
+
+    expect(core.gateReport(dir, { head })).toMatchObject({
+      ok: false, open: [`blocking findings are open: ${finding}`],
+    });
+    core.resolveFinding(dir, finding, { as: "fixed", evidence: ["feature.ts:1"], head, person: false });
+    expect(core.gateReport(dir, { head })).toMatchObject({ ok: true, open: [] });
+  } finally {
+    if (previous === undefined) delete process.env.AGENTHUB_HOME;
+    else process.env.AGENTHUB_HOME = previous;
+  }
+});

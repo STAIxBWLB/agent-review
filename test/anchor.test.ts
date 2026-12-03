@@ -5,7 +5,7 @@ import { anchorStatus, parseReviewAnchor, reviewAnchorContractProblems, reviewAn
 
 type FixtureCase = { name: string; field?: string; value?: unknown; repeat?: { count: number; of: unknown; idPrefix: string } };
 type SharedFixture = { version: number; anchors: { valid: FixtureCase[]; invalid: FixtureCase[] }; threads: { valid: FixtureCase[]; invalid: FixtureCase[]; lists: { invalid: FixtureCase[] } }; contentHash: { name: string; text?: string; raw?: string; projected?: string; sha256: string; rawSha256?: string }[] };
-const shared = JSON.parse(readFileSync(new URL("./fixtures/review/cases.json", import.meta.url), "utf8")) as SharedFixture;
+const shared = JSON.parse(readFileSync(new URL("../fixtures/review/cases.json", import.meta.url), "utf8")) as SharedFixture;
 function expand(value: unknown): unknown {
   if (typeof value === "string") { const match = /^<(\d+) x (.)>$/.exec(value); return match ? match[2]!.repeat(Number(match[1])) : value; }
   if (Array.isArray(value)) return value.map(expand);

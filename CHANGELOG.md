@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Export the library API at `@staix/agent-review/core` with `CORE_CONTRACT = "1.0.0"`.
+  Ship the shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
+  [Issue #147](https://github.com/STAIxBWLB/agent-review/issues/147)
+
 ## 0.16.0
 
 The gate blocks skipped review units until a person accepts them, and resolve

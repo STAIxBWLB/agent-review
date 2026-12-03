@@ -196,6 +196,37 @@ The command reads no repository and writes no ledger.
 run, `next` with the same instruction the lines carry. When no host can run it
 exits nonzero either way.
 
+## Library core
+
+Import the library from `@staix/agent-review/core`. The package also ships the
+shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
+
+`CORE_CONTRACT` is `"1.0.0"`, versioned independently of the package. Adding an
+export requires a contract minor bump. Removing or renaming an export or
+changing its behavior requires a contract major bump and a changelog Upgrade note.
+
+- Findings: `parseReviewFindings`, `blocksApproval`, `findingsForHead`, `findingTally`,
+  `findingFollowUps`, `findingHead`, `positionalFindingId`, `DEFAULT_MAX_NITS`.
+  Types: `ReviewFinding`, `ReviewFindingSet`, `FindingContract`, `FindingBoundary`, `ReviewFindingTally`.
+- Anchors: `parseReviewAnchor`, `anchorStatus`, `reviewAnchorContractProblems`,
+  `reviewThreadContractProblems`, `reviewThreadsContractProblems`, `ReviewAnchorError`,
+  `reviewAnchorErrorMessage`. Types: `ReviewAnchor`, `ReviewSelector`, `ReviewThread`,
+  `ReviewMaterial`, `ReviewAnchorStatus`.
+- Framing: `frame`, `sanitize`, `safeCopyText`.
+- Packets: `buildPacket`, `packetBrief`, `coverageGap`, `appendPacketEvent`, `packetSettings`.
+  Types: `PacketRequest`, `PacketBuildOptions`, `PacketBundle`, `ReviewPacket`,
+  `PacketSubject`, `PacketUnit`, `PacketExcluded`.
+- Ledger and records: `recordReview`, `parseReviewRecord`, `resolveFinding`, `coverageState`,
+  `readLedger`, `ledgerPath`, `reviewHome`, `reviewProjectId`, `recordId`,
+  `Refusal`, `COVERAGE_PREFIX`. Types: `ReviewRecordV1`, `RecordFinding`, `FindingDisposition`,
+  `FindingOrigin`, `LedgerEvent`.
+- Gate: `gateReport` and type `GateResult`.
+- Hosts: `chooseHost`, `HOST_ORDER` and type `HostChoice`.
+
+Callers own authority. Pass `person: true` to `resolveFinding` only for an
+authenticated person's action. The CLI uses the terminal for that decision,
+and the console plugin uses an authenticated action through `resolveFindingAt`.
+
 ## Import and export
 
 Build a packet for the reviewed head before importing a report. Supply the

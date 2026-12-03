@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 
-const rootFiles = new Set(["package.json", "README.md", "LICENSE"]);
+const rootFiles = new Set(["package.json", "README.md", "LICENSE", "fixtures/review/cases.json"]);
 const directories = ["bin/", "src/", "skills/"];
 
 export function manifestPaths(raw: string): string[] {
@@ -39,8 +39,8 @@ if (import.meta.main) {
   for (const path of unexpected) {
     console.error(`Unexpected npm package file ${JSON.stringify(path)}. Remove it from package.json's files list.`);
   }
-  const missing = ["src/ui/plugin.ts", "src/ui/panel.js"].filter(path => !paths.includes(path));
-  for (const path of missing) console.error(`Missing npm package file ${path}. Include the console plugin and panel in package.json's files list.`);
+  const missing = ["src/ui/plugin.ts", "src/ui/panel.js", "fixtures/review/cases.json"].filter(path => !paths.includes(path));
+  for (const path of missing) console.error(`Missing npm package file ${path}. Check package.json's files list.`);
   if (unexpected.length > 0 || missing.length > 0) process.exit(1);
   console.log(`npm package files: OK (${paths.length} files)`);
 }

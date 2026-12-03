@@ -25,7 +25,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -162,7 +162,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     if (mode === "invalid") { console.log("unparseable fixture"); process.exit(0); }
     const reviewer = { id: "untrusted-name", modelFamily: "untrusted-family", started: "self", sameFamilyFallback: false };
     const coverage = { reviewed: packet.units.map(unit => unit.path), skipped: [] };
-    const call = mode === "call-false" ? { ok: false } : { ok: true };
+    const call = mode === "call-false" || mode === "brief-call-false" ? { ok: false } : { ok: true };
     if (mode === "mcp" || mode === "mcp-dirty" || mode === "mcp-failed") {
       const config = Object.fromEntries(process.argv.filter(arg => arg.startsWith("mcp_servers.arev."))
         .map(arg => [arg.slice(0, arg.indexOf("=")), JSON.parse(arg.slice(arg.indexOf("=") + 1))]));
@@ -224,7 +224,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           disposition: "open", origin: "introduced", text: "prefix " + "ghp_" + "f".repeat(36) }] }, null, 2));
       process.exit(0);
     }
-    if (mode === "brief") {
+    if (mode === "brief" || mode === "brief-call-false") {
       console.log((host === "kimi" ? "• " : "") + fence + "json\\n" + JSON.stringify({ head: packet.subject.head, base: packet.subject.base,
         packet_id: packet.id, reviewer, coverage, call }) + "\\n" + fence + "\\n## Findings\\nP0: None.\\nP1: None.\\nP2: None.\\nP3: None.");
     } else {
@@ -303,6 +303,16 @@ test("free text falls back to brief import with the trusted run attestation", ()
     record: { reviewer: { started: "run", id: "codex", model: "fixture-model", implementer: "qwen" } },
     source: { format: "brief" },
   });
+});
+
+test("a brief imported by arev run stores the observed call, not the reviewer's (#136)", () => {
+  const { cli, dir, home, out } = reviewer("brief-call-false");
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
+    record: { call: { ok: true }, verdict: "approved" }, source: { format: "brief" } });
+  const gate = cli("gate");
+  expect(gate.stdout + gate.stderr).not.toContain("call failed");
 });
 
 test("invalid reviewer output stays on disk without a review record", () => {
@@ -442,9 +452,9 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   expect(prompt).toContain("exactly one fenced json block");
   expect(prompt).toContain("coverage.reviewed entry must be a string");
   // Issues #135 and #136.
-  expect(promptLines[checkoutLine + 3]).toStartWith("Check the acceptance criteria the change claims, then look for defects they do not name.");
-  expect(prompt).toContain("Leave call as in the example: arev records the call outcome it observed.");
-  expect(prompt).toContain("List each unit you could not review in coverage.skipped with the reason.");
+  expect(promptLines[checkoutLine + 3]).toBe("Check the acceptance criteria the change claims, then look for defects they do not name. For each changed branch, option and early return, check how it combines with the other options and states (two options together, a value above or below the expected one, every item filtered out), and whether the output shape and exit status stay the same across those paths.");
+  expect(promptLines).toContain("Use the field names and types in this example. Set verdict and findings from your review. Leave call as in the example: arev records the call outcome it observed.");
+  expect(promptLines).toContain("List each unit you could not review in coverage.skipped with the reason. Name a check the read-only sandbox blocked (tests, typecheck, pack) in your answer text.");
   expect(prompt).not.toContain("Set verdict, findings and call");
   const fence = String.fromCharCode(96).repeat(3);
   const sections = prompt.split(fence);

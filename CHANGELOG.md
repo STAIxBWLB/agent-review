@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Pin finding resolutions to the latest record with `arev resolve --record`
+  or the equivalent MCP argument. Stale record selectors leave the ledger unchanged.
+  [Issue #142](https://github.com/STAIxBWLB/agent-review/issues/142)
+- Use `arev export --record` with Markdown and hub exports to select an exact
+  review record.
+  [Issue #143](https://github.com/STAIxBWLB/agent-review/issues/143)
+
 ## 0.15.0
 
 Reviewers started by `arev run` look past the claimed acceptance criteria,

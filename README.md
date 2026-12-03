@@ -150,7 +150,10 @@ verified by `ares lit verify`. The ledger stores its identifier and hashes of
 the reference and optional passage. `arev show` and `arev evidence list` show
 `needs_evidence` before attachment and `evidence_attached` after attachment.
 An open unsupported claim blocks the gate at any severity until the reviewer
-records a disposition with `arev resolve`.
+records a disposition with `arev resolve`. Pass `--record ID` (or `record` in
+MCP) to require the latest record at the selected head and PR to match the
+full ID or a unique prefix of at least eight hex characters. Get the record
+ID from `arev show --json`.
 
 For a local file-set check, pass the packet's content head to
 `arev gate --head SHA`. GitHub status posting requires a branch review.
@@ -200,6 +203,9 @@ head and base.
 - A JSON brief can wrap original `hub_review` arguments under the
   `hub_review` key. `arev export --to hub` reproduces those arguments and
   reflects subsequent finding resolutions.
+- For any export target, `--record ID` selects one record by full ID or a
+  unique prefix of at least eight hex characters, scoped by any head or PR
+  selector. Explicit exports use that record's findings and later dispositions.
 - `arev export --to markdown` prints the recorded review and finding lifecycle.
 
 - `arev export --to ares [--head SHA] [--pr N|none] [--record ID]` emits one

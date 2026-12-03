@@ -835,9 +835,26 @@ export function recordCommand(cwd: string, args: readonly string[]): number {
   }
 }
 
+export const RECORD_SELECTOR = /^[a-f0-9]{8,64}$/i;
+
+export function matchingReviewRecords(
+  events: readonly LedgerEvent[], selector: string, head?: string, pr?: ThreadSelector,
+): Extract<LedgerEvent, { type: "record" }>[] {
+  const prefix = selector.toLowerCase();
+  const matches = new Map<string, Extract<LedgerEvent, { type: "record" }>>();
+  for (const event of events) {
+    if (event.type !== "record" || !event.id.startsWith(prefix)) continue;
+    const subject = event.record.packet.subject;
+    if (head !== undefined && subject.head !== head) continue;
+    if (pr !== undefined && subject.pr !== (pr === "none" ? undefined : pr)) continue;
+    matches.set(event.id, event);
+  }
+  return [...matches.values()];
+}
+
 interface ResolveOptions {
   as: "fixed" | "false_positive" | "accepted"; evidence?: readonly string[];
-  rationale?: string; head?: string; pr?: ThreadSelector; person: boolean;
+  rationale?: string; head?: string; pr?: ThreadSelector; record?: string; person: boolean;
 }
 
 /** Append a disposition using the CLI's repository and terminal authority. */
@@ -847,7 +864,7 @@ export function resolveFinding(cwd: string, id: string, options: ResolveOptions)
 }
 
 /** The console supplies a confirmed, authenticated person and an exact ledger snapshot. */
-export function resolveFindingAt(file: string, id: string, options: Omit<ResolveOptions, "person" | "head"> & {
+export function resolveFindingAt(file: string, id: string, options: Omit<ResolveOptions, "person" | "head" | "record"> & {
   home: string; head: string; actor: string; confirmed: true; revision: string;
 }) {
   if (options.confirmed !== true || !options.actor?.trim() || secretShaped(options.actor)) {
@@ -896,6 +913,21 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
   // more than one. The resolve states it on the event, and it refuses an id that thread never reported, so one PR's
   // resolve cannot settle another PR's finding.
   const thread = threadAtHead(events, head, pr);
+  if (options.record !== undefined) {
+    if (!RECORD_SELECTOR.test(options.record)) {
+      throw new Refusal("Invalid record id. Supply at least 8 hexadecimal characters.", "run arev show --json to get the record id");
+    }
+    const latest = events.findLast((event): event is Extract<LedgerEvent, { type: "record" }> =>
+      event.type === "record" && event.record.packet.subject.head === head &&
+      threadOf(event.record.packet.subject) === thread);
+    const matches = matchingReviewRecords(events, options.record, head, thread ?? "none");
+    const next = "run arev show --json for the selected head and PR, then retry with its record id";
+    if (latest === undefined) throw new Refusal("No review record exists for the selected head and PR.", next);
+    if (matches.length !== 1 || matches[0]?.id !== latest.id) {
+      const cause = matches.length > 1 ? "The record prefix is ambiguous" : "The requested record is not the latest";
+      throw new Refusal(`${cause}; the latest record is ${shown(latest.id)}`, next);
+    }
+  }
   const reports = (event: LedgerEvent): boolean =>
     event.type === "record" && event.record.findings.some(finding => finding.id === id)
     && inThread(threadOf(event.record.packet.subject), event.record.packet.subject.head, thread, head);
@@ -916,10 +948,10 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
     ...(rationale === undefined ? {} : { rationale }) };
 }
 
-/** `arev resolve <finding-id> --as fixed|false_positive|accepted [--evidence REF]... [--rationale TEXT] [--head SHA] [--pr N|none] [--json]`. */
+/** `arev resolve <finding-id> --as fixed|false_positive|accepted [--evidence REF]... [--rationale TEXT] [--head SHA] [--pr N|none] [--record ID] [--json]`. */
 export function resolveCommand(cwd: string, args: readonly string[]): number {
-  const parsed = parseArgs(args, { value: ["--as", "--evidence", "--rationale", "--head", "--pr"], boolean: ["--json"] });
-  if (!parsed) return usageError("resolve takes one finding id and --as fixed|false_positive|accepted, with --evidence, --rationale, --head or --pr");
+  const parsed = parseArgs(args, { value: ["--as", "--evidence", "--rationale", "--head", "--pr", "--record"], boolean: ["--json"] });
+  if (!parsed) return usageError("resolve takes one finding id and --as fixed|false_positive|accepted, with --evidence, --rationale, --head, --pr or --record");
   if (parsed.positionals.length !== 1) return usageError(`resolve takes exactly one finding id (got ${parsed.positionals.length})`);
   const id = parsed.positionals[0]!;
   const as = parsed.flags["--as"]?.at(-1);
@@ -929,12 +961,17 @@ export function resolveCommand(cwd: string, args: readonly string[]): number {
   const pr: ThreadSelector | undefined = prFlag === undefined ? undefined : prFlag === "none" ? "none" : Number(prFlag);
   const headFlag = parsed.flags["--head"]?.at(-1);
   if (headFlag !== undefined && !COMMITISH.test(headFlag)) return usageError("--head must be a commit SHA: 4 to 64 hexadecimal characters");
+  const recordFlags = parsed.flags["--record"];
+  const record = recordFlags?.[0];
+  if (recordFlags && (recordFlags.length !== 1 || !RECORD_SELECTOR.test(record ?? ""))) {
+    return usageError("Pass one full record id or at least 8 hexadecimal characters to --record.");
+  }
   try {
     const rationale = parsed.flags["--rationale"]?.at(-1);
     const outcome = resolveFinding(cwd, id, {
       as, person: interactive(), evidence: parsed.flags["--evidence"] ?? [],
       ...(rationale === undefined ? {} : { rationale }), ...(headFlag === undefined ? {} : { head: headFlag }),
-      ...(pr === undefined ? {} : { pr }),
+      ...(pr === undefined ? {} : { pr }), ...(record === undefined ? {} : { record }),
     });
     if (parsed.flags["--json"] !== undefined) console.log(JSON.stringify(outcome, null, 2));
     else console.log(`resolved ${id} as ${as} at ${outcome.head}; next: arev show, then arev gate`);

@@ -2,9 +2,23 @@
 
 ## Unreleased
 
+## 0.17.1
+
+The library core answers `findingsForHead` exactly as agent-hub does, so the
+hub can replace its own copy with the core.
+
 - Preserve the disposition of a settled finding on its original head when a
   later head reports the same finding with a different disposition.
   [Issue #150](https://github.com/STAIxBWLB/agent-review/issues/150)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.17.1`. Bun 1.4.4 or newer is required.
+
+`CORE_CONTRACT` stays `"1.0.0"`: this restores the behaviour that number
+already claims. The CLI, MCP tools and ledger format are unchanged.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.17.0...v0.17.1)
 
 ## 0.17.0
 

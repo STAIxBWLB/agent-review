@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve the disposition of a settled finding on its original head when a
+  later head reports the same finding with a different disposition.
+  [Issue #150](https://github.com/STAIxBWLB/agent-review/issues/150)
+
 ## 0.17.0
 
 Other tools can import arev's review core as a versioned library, starting

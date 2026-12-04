@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ReviewAnchor, ReviewSelector } from "@staix/agent-console/contract";
-const findings = () => import("../src/findings.ts");
+// Run the cases ported from agent-hub against the published core entry point.
+const findings = () => import("@staix/agent-review/core");
 const item = (id = "bugs:one", severity: "important" | "nit" = "important", disposition: "open" | "fixed" | "false_positive" | "accepted" = "open") => ({ id, pass: "bugs" as const, severity, disposition });
 const options = { person: false, maxNits: 5 };
 
@@ -61,6 +62,22 @@ test("same-head findings retain omitted IDs and optional fields while unrelated 
   expect(merged).toEqual([{ ...open, disposition: "fixed" }]);
   expect(findingTally(merged)).toEqual({ important: 1, nit: 0, openImportant: 0, openNit: 0, fixed: 1, falsePositive: 0, accepted: 0 });
   expect(open.disposition).toBe("open");
+});
+
+test.each([
+  [["fixed"], "false_positive", "fixed"],
+  [["open", "fixed"], "false_positive", "fixed"],
+  [["false_positive"], "fixed", "false_positive"],
+] as const)("a settled head keeps its disposition for %j followed by %s", async (earlier, later, expected) => {
+  const { findingsForHead } = await findings();
+  const A = "a".repeat(40), B = "b".repeat(40);
+  const sets = [
+    ...earlier.map(disposition => ({ head: A, items: [item("bugs:x", "important", disposition)] })),
+    { head: B, items: [item("bugs:x", "important", later)] },
+  ];
+  expect(findingsForHead(sets, A)).toEqual([item("bugs:x", "important", expected)]);
+  expect(findingsForHead(sets, B)).toEqual([item("bugs:x", "important", later)]);
+  expect(findingsForHead(sets)).toEqual([]);
 });
 
 test("finding tally contains counts only across every disposition", async () => {

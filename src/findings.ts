@@ -146,8 +146,19 @@ function merged(prior: ReviewFinding | undefined, item: ReviewFinding): ReviewFi
  * Nits belong only to their head bucket, including the explicit undefined bucket.
  * Open Important is an obligation across heads until an explicit disposition resolves its ID globally.
  */
-export function findingsForHead(
+export function findingsForHead(sets: readonly ReviewFindingSet[], head?: string): ReviewFinding[] {
+  return replayFindings(sets, head);
+}
+
+/** Ledger resolution events can update earlier dispositions even after settlement. */
+export function ledgerFindingsForHead(
   sets: readonly ReviewFindingSet[], head?: string, includeSettled = false,
+): ReviewFinding[] {
+  return replayFindings(sets, head, includeSettled);
+}
+
+function replayFindings(
+  sets: readonly ReviewFindingSet[], head: string | undefined, includeLedgerSettlements?: boolean,
 ): ReviewFinding[] {
   interface Entry { item: ReviewFinding; order: number }
   const current = new Map<string, Entry>(), important = new Map<string, Entry>();
@@ -169,8 +180,9 @@ export function findingsForHead(
       const seen = current.get(key);
       // Settling on B also settles older A when A is queried again. A later new nit/open remains a head-local nit.
       if (seen && seen.order <= entry.order) {
-        if (includeSettled || seen.item.disposition !== "open") current.set(key, entry);
-        else current.delete(key);
+        if (includeLedgerSettlements === true ||
+            (includeLedgerSettlements === false && seen.item.disposition !== "open")) current.set(key, entry);
+        else if (seen.item.disposition === "open") current.delete(key);
       }
     }
   }

@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { types } from "node:util";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "./anchor.ts";
-import { blocksApproval, findingTally, findingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
+import { blocksApproval, findingTally, ledgerFindingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
 import { deniedReportPath } from "./deny.ts";
 import { sanitize } from "./frame.ts";
 import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
@@ -695,7 +695,7 @@ export function ledgerEventsView(
     }
   }
 
-  const effective = findingsForHead(sets, target, options.includeSettled);
+  const effective = ledgerFindingsForHead(sets, target, options.includeSettled);
   const findings = effective.map(finding => {
     // The lifecycle merges a carried id across every record, so its path and anchor can describe a later head than the
     // one shown. Path, anchor and text all come from the last record at or before this head, like the evidence beside
@@ -734,7 +734,7 @@ export function ledgerEventsView(
   if (recordedPacket && [...shownRecord.values()].some(finding => finding.kind === "unsupported-claim")) {
     const attached = new Set(events.flatMap(event => event.type === "evidence.attached" &&
       event.packetId === packetId && event.head === target ? [event.findingId] : []));
-    const claims = options.includeSettled ? effective : findingsForHead(sets, target, true);
+    const claims = options.includeSettled ? effective : ledgerFindingsForHead(sets, target, true);
     for (const { id, disposition } of claims) {
       if (shownRecord.get(id)?.kind !== "unsupported-claim") continue;
       evidenceStates.push({ findingId: id, status: disposition === "open"

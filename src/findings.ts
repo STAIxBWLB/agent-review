@@ -147,18 +147,24 @@ function merged(prior: ReviewFinding | undefined, item: ReviewFinding): ReviewFi
  * Open Important is an obligation across heads until an explicit disposition resolves its ID globally.
  */
 export function findingsForHead(sets: readonly ReviewFindingSet[], head?: string): ReviewFinding[] {
-  return replayFindings(sets, head);
+  return replayFindings(sets, head, "hub");
 }
 
 /** Ledger resolution events can update earlier dispositions even after settlement. */
 export function ledgerFindingsForHead(
   sets: readonly ReviewFindingSet[], head?: string, includeSettled = false,
 ): ReviewFinding[] {
-  return replayFindings(sets, head, includeSettled);
+  return replayFindings(sets, head, includeSettled ? "ledger-settled" : "ledger");
 }
 
+/**
+ * How a later disposition treats the queried head's earlier entry: an open entry is dropped in "hub" and "ledger";
+ * a settled one is kept in "hub" (agent-hub parity, #150) and replaced in "ledger"; "ledger-settled" replaces either.
+ */
+type ReplayMode = "hub" | "ledger" | "ledger-settled";
+
 function replayFindings(
-  sets: readonly ReviewFindingSet[], head: string | undefined, includeLedgerSettlements?: boolean,
+  sets: readonly ReviewFindingSet[], head: string | undefined, mode: ReplayMode,
 ): ReviewFinding[] {
   interface Entry { item: ReviewFinding; order: number }
   const current = new Map<string, Entry>(), important = new Map<string, Entry>();
@@ -180,8 +186,7 @@ function replayFindings(
       const seen = current.get(key);
       // Settling on B also settles older A when A is queried again. A later new nit/open remains a head-local nit.
       if (seen && seen.order <= entry.order) {
-        if (includeLedgerSettlements === true ||
-            (includeLedgerSettlements === false && seen.item.disposition !== "open")) current.set(key, entry);
+        if (mode === "ledger-settled" || (mode === "ledger" && seen.item.disposition !== "open")) current.set(key, entry);
         else if (seen.item.disposition === "open") current.delete(key);
       }
     }

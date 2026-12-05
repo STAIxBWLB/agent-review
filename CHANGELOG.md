@@ -2,9 +2,22 @@
 
 ## Unreleased
 
+## 0.17.2
+
+A `--pr` refusal at a checkout outside the PR now points to the head that was
+reviewed.
+
 - When a PR review is recorded at a different head, point to that head in the
   refusal instead of suggesting a new review at the current checkout.
   [Issue #154](https://github.com/STAIxBWLB/agent-review/issues/154)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.17.2`. Bun 1.4.4 or newer is required.
+
+`CORE_CONTRACT` stays `"1.0.0"`. The CLI, MCP tools and ledger format are unchanged.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.17.1...v0.17.2)
 
 ## 0.17.1
 

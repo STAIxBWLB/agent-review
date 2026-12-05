@@ -529,10 +529,15 @@ function withReviewLedger<T>(file: string, home: string, flags: number, use: (fd
   }
 }
 
+/** Open a contained ledger for a read without acquiring the write lock. */
+export function withLedgerReaderAt<T>(file: string, home: string, use: (fd: number) => T): T {
+  return withReviewLedger(file, home, constants.O_RDONLY, use);
+}
+
 const ledgerRevision = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 
 export function readLedgerSnapshotAt(file: string, { home }: { home: string }) {
-  return withReviewLedger(file, home, constants.O_RDONLY, fd => {
+  return withLedgerReaderAt(file, home, fd => {
     const bytes = readFileSync(fd);
     return { events: ledgerEvents(bytes.toString("utf8"), "Inspect the selected project ledger."),
       revision: ledgerRevision(bytes) };

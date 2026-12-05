@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Export review records and dispositions as read-only JSONL across project
+  ledgers, with a resumable cursor and opt-in screened finding text.
+  [Issue #166](https://github.com/STAIxBWLB/agent-review/issues/166)
+
 ## 0.17.3
 
 agent-review now uses the same `@staix/cli-output` version as agent-hub and

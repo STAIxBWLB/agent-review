@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
+import { exportLedgerJsonl } from "./export-ledger.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
@@ -236,20 +237,34 @@ function renderMarkdown(record: ReviewRecordV1, view: Pick<ReviewView, "record" 
 }
 
 export function exportCommand(cwd: string, args: readonly string[]): void {
-  const usage = "Choose arev export --to hub|markdown|ares [--head SHA] [--pr N|none] [--record ID].";
+  const usage = "Choose arev export --to hub|markdown|ares [--head SHA] [--pr N|none] [--record ID] or arev export --to jsonl (--all | --project ID) [--cursor C] [--limit N] [--with-text].";
   let parsed;
   try {
     parsed = parseArgs({ args: [...args], allowPositionals: true, tokens: true,
-      options: { to: { type: "string" }, head: { type: "string" }, pr: { type: "string" }, record: { type: "string" } } });
+      options: { to: { type: "string" }, head: { type: "string" }, pr: { type: "string" }, record: { type: "string" },
+        all: { type: "boolean" }, project: { type: "string" }, cursor: { type: "string" }, limit: { type: "string" },
+        "with-text": { type: "boolean" } } });
   } catch {
     throw new PacketUsageError(usage);
   }
   const { values, positionals, tokens } = parsed;
   const flags = tokens.filter(token => token.kind === "option").map(token => token.name);
-  if ((values.to !== "hub" && values.to !== "markdown" && values.to !== "ares") || positionals.length !== 0 ||
-      flags.length !== new Set(flags).size) {
-    throw new PacketUsageError(usage);
+  if (positionals.length !== 0 || flags.length !== new Set(flags).size) throw new PacketUsageError(usage);
+  const { to, all, project, cursor, limit, "with-text": withText } = values;
+  if (to === "jsonl") {
+    if (Boolean(all) === (project !== undefined) || project === "" ||
+        values.head !== undefined || values.pr !== undefined || values.record !== undefined) {
+      throw new PacketUsageError(usage);
+    }
+    const count = limit === undefined ? 1000 : Number(limit);
+    if (limit !== undefined && (!PR_NUMBER.test(limit) || !Number.isSafeInteger(count))) {
+      throw new PacketUsageError("Pass a positive integer to --limit.");
+    }
+    exportLedgerJsonl({ project, cursor, limit: count, withText: withText === true }, console.log);
+    return;
   }
+  if ((to !== "hub" && to !== "markdown" && to !== "ares") ||
+      [all, project, cursor, limit, withText].some(value => value !== undefined)) throw new PacketUsageError(usage);
   const record = values.record;
   if (record !== undefined && !RECORD_SELECTOR.test(record)) {
     throw new PacketUsageError("Pass a full record id or at least 8 hexadecimal characters to --record.");

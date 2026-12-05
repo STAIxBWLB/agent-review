@@ -2,8 +2,21 @@
 
 ## Unreleased
 
+## 0.17.3
+
+agent-review now uses the same `@staix/cli-output` version as agent-hub and
+agent-mem 0.50.0.
+
 - Pin `@staix/cli-output` to 0.1.6 so agent-hub can resolve the same direct
   version as agent-mem.
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.17.3`. Bun 1.4.4 or newer is required.
+
+`CORE_CONTRACT` stays `"1.0.0"`. The CLI, MCP tools and ledger format are unchanged.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.17.2...v0.17.3)
 
 ## 0.17.2
 

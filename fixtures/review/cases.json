@@ -722,5 +722,9 @@
    "text": "결론\n",
    "sha256": "4489a5f81336d4ba989acef5d24b8f412ce3d55ca4c54e4bfeda3fc7453ab8fb"
   }
+ ],
+ "packetUnits": [
+  { "path": "new-name.md", "status": "R", "oldPath": "old-name.md" },
+  { "path": "copy.js", "status": "C", "oldPath": "source.gen.js" }
  ]
 }

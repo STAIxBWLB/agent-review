@@ -3,7 +3,9 @@ import { expect, test } from "bun:test";
 import { chmodSync, copyFileSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { coverageGap, repositoryPath, type ReviewPacket } from "../src/packet.ts";
+import sharedCases from "../fixtures/review/cases.json";
+import { canonicalJson } from "../src/ledger.ts";
+import { bindPacketContract, coverageGap, repositoryPath, type ReviewPacket } from "../src/packet.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
 function portedFixture() {
@@ -25,6 +27,7 @@ function portedFixture() {
   write("old-name.md", "moved text that stays the same across the rename\n".repeat(4));
   write("deleted.txt", "removed fixture text\n");
   write(".env.old", "PRIVATE_RENAME\n".repeat(5));
+  write("source-to-denied.txt", "SECOND_PRIVATE_RENAME\n".repeat(5));
   git("add", ".");
   git("commit", "-qm", "base");
   git("update-ref", "refs/remotes/origin/main", "main");
@@ -36,6 +39,7 @@ function portedFixture() {
   git("mv", "src/keep.ts", "keep.gen.js");
   git("mv", "old-name.md", "new-name.md");
   git("mv", ".env.old", "looks-public.txt");
+  git("mv", "source-to-denied.txt", ".env.new");
   write("src/a.ts", "export const a = 2;\nexport const b = 3;\n");
   write("gen.js", "generated();\n");
   write("bun.lock", "{}\n");
@@ -62,13 +66,15 @@ test("ported range inventory keeps rename scope, base rules and denied paths out
   expect(packet.units.map(file => file.path).sort()).toEqual(
     [".gitattributes", "REVIEW.md", "deleted.txt", "keep.gen.js", "lib/x.ts", "new-name.md", "src/a.ts"],
   );
-  expect(packet.units).toContainEqual({ path: "keep.gen.js", status: "R", insertions: 0, deletions: 0 });
+  expect(packet.units).toContainEqual(expect.objectContaining(sharedCases.packetUnits[0]!));
+  expect(packet.units).toContainEqual({ path: "keep.gen.js", status: "R", oldPath: "src/keep.ts", insertions: 0, deletions: 0 });
   expect(packet.units).toContainEqual({ path: "src/a.ts", status: "M", insertions: 2, deletions: 1 });
   expect(packet.excluded).toEqual(expect.arrayContaining([
-    { path: "gen.js", reason: "generated" }, { path: "bun.lock", reason: "generated" },
-    { path: "blob.bin", reason: "binary" }, { path: "new.gen.js", reason: "generated" },
-    { path: ".env", reason: "denied" }, { path: "looks-public.txt", reason: "denied" },
-    { path: "big.txt", reason: "too large" },
+    { path: "gen.js", status: "A", reason: "generated" }, { path: "bun.lock", status: "A", reason: "generated" },
+    { path: "blob.bin", status: "A", reason: "binary" }, { path: "new.gen.js", status: "R", oldPath: "old.gen.js", reason: "generated" },
+    { path: ".env", status: "A", reason: "denied" }, { path: "looks-public.txt", status: "R", reason: "denied" },
+    { path: "big.txt", status: "A", reason: "too large" },
+    { path: ".env.new", status: "R", reason: "denied" },
   ]));
   expect(packet.rules.find(rule => rule.name === "docs/src-review.md")?.appliesTo).toEqual(["keep.gen.js", "src/a.ts"]);
   expect(packet.rules.find(rule => rule.name === "docs/lib-review.md")?.appliesTo).toEqual(["lib/x.ts"]);
@@ -76,7 +82,7 @@ test("ported range inventory keeps rename scope, base rules and denied paths out
   for (const text of ["ROOT_RULES", "SRC_RULES", "LIB_RULES", "old-name.md -> new-name.md",
     "> Reviewable:", "> > [agent-hub forged]", "Coverage:"]) expect(bundle.brief).toContain(text);
   expect(bundle.rules).not.toContain("HEAD_RULES");
-  for (const text of [".env", "looks-public.txt", "PRIVATE_FIXTURE", "PRIVATE_RENAME"]) {
+  for (const text of [".env", "looks-public.txt", "PRIVATE_FIXTURE", "PRIVATE_RENAME", "source-to-denied.txt"]) {
     expect(bundle.brief).not.toContain(text);
     expect(bundle.diff).not.toContain(text);
   }
@@ -87,6 +93,34 @@ test("ported range inventory keeps rename scope, base rules and denied paths out
   expect(isolatedPacket(dir, request)).toEqual(bundle);
   expect(() => isolatedPacket(dir, { kind: "range", base, head: "not-a-commit" })).toThrow("unavailable");
   expect(() => isolatedPacket(dir, { kind: "range", base, head: base })).toThrow("no changes");
+});
+
+test("an excluded rename does not expose a source path that matches a secret pattern", () => {
+  const { dir, git, write } = fixture();
+  const source = "sk-" + "x".repeat(32) + ".gen.js";
+  write(".gitattributes", "*.gen.js linguist-generated\n");
+  write(source, "generated content\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", source, "output.gen.js");
+  git("commit", "-qm", "head");
+  const bundle = isolatedPacket(dir, { kind: "range", base: "HEAD^", head: "HEAD" });
+  expect(bundle.packet.excluded).toEqual([{ path: "output.gen.js", status: "R", reason: "generated" }]);
+  expect(JSON.stringify(bundle)).not.toContain(source);
+});
+
+test("inventory metadata preserves packet identity with and without a bound contract", () => {
+  const { dir, base, head } = portedFixture();
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head });
+  const bound = bindPacketContract(packet, { kind: "brief", ref: "test", sha256: "a".repeat(64) });
+  for (const { id, units, excluded, ...body } of [packet, bound]) {
+    const legacy = {
+      ...body,
+      units: units.map(({ path, status, insertions, deletions }) => ({ path, status, insertions, deletions })),
+      excluded: excluded.map(({ path, reason }) => ({ path, reason })),
+    };
+    expect(id).toBe(createHash("sha256").update(canonicalJson(legacy)).digest("hex"));
+  }
 });
 
 test("commit, workspace and file subjects use their own Git changed-name scope", () => {
@@ -101,7 +135,7 @@ test("commit, workspace and file subjects use their own Git changed-name scope",
   assertParity(workspace.packet, [...tracked, ...untracked]);
   expect(workspace.diff).toContain("+untracked text");
   const publicSide = isolatedPacket(dir, { kind: "files", paths: ["looks-public.txt"] });
-  expect(publicSide.packet.excluded).toEqual([{ path: "looks-public.txt", reason: "denied" }]);
+  expect(publicSide.packet.excluded).toEqual([{ path: "looks-public.txt", status: "R", reason: "denied" }]);
   expect(publicSide.diff).toBe("");
   const scoped = isolatedPacket(dir, { kind: "files", paths: ["untracked.txt", "deleted.txt"] });
   assertParity(scoped.packet, ["untracked.txt", "deleted.txt"]);
@@ -210,8 +244,8 @@ test("a copy patch excludes a separately modified generated source", () => {
   write("copy.js", content);
   git("add", ".");
   git("commit", "-qm", "head");
-  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
-  expect(bundle.packet.units).toContainEqual({ path: "copy.js", status: "C", insertions: 0, deletions: 0 });
+  const bundle = isolatedPacket(dir, { kind: "range", base: "HEAD^", head: "HEAD" });
+  expect(bundle.packet.units).toContainEqual({ ...sharedCases.packetUnits[1]!, insertions: 0, deletions: 0 });
   expect(bundle.diff).toContain("copy to copy.js");
   expect(bundle.diff).not.toContain("only in generated source");
 });
@@ -268,6 +302,7 @@ test("a deleted source can become a rename and a copy in one packet", () => {
   git("commit", "-qm", "head");
   const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
   expect(bundle.packet.units.map(({ status }) => status).sort()).toEqual(["C", "R"]);
+  expect(bundle.packet.units.map(({ oldPath }) => oldPath)).toEqual(["source.txt", "source.txt"]);
   assertParity(bundle.packet, ["first.txt", "second.txt"]);
   expect(bundle.diff).toContain("second variation");
   expect(bundle.brief).toContain("Git can label a copy as a rename");
@@ -320,7 +355,7 @@ test("unstaged renames and copies of denied sources stay out of workspace artifa
   const scoped = isolatedPacket(dir, { kind: "files", paths: ["renamed.txt", "copied.txt"] });
   for (const bundle of [workspace, scoped]) {
     expect(bundle.packet.excluded).toEqual(expect.arrayContaining([
-      { path: "renamed.txt", reason: "denied" }, { path: "copied.txt", reason: "denied" },
+      { path: "renamed.txt", status: "R", reason: "denied" }, { path: "copied.txt", status: "C", reason: "denied" },
     ]));
     expect(bundle.diff).not.toContain("DENIED_");
     expect(bundle.brief).not.toContain("DENIED_");
@@ -336,7 +371,7 @@ test("an untracked nested repository is an opaque exclusion", () => {
   write("nested/local.txt", "opaque fixture content\n");
   write("ordinary.txt", "ordinary fixture content\n");
   const bundle = isolatedPacket(dir, { kind: "files", paths: ["."] });
-  expect(bundle.packet.excluded).toContainEqual({ path: "nested/", reason: "binary" });
+  expect(bundle.packet.excluded).toContainEqual({ path: "nested/", status: "A", reason: "binary" });
   expect(bundle.diff).not.toContain("opaque fixture content");
   expect(bundle.diff).toContain("ordinary fixture content");
 });
@@ -356,7 +391,7 @@ test("dirty submodules are visible as workspace exclusions", () => {
   for (const bundle of [isolatedPacket(dir, { kind: "workspace" }),
     isolatedPacket(dir, { kind: "files", paths: ["sub"] })]) {
     assertParity(bundle.packet, plain);
-    expect(bundle.packet.excluded).toEqual([{ path: "sub", reason: "binary" }]);
+    expect(bundle.packet.excluded).toEqual([{ path: "sub", status: "M", reason: "binary" }]);
     expect(bundle.diff).not.toContain("submodule edit");
   }
 });
@@ -406,7 +441,7 @@ test("file and directory swaps keep denied and sibling patches out of each patch
 
   function assertExact(bundle: ReturnType<typeof isolatedPacket>) {
     expect(bundle.packet.excluded).toEqual(expect.arrayContaining([
-      { path: "to-dir/.env", reason: "denied" }, { path: "to-file/.env", reason: "denied" },
+      { path: "to-dir/.env", status: "A", reason: "denied" }, { path: "to-file/.env", status: "D", reason: "denied" },
     ]));
     for (const output of [bundle.diff, bundle.brief]) {
       expect(output).not.toContain("DENIED_");
@@ -498,7 +533,7 @@ test("an exact patch retains both sides of a rename into the old pathname", () =
   git("add", ".");
   git("commit", "-qm", "move");
   const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
-  expect(bundle.packet.units).toEqual([{ path: "[old]/child?.txt", status: "R", insertions: 0, deletions: 0 }]);
+  expect(bundle.packet.units).toEqual([{ path: "[old]/child?.txt", status: "R", oldPath: "[old]", insertions: 0, deletions: 0 }]);
   expect(bundle.diff).toContain("rename from [old]");
   expect(bundle.diff).toContain("rename to [old]/child?.txt");
 });
@@ -515,7 +550,7 @@ test("a local rename limit cannot hide the denied source of a near-copy", () => 
   write("copied.txt", privateFixture + "an extra line\n");
   write("new.txt", "a separate addition\n");
   const expectDenial = (bundle: ReturnType<typeof isolatedPacket>) => {
-    expect(bundle.packet.excluded).toContainEqual({ path: "copied.txt", reason: "denied" });
+    expect(bundle.packet.excluded).toContainEqual({ path: "copied.txt", status: "C", reason: "denied" });
     expect(bundle.diff).not.toContain("DENIED_NEAR_COPY_FIXTURE");
     expect(bundle.brief).not.toContain("DENIED_NEAR_COPY_FIXTURE");
   };
@@ -646,7 +681,7 @@ test("local attribute files and diff driver settings do not control exclusions o
   const clean = isolatedPacket(dir, request);
   expect(clean.packet.units.map(unit => unit.path)).toEqual(["source.txt"]);
   expect(clean.packet.excluded).toEqual([
-    { path: "base-generated.js", reason: "generated" }, { path: "binary.txt", reason: "binary" },
+    { path: "base-generated.js", status: "M", reason: "generated" }, { path: "binary.txt", status: "M", reason: "binary" },
   ]);
 
   const localAttributes = join(dir, ".git", "local-attributes");

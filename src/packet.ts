@@ -56,8 +56,13 @@ export interface PacketSubject {
   pr?: number;
   baseRef?: string;
 }
-export interface PacketUnit { path: string; status: string; insertions: number; deletions: number }
-export interface PacketExcluded { path: string; reason: "generated" | "binary" | "denied" | "too large" }
+export interface PacketUnit { path: string; status: string; insertions: number; deletions: number; oldPath?: string }
+export interface PacketExcluded {
+  path: string;
+  reason: "generated" | "binary" | "denied" | "too large";
+  status: string;
+  oldPath?: string;
+}
 export interface ReviewPacket {
   id: string;
   profile: "code" | "paper" | "rubric" | "document" | "material";
@@ -380,6 +385,13 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/** Packet identity uses the original inventory fields so older ledger packets still rebuild. */
+function packetId(body: Omit<ReviewPacket, "id">): string {
+  const units = body.units.map(({ oldPath: _oldPath, ...unit }) => unit);
+  const excluded = body.excluded.map(({ path, reason }) => ({ path, reason }));
+  return createHash("sha256").update(canonicalJson({ ...body, units, excluded })).digest("hex");
+}
+
 /** Reapply trusted contract metadata during an offline rebuild of a recorded packet. */
 export function bindPacketContract(packet: ReviewPacket, contract: PacketBlock["contract"]): ReviewPacket {
   if (contract === undefined) return packet;
@@ -389,7 +401,7 @@ export function bindPacketContract(packet: ReviewPacket, contract: PacketBlock["
   }
   const { id: _id, ...body } = packet;
   const updated: Omit<ReviewPacket, "id"> = { ...body, contract: { kind, ref, sha256 } };
-  return { id: createHash("sha256").update(canonicalJson(updated)).digest("hex"), ...updated };
+  return { id: packetId(updated), ...updated };
 }
 
 /** Point to the contract only where this output mode actually delivers it. */
@@ -575,7 +587,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     const isSource = role.startsWith("source:");
     if (deniedReportPath(path) || secretShaped(path)) {
       if (isSource) throw new Error("A document source is denied. Select a permitted source.");
-      excluded.push({ path: shown(path), reason: "denied" });
+      excluded.push({ path: shown(path), status: "A", reason: "denied" });
       continue;
     }
     if (path.trim() !== path || Buffer.byteLength(path) > 512 || /[\p{Cc}\p{Cf}\\]/u.test(path)) {
@@ -587,7 +599,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     const actualPath = repositoryPath(root, root, actual);
     if (deniedReportPath(actualPath) || secretShaped(actualPath)) {
       if (isSource) throw new Error("A document source is denied. Select a permitted source.");
-      excluded.push({ path, reason: "denied" });
+      excluded.push({ path, status: "A", reason: "denied" });
       continue;
     }
     const isCandidates = role === "artifact" && path === candidatesPath;
@@ -677,7 +689,7 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
     ...(checklistItems === undefined ? {} : { checklistItems }),
     ...(contract === undefined ? {} : { contract: contract.metadata }),
   };
-  const packet = { id: createHash("sha256").update(canonicalJson(body)).digest("hex"), ...body };
+  const packet = { id: packetId(body), ...body };
   const brief = [
     `Review brief: ${profile} file set ${head}.`,
     ...(commit === undefined ? [] : [`Git context: ${commit}.`]),
@@ -866,39 +878,42 @@ function buildPacketFromIndex(
   let patchBytes = 0;
   for (const group of groups) {
     const path = group.paths.at(-1)!;
+    const { status } = group;
     if (group.paths.some(side => isDenied(side))) {
-      excluded.push({ path, reason: "denied" });
+      excluded.push({ path, status, reason: "denied" });
       continue;
     }
+    const oldPath = status === "R" || status === "C" ? group.paths[0] : undefined;
+    const file = { path, status, ...(oldPath !== undefined && !secretShaped(oldPath) ? { oldPath } : {}) };
     if (group.opaque) {
-      excluded.push({ path, reason: "binary" });
+      excluded.push({ ...file, reason: "binary" });
       continue;
     }
 
     const counts = trackedCounts.get(path);
     if (!counts) throw new Error("Git file counts changed while building the packet. Verify the subject and retry after Git state is stable.");
     if (counts.binary) {
-      excluded.push({ path, reason: "binary" });
+      excluded.push({ ...file, reason: "binary" });
       continue;
     }
 
     if (group.paths.every(side => LOCKFILES.has(basename(side)) ||
         ["set", "true"].includes(attrs.get(side)?.["linguist-generated"] ?? ""))) {
-      excluded.push({ path, reason: "generated" });
+      excluded.push({ ...file, reason: "generated" });
       continue;
     }
     const patch = diff([...RENAME_OPTIONS, ...(group.status === "C" ? ["--diff-filter=CR"] : []),
       "--patch"], group.paths, MAX_PATCH_BYTES + 1);
     if ((patch.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS" ||
         Buffer.byteLength(patch.stdout ?? "") > MAX_PATCH_BYTES) {
-      excluded.push({ path, reason: "too large" });
+      excluded.push({ ...file, reason: "too large" });
       continue;
     }
     const text = checkedOutput(patch, "a file patch");
     patchBytes += Buffer.byteLength(text);
     if (patchBytes > MAX_PACKET_BYTES) throw new Error("Combined review patches exceed 8 MiB. Choose a smaller subject.");
     patches.push(text);
-    units.push({ path, status: group.status, insertions: counts.insertions, deletions: counts.deletions });
+    units.push({ ...file, insertions: counts.insertions, deletions: counts.deletions });
     ruleTargets.push({ path, sides: group.paths });
   }
 
@@ -907,7 +922,7 @@ function buildPacketFromIndex(
   const diffSha256 = createHash("sha256").update(patch).digest("hex");
   const body = { profile: "code" as const, subject, units, excluded, diffSha256,
     rules: ruleSet.rules.map(({ text: _text, ...rule }) => rule) };
-  const id = createHash("sha256").update(canonicalJson(body)).digest("hex");
+  const id = packetId(body);
   const packet = { id, ...body };
   const rules = renderRules(ruleSet);
   const brief = [

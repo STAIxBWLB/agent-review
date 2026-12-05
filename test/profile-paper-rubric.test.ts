@@ -200,7 +200,7 @@ test("denied inputs are excluded, and a secret-bearing input never produces a bu
   f.write(".ENV", secret);
   symlinkSync(".ENV", join(f.cwd, "alias.md"));
   const packet = f.build("safe", ["--profile", "rubric", "--files", "candidate.md", ".ENV", "alias.md", "--contract", "rubric.json"]);
-  expect(packet.excluded).toEqual([{ path: ".ENV", reason: "denied" }, { path: "alias.md", reason: "denied" }]);
+  expect(packet.excluded).toEqual([{ path: ".ENV", status: "A", reason: "denied" }, { path: "alias.md", status: "A", reason: "denied" }]);
   expect(packet.subjectHashes?.map(item => item.path)).toEqual(["candidate.md", "rubric.json"]);
   expect(f.read("safe/brief.md")).not.toContain(secret);
   expect(f.read("safe/brief.md")).not.toContain(".ENV");

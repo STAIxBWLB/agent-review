@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Expose rename and copy source paths and exclusion Git statuses in review
+  packets so library callers can render the full inventory from one packet.
+  [Issue #161](https://github.com/STAIxBWLB/agent-review/issues/161)
+
 - When a PR review is recorded at a different head, point to that head in the
   refusal instead of suggesting a new review at the current checkout.
   [Issue #154](https://github.com/STAIxBWLB/agent-review/issues/154)

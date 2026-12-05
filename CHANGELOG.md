@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pin `@staix/cli-output` to 0.1.6 so agent-hub can resolve the same direct
+  version as agent-mem.
+
 ## 0.17.2
 
 A `--pr` refusal at a checkout outside the PR now points to the head that was

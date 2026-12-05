@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import manifest from "../package.json";
 import { CORE_CONTRACT } from "../src/core.ts";
 
 const rootFiles = new Set(["package.json", "README.md", "LICENSE", "fixtures/review/cases.json"]);
@@ -23,17 +25,28 @@ const inspectPack = "Run npm pack --dry-run --json --offline from the repository
 const coreExport = "@staix/agent-review/core";
 const fixtureExport = "@staix/agent-review/fixtures/review-cases.json";
 
-function checkPackedImports(directory: string, archive: string): void {
-  writeFileSync(join(directory, "package.json"), JSON.stringify({
-    name: "arev-pack-check",
-    private: true,
-    dependencies: { "@staix/agent-review": `file:./${archive}` },
-  }));
+function checkPackedImports(root: URL, directory: string, archive: string): void {
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "arev-pack-check", private: true }));
+  const modules = join(directory, "node_modules");
+  const installed = join(modules, "@staix/agent-review");
+  mkdirSync(installed, { recursive: true });
   const options = { cwd: directory, encoding: "utf8", timeout: 10_000 } as const;
-  const install = spawnSync(process.execPath, ["install", "--offline", "--ignore-scripts"], options);
-  if (install.status !== 0) {
-    throw new Error(`Cannot install ${archive} offline. Run bun install --frozen-lockfile in the repository to populate the dependency cache.
-${install.stderr ?? install.error?.message ?? ""}`);
+  const unpack = spawnSync("tar", ["-xzf", archive, "--strip-components", "1", "-C", installed], options);
+  if (unpack.status !== 0) {
+    throw new Error(`Cannot extract ${archive} into the temporary project. Run bun scripts/check-pack.ts to reproduce.
+${unpack.stderr ?? unpack.error?.message ?? ""}`);
+  }
+
+  // Use the exact runtime dependencies already installed from bun.lock. The
+  // package itself comes only from the tarball under test.
+  for (const dependency of Object.keys(manifest.dependencies)) {
+    const source = fileURLToPath(new URL(`node_modules/${dependency}`, root));
+    if (!existsSync(source)) {
+      throw new Error(`Missing installed runtime dependency ${dependency}. Run bun install --frozen-lockfile in the repository.`);
+    }
+    const target = join(modules, dependency);
+    mkdirSync(dirname(target), { recursive: true });
+    symlinkSync(source, target, "dir");
   }
 
   const smoke = spawnSync(process.execPath, ["--no-env-file", "-e", `
@@ -83,7 +96,7 @@ ${pack.stderr ?? pack.error?.message ?? ""}`);
 
     const archive = readdirSync(directory).find(name => name.endsWith(".tgz"));
     if (!archive) throw new Error(`npm pack did not write the @staix/agent-review tarball. ${inspectPack}`);
-    checkPackedImports(directory, archive);
+    checkPackedImports(root, directory, archive);
     console.log(`npm package files: OK (${paths.length} files)`);
     console.log("Packed core and fixture imports: OK");
   } finally {

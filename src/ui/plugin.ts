@@ -1,15 +1,16 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ActionMeta, ActionResult, ConsolePlugin, InboxItem, InboxVerb } from "@staix/agent-console/contract";
 import { anchorStatus, reviewAnchorContractProblems, type ReviewAnchor, type ReviewMaterial } from "../anchor.ts";
-import { isPacketCopyFolder, readPacketCopy, validCopyHash } from "../copies.ts";
+import { readPacketCopy, validCopyHash } from "../copies.ts";
 import { deniedReportPath } from "../deny.ts";
 import { frame, sanitize } from "../frame.ts";
 import {
   Refusal, readLedgerSnapshotAt, reviewHome, secretShaped, withholdSecrets,
   type LedgerEvent,
 } from "../ledger.ts";
+import { projectLedgers, reviewRootProject, type ProjectLedger } from "../project-ledgers.ts";
 import { consoleRationale, ledgerEventsView, resolveFindingAt } from "../record.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
@@ -24,48 +25,6 @@ const hash = (value: unknown): string => createHash("sha256").update(JSON.string
 const safe = (value: string): string => withholdSecrets(sanitize(value)).text;
 const safePath = (path: string): string => deniedReportPath(path) ? "<withheld>" : safe(path);
 const prose = (value: string): string => withholdSecrets(frame(safe(value))).text;
-
-type ProjectLedger = { project: string } & ({ file: string; error?: never } | { error: Refusal; file?: never });
-const reviewRootProject = ".";
-
-function projectLedgers(review: string): ProjectLedger[] {
-  const files: ProjectLedger[] = [];
-  const pending = [{ dir: review, parts: [] as string[] }];
-  while (pending.length) {
-    const { dir, parts } = pending.pop()!;
-    const project = parts.join("/") || reviewRootProject;
-    let exists = false;
-    try {
-      if (!lstatSync(dir).isDirectory()) {
-        throw new Refusal("The review directory must be a real directory, not a symlink or another file type.",
-          "Use a real directory under AGENTHUB_HOME/review and refresh Reviews.");
-      }
-      exists = true;
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (parts.at(-1) === "copies" && isPacketCopyFolder(entry.name)) continue;
-        const path = join(dir, entry.name);
-        if (entry.name === "ledger.jsonl" && parts.length && !entry.isDirectory()) {
-          files.push({ file: path, project });
-        } else if (entry.isDirectory()) {
-          pending.push({ dir: path, parts: [...parts, entry.name] });
-        } else if (entry.isSymbolicLink()) {
-          files.push({ project: [...parts, entry.name].join("/"), error: new Refusal(
-            "The review entry is a symlink.",
-            "Remove it, or replace it with a real review directory, then refresh Reviews.",
-          ) });
-        }
-      }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (!exists && project === reviewRootProject && code === "ENOENT") continue;
-      files.push({ project, error: error instanceof Refusal ? error : new Refusal(
-        code === "ENOENT" ? "The review directory disappeared during discovery." : "The review directory could not be read.",
-        "Check that the directory exists and is readable, then refresh Reviews.",
-      ) });
-    }
-  }
-  return files.sort((a, b) => a.project.localeCompare(b.project));
-}
 
 function latestRecords(events: LedgerEvent[]): RecordEvent[] {
   const records = new Map<string, RecordEvent>();

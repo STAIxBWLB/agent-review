@@ -18,7 +18,7 @@ bun add -g @staix/agent-review
 - `arev packet`: Build a review packet
 - `arev rules`: Read the rules that apply to paths
 - `arev import`: Import a legacy review report or build a packet from an ares study
-- `arev export`: Export a recorded review
+- `arev export`: Export a recorded review or stream ledger events
 - `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
@@ -226,6 +226,33 @@ changing its behavior requires a contract major bump and a changelog Upgrade not
 Callers own authority. Pass `person: true` to `resolveFinding` only for an
 authenticated person's action. The CLI uses the terminal for that decision,
 and the console plugin uses an authenticated action through `resolveFindingAt`.
+
+### Ledger JSONL export
+
+`arev export --to jsonl (--all | --project ID) [--cursor C] [--limit N] [--with-text]`
+reads the review home from any working directory. A project ID is the path of
+its ledger directory relative to `$AGENTHUB_HOME/review`, with `/` separators.
+The exporter reads projects in ID order and events in ledger order.
+
+Each line is a JSON object under schema `agent-review.ledger-export/v1`.
+
+- `record` includes `projectId`, `recordId`, `packetId`, `pr`, `headSha`,
+  `baseSha`, `mergeBaseSha`, `verdict`, `at`, `reviewer` and `findings`.
+  The reviewer fields are `id`, `modelFamily` and `model`. Each finding has
+  `id`, `pass` (the ledger term), `severity`, `disposition`, `origin` and
+  `path`. Absent PR, base, merge base, model and path values are JSON null.
+- `resolve` includes `projectId`, `finding`, `disposition`, `head`, `pr`
+  and `at`, with a null PR when absent.
+- `trailer` is the last row. It reports `exported`, `passed` for other event
+  types, `skipped` for malformed lines, `nextCursor` and `incomplete`
+  when at least one line was skipped.
+
+`--with-text` adds screened, framed finding text and available resolve
+rationale. Resend the opaque `nextCursor` as `--cursor` for subsequent reads.
+Each cursor tracks the last consumed byte in each project. The default limit
+is 1000 emitted rows, and a partial final line is read after it is completed.
+On a cursor refusal caused by a shorter ledger, export again without the
+cursor. The export does not change ledgers or acquire their write locks.
 
 ## Import and export
 

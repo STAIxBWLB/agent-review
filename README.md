@@ -373,16 +373,23 @@ Set the owner to `STAIxBWLB`, repository to `agent-review`, workflow filename
 to `release.yml`, and allow `npm publish`. Validate a new connection by
 publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
-- From the verified release commit on `main`, create and push the tag that
-  matches `package.json`. For 0.17.1, run
-  `git tag -a v0.17.1 -m "v0.17.1"` and `git push origin v0.17.1`.
-- Confirm the publish job succeeded with `npm view @staix/agent-review@0.17.1 version`.
+- From the verified release commit on `main`, set `release_version` from
+  `package.json` and push the matching `v<version>` tag.
+
+  ```sh
+  release_version=$(node -p 'require("./package.json").version')
+  git tag -a "v${release_version}" -m "v${release_version}"
+  git push origin "v${release_version}"
+  ```
+
+- Confirm the publish job succeeded with
+  `npm view "@staix/agent-review@${release_version}" version`.
   The job checks ancestry, version, tests and package contents before publishing via OIDC.
 - After npm publishes, the `github-release` job creates or updates the
   [GitHub Release](https://github.com/STAIxBWLB/agent-review/releases)
   using the matching changelog section. If it fails, rerun that job alone or
   create the GitHub Release by hand with the notes from
-  `bun scripts/release-notes.ts 0.17.1`.
+  `bun scripts/release-notes.ts "${release_version}"`.
 
 ## Development
 

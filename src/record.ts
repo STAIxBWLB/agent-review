@@ -589,11 +589,21 @@ function threadAtHead(events: readonly LedgerEvent[], head: string, selector?: T
   }
   if (selector !== undefined) {
     if (!present.includes(selector)) {
-      const numbers = present.filter((thread): thread is number => thread !== undefined);
-      throw new Refusal(`no packet or record at head ${shown(head)} belongs to PR ${selector}`,
-        present.length === 0 ? `run arev packet --pr ${selector} for that head, then write its review there`
-          : numbers.length === 0 ? "this head's review names no PR; drop --pr"
-            : `pass ${prFlags(present)} for this head`);
+      const message = `no packet or record at head ${shown(head)} belongs to PR ${selector}`;
+      if (present.length === 0) {
+        const latest = events.findLast(event =>
+          event.type === "record" && event.record.packet.subject.pr === selector)
+          ?? events.findLast(event => event.type === "packet" && event.packet.subject.pr === selector);
+        const subject = latest && subjectOf(latest);
+        if (subject) {
+          const target = latest.type === "record" ? "recorded review" : "packet";
+          throw new Refusal(message, `pass --head ${shown(subject.head)} to select the latest ${target} for PR ${selector}`);
+        }
+        throw new Refusal(message, `run arev packet --pr ${selector} for that head, then write its review there`);
+      }
+      throw new Refusal(message, present.every(thread => thread === undefined)
+        ? "this head's review names no PR; drop --pr"
+        : `pass ${prFlags(present)} for this head`);
     }
     return selector;
   }

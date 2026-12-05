@@ -609,6 +609,52 @@ test("the thread with no PR reads only its own head's events, never a numbered P
   expect(refused.stderr).toContain("→ pass --head of a head whose record reports it, or record that review first");
 });
 
+test("a PR refusal at an unrelated head points to the latest recorded review", () => {
+  const { repo, home } = fixture();
+  const commit = (message: string) => {
+    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", message]);
+    return gitOut(repo, ["rev-parse", "HEAD"]);
+  };
+  const current = commit("base");
+  const older = commit("older reviewed head");
+  const reviewed = commit("reviewed head");
+  const pending = commit("packet awaiting review");
+  git(repo, ["checkout", "--detach", current]);
+
+  const at = "2026-01-01T00:00:00Z";
+  const appendRecord = (head: string, pr = PR) => {
+    const record = recordAt(head, [], "approved", { ok: true }, pr);
+    appendEvent(repo, { v: 1, type: "record", at, id: recordId(record), record }, { home });
+  };
+  appendRecord(reviewed, 8);
+  const missing = run(repo, home, "gate", "--pr", "7");
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain(`no packet or record at head ${current} belongs to PR 7`);
+  expect(missing.stderr).toContain("run arev packet --pr 7 for that head, then write its review there");
+
+  appendEvent(repo, { v: 1, type: "packet", at, packet: packetFor(pending) }, { home });
+  const packetOnly = run(repo, home, "gate", "--pr", "7");
+  expect(packetOnly.code).toBe(1);
+  expect(packetOnly.stderr).toContain(`--head ${pending}`);
+  expect(packetOnly.stderr).not.toContain("arev packet");
+
+  appendRecord(older);
+  appendRecord(reviewed);
+  appendEvent(repo, { v: 1, type: "packet", at, packet: packetFor(pending) }, { home });
+  for (const args of [
+    ["gate"],
+    ["show", "--head", current],
+    ["resolve", "bugs:missing-frame", "--as", "fixed", "--head", current],
+    ["export", "--to", "markdown", "--head", current],
+  ]) {
+    const result = run(repo, home, ...args, "--pr", "7");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`no packet or record at head ${current} belongs to PR 7`);
+    expect(result.stderr).toContain(`--head ${reviewed}`);
+    expect(result.stderr).not.toContain("arev packet");
+  }
+});
+
 test("resolve --record requires the latest matching record and leaves a stale ledger unchanged", () => {
   const { repo, home } = fixture();
   const path = ledgerPath(repo, { home });

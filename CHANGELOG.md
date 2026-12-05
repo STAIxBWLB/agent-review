@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When a PR review is recorded at a different head, point to that head in the
+  refusal instead of suggesting a new review at the current checkout.
+  [Issue #154](https://github.com/STAIxBWLB/agent-review/issues/154)
+
 ## 0.17.1
 
 The library core answers `findingsForHead` exactly as agent-hub does, so the

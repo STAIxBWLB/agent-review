@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const dependencies = {
   "@staix/agent-mem": ">=0.40.0 <1.0.0",
-  "@staix/cli-output": "0.1.5",
+  "@staix/cli-output": "0.1.6",
   "@staix/mcp-stdio": "1.3.0",
 };
 const packages = new Set(["@staix/agent-mem/platform", "@staix/cli-output", "@staix/mcp-stdio"]);

@@ -24,6 +24,7 @@ bun add -g @staix/agent-review
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev resolve`: Settle a recorded finding as fixed, false_positive or accepted
 - `arev show`: Show the recorded review for a head
+- `arev recurrence`: List semantic finding ids that recur across pull requests in the local ledgers
 - `arev evidence`: Request, attach or list evidence for unsupported claims
 - `arev gate`: Answer whether this exact head is reviewed, and post the status with --post
 - `arev manifest`: Show the package version, MCP tools and command names

@@ -11,6 +11,7 @@ import { PacketUsageError, runPacket, runRules } from "./packet-cli.ts";
 import { recordCommand, resolveCommand, showCommand } from "./record.ts";
 import { importCommand } from "./import.ts";
 import { exportCommand } from "./export.ts";
+import { recurrenceCommand } from "./recurrence.ts";
 import { evidenceCommand } from "./evidence.ts";
 
 function manifestCommand(_cwd: string, args: readonly string[]): number {
@@ -43,6 +44,7 @@ const RUN = {
   record: recordCommand,
   resolve: resolveCommand,
   show: showCommand,
+  recurrence: recurrenceCommand,
   evidence: evidenceCommand,
   gate: gateCommand,
   manifest: manifestCommand,

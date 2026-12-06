@@ -56,22 +56,23 @@ export interface RoundSignal {
 /**
  * #180: a reviewed head is a distinct head with a record for the PR, judged by its last record. The signal stops the PR
  * once `stopAfter` heads were changes_requested and the last two heads each named a blocking id no earlier head named.
+ * Blocking ids and paths come from every record of a head, so a re-review that drops an id does not forget it.
  */
 export function roundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): RoundSignal {
-  const last = new Map<string, RecordEvent>(), order: string[] = [];
+  const records = new Map<string, RecordEvent[]>();
   for (const event of events) {
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
     const head = event.record.packet.subject.head;
-    if (!last.has(head)) order.push(head);
-    last.set(head, event);
+    records.set(head, [...records.get(head) ?? [], event]);
   }
+  const order = [...records.keys()];
   const seen = new Set<string>(), paths = new Set<string>(), adds: boolean[] = [];
   let changesRequested = 0;
   for (const head of order) {
-    const { record } = last.get(head)!;
-    if (record.verdict === "changes_requested") changesRequested++;
+    const all = records.get(head)!;
+    if (all.at(-1)!.record.verdict === "changes_requested") changesRequested++;
     let added = false;
-    for (const finding of record.findings) {
+    for (const finding of all.flatMap(event => event.record.findings)) {
       if (finding.severity !== "blocking") continue;
       if (!seen.has(finding.id)) { seen.add(finding.id); added = true; }
       const path = finding.path;

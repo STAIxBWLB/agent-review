@@ -27,6 +27,12 @@ test("converging rounds do not stop: the last head repeats an earlier id", () =>
   expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false });
 });
 
+test("an id from an earlier record of a re-reviewed head still counts as named", () => {
+  const events = [rec("0", ["bugs:old"]), rec("0", [], "approved"), ...["1", "2", "3", "4"].map(head => rec(head, [`bugs:n${head}`])),
+    rec("5", ["bugs:old"])];
+  expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false, blockingIds: 5 });
+});
+
 test("approved heads and other PRs are not counted, and a re-reviewed head is judged by its last record", () => {
   const events = [rec("1", ["bugs:a"]), rec("2", [], "approved"), rec("3", ["bugs:b"]), rec("9", ["bugs:x"], "changes_requested", 8),
     rec("4", ["bugs:c"]), rec("2", ["bugs:d"])];

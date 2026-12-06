@@ -452,23 +452,28 @@ test("run reports the round and stops only on enough non-converging changes_requ
   expect(repeated.status).toBe(1);
   expect(repeated.stderr).toContain("--again");
 
-  const third = (review: string) => {
+  const later = (review: string, earlier: readonly (readonly [string, string, string])[]) => {
     const run = reviewer("blocking", review);
-    for (const [head, id, path] of [["a", "bugs:first", "a.ts"], ["b", "bugs:second", "b.ts"]] as const) {
+    for (const [head, id, path] of earlier) {
       appendEvent(run.dir, recordEvent(earlierRecord(head.repeat(40), [earlierFinding(id, path)])), { home: run.home });
     }
     const result = run.cli("run", ...flags, "--out", run.out);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("Review round 3 for PR 7.");
+    expect(result.stdout).toContain(`Review round ${earlier.length + 1} for PR 7.`);
     return result.stdout;
   };
+  const two = [["a", "bugs:first", "a.ts"], ["b", "bugs:second", "b.ts"]] as const;
   // Three changes_requested heads, each adding a blocking id: below the default of five, at a merge-base stop_after of three.
-  expect(third("# Review\n")).not.toContain("Stop patching.");
-  const stopped = third("# Review\n\n[review] stop_after = 3\n");
+  expect(later("# Review\n", two)).not.toContain("Stop patching.");
+  // Five heads at the default: the stop fires when the fifth adds an id, not when it repeats the fourth head's id.
+  const four = [...two, ["c", "bugs:third", "c.ts"], ["d", "bugs:fourth", "d.ts"]] as const;
+  expect(later("# Review\n", four)).toContain("changes_requested on 5 heads; the last two heads each added new blocking ids.");
+  expect(later("# Review\n", [...two, ["c", "bugs:third", "c.ts"], ["d", "bugs:run-new", "c.ts"]])).not.toContain("Stop patching.");
+  const stopped = later("# Review\n\n[review] stop_after = 3\n", two);
   expect(stopped).toContain("changes_requested on 3 heads; the last two heads each added new blocking ids.");
   expect(stopped).toContain('Blocking finding ids since round 1: 3. Paths: "a.ts", "b.ts", "c.ts".');
   expect(stopped).toContain("Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.");
-}, 20_000);
+}, 40_000);
 
 test("run refuses the same host and head unless --again is passed", () => {
   const { cli, dir, head, home, out } = reviewer("json");

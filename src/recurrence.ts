@@ -67,11 +67,20 @@ const validDate = (value: string): boolean => {
 };
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const prose = (value: string) => shown(frame(value)).replace(/\s+/g, " ").slice(0, 300);
+/** amem's lowest note text limit: `amem_remember` takes at most 3,000 characters. */
+const NOTE_MAX = 3000;
 
 /** Print-only: arev writes nothing to amem; a person or host agent runs the command. */
-export const amemCommand = (item: Recurrence): string =>
-  `amem note add --kind finding --title ${quote(`Recurring review finding ${item.id}`)} ` +
-  quote(`${item.id} recurred in ${item.prs.length} PRs (${item.prs.map(row => `${shown(row.project)}#${row.pr}`).join(", ")}). Last text: ${prose(item.text)}`);
+export const amemCommand = (item: Recurrence): string => {
+  // Issue #183: the note body stays within NOTE_MAX. References past the budget become "and N more"; the count stays.
+  const refs = item.prs.map(row => `${shown(row.project)}#${row.pr}`);
+  const body = (kept: number) => `${item.id} recurred in ${refs.length} PRs (` +
+    [...refs.slice(0, kept), ...(kept < refs.length ? [`and ${refs.length - kept} more`] : [])].join(", ") +
+    `). Last text: ${prose(item.text)}`;
+  let kept = refs.length;
+  while (kept > 0 && body(kept).length > NOTE_MAX) kept--;
+  return `amem note add --kind finding --title ${quote(`Recurring review finding ${item.id}`)} ${quote(body(kept))}`;
+};
 
 export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
   const usage = "Use arev recurrence [--since YYYY-MM-DD] [--min N] [--json | --propose].";

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `arev recurrence --propose` keeps each note body within 3,000 characters: it lists pull requests up to that budget, ends the list with `and N more`, and still states the total count (#183).
+- The reviewer prompt says to name checks the read-only sandbox blocked as prose before the json block, never as a report field, and to leave `reviewer` as in the example. A report with a field added to `reviewer` is still refused (#184).
+
 ## 0.20.0
 
 `arev recurrence` lists finding ids that recur across pull requests, and the

@@ -86,6 +86,23 @@ test("--propose counts across project ledgers, prints one amem command per id an
   expect(readdirSync(repo.home, { recursive: true }).sort()).toEqual(before);
 });
 
+test("--propose keeps the note body within 3,000 characters and still states the PR count (#183)", () => {
+  const { write, run } = setup();
+  write("github.com/o/a", ...Array.from({ length: 250 }, (_, index) => record(index + 1, ["bugs:shared"])));
+  const result = run("--propose");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const title = "amem note add --kind finding --title 'Recurring review finding bugs:shared' ";
+  const line = result.stdout.toString().trim();
+  expect(line).toStartWith(title);
+  const body = line.slice(title.length + 1, -1).replaceAll("'\\''", "'");
+  expect(body.length).toBeLessThanOrEqual(3000);
+  expect(body.length).toBeGreaterThan(2900);
+  expect(body).toStartWith("bugs:shared recurred in 250 PRs (github.com/o/a#1, github.com/o/a#2, ");
+  const more = /, and (\d+) more\)\. Last text: > It's bugs:shared$/.exec(body);
+  expect(more).not.toBeNull();
+  expect(body.split("github.com/o/a#").length - 1 + Number(more![1])).toBe(250);
+});
+
 test("a later record that reclassifies an id moves its PR to the latest pass", () => {
   const { write, run } = setup();
   const security = (pr: number): LedgerEvent => {

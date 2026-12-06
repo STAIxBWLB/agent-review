@@ -45,24 +45,53 @@ export function previousRounds(cwd: string, subject: PacketSubject): string[] {
   ];
 }
 
-export function renderRoundSignal(events: readonly LedgerEvent[], pr: number): string[] {
-  const records = events.filter((event): event is RecordEvent =>
-    event.type === "record" && event.record.packet.subject.pr === pr);
-  const round = new Set(records.map(event => event.record.packet.subject.head)).size;
-  const lines = [`Review round ${round} for PR ${pr}.`];
-  if (round < 4) return lines;
-  const ids = new Set<string>(), paths = new Set<string>();
-  for (const { record } of records) {
+export interface RoundSignal {
+  round: number;
+  changesRequested: number;
+  stop: boolean;
+  blockingIds: number;
+  paths: string[];
+}
+
+/**
+ * #180: a reviewed head is a distinct head with a record for the PR, judged by its last record. The signal stops the PR
+ * once `stopAfter` heads were changes_requested and the last two heads each named a blocking id no earlier head named.
+ */
+export function roundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): RoundSignal {
+  const last = new Map<string, RecordEvent>(), order: string[] = [];
+  for (const event of events) {
+    if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
+    const head = event.record.packet.subject.head;
+    if (!last.has(head)) order.push(head);
+    last.set(head, event);
+  }
+  const seen = new Set<string>(), paths = new Set<string>(), adds: boolean[] = [];
+  let changesRequested = 0;
+  for (const head of order) {
+    const { record } = last.get(head)!;
+    if (record.verdict === "changes_requested") changesRequested++;
+    let added = false;
     for (const finding of record.findings) {
       if (finding.severity !== "blocking") continue;
-      ids.add(finding.id);
+      if (!seen.has(finding.id)) { seen.add(finding.id); added = true; }
       const path = finding.path;
       if (path !== undefined && !deniedReportPath(path) && !secretShaped(path)) paths.add(path);
     }
+    adds.push(added);
   }
+  // ponytail: the convergence window is fixed at two heads; make it a REVIEW.md key if a project needs another width.
+  const stop = changesRequested >= stopAfter && adds.length >= 2 && adds.slice(-2).every(Boolean);
+  return { round: order.length, changesRequested, stop, blockingIds: seen.size, paths: [...paths].sort() };
+}
+
+export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): string[] {
+  const signal = roundSignal(events, pr, stopAfter);
+  const lines = [`Review round ${signal.round} for PR ${pr}.`];
+  if (!signal.stop) return lines;
   return [
     ...lines,
-    `Blocking finding ids since round 1: ${ids.size}. Paths: ${[...paths].sort().map(path => JSON.stringify(path)).join(", ") || "(none recorded)"}.`,
+    `changes_requested on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`,
+    `Blocking finding ids since round 1: ${signal.blockingIds}. Paths: ${signal.paths.map(path => JSON.stringify(path)).join(", ") || "(none recorded)"}.`,
     "Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.",
   ];
 }

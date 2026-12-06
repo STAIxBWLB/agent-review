@@ -593,7 +593,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     }
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
     if (pr !== undefined) {
-      for (const line of renderRoundSignal(readLedger(root), pr)) console.log(line);
+      for (const line of renderRoundSignal(readLedger(root), pr, settings.stopAfter)) console.log(line);
     }
     if (removalRefusal !== undefined) throw removalRefusal;
     return EXIT.ok;

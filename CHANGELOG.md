@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Make the round signal's stop configurable with `[review] stop_after` in
+  `REVIEW.md` (default 5 changes_requested heads), and stop only while the last
+  two heads each add new blocking ids. Core contract 1.1.0 adds `roundSignal`
+  and `DEFAULT_STOP_AFTER`; `packetSettings` returns `stopAfter`.
+  [Issue #180](https://github.com/STAIxBWLB/agent-review/issues/180)
+
 ## 0.19.1
 
 Races, timing windows and corrupt local input are now advisory unless the spec

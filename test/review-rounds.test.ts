@@ -1,0 +1,37 @@
+import { expect, test } from "bun:test";
+import { recordId, type LedgerEvent, type ReviewRecordV1 } from "../src/ledger.ts";
+import { DEFAULT_STOP_AFTER } from "../src/review-md.ts";
+import { roundSignal } from "../src/review-rounds.ts";
+
+const at = "2026-01-01T00:00:00Z";
+function rec(head: string, ids: string[], verdict: "approved" | "changes_requested" = "changes_requested", pr = 7): LedgerEvent {
+  const record: ReviewRecordV1 = {
+    v: 1, packet: { id: "c".repeat(64), subject: { head: head.repeat(40), pr } },
+    reviewer: { id: "r", modelFamily: "f", started: "manual", sameFamilyFallback: false },
+    coverage: { reviewed: [], skipped: [] }, verdict, call: { ok: true },
+    findings: ids.map(id => ({ id, term: "bugs" as const, severity: "blocking" as const, disposition: "open" as const, origin: "introduced" as const, path: `${id}.ts`, text: "t" })),
+  };
+  return { v: 1, type: "record", at, id: recordId(record), record };
+}
+
+test("five changes_requested heads whose last two add new blocking ids stop at the default", () => {
+  const events = ["1", "2", "3", "4", "5"].map(head => rec(head, [`bugs:n${head}`]));
+  expect(DEFAULT_STOP_AFTER).toBe(5);
+  expect(roundSignal(events, 7, DEFAULT_STOP_AFTER)).toEqual({ round: 5, changesRequested: 5, stop: true, blockingIds: 5,
+    paths: ["bugs:n1.ts", "bugs:n2.ts", "bugs:n3.ts", "bugs:n4.ts", "bugs:n5.ts"] });
+  expect(roundSignal(events.slice(0, 4), 7, DEFAULT_STOP_AFTER).stop).toBe(false);
+});
+
+test("converging rounds do not stop: the last head repeats an earlier id", () => {
+  const events = [...["1", "2", "3", "4"].map(head => rec(head, [`bugs:n${head}`])), rec("5", ["bugs:n1"])];
+  expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false });
+});
+
+test("approved heads and other PRs are not counted, and a re-reviewed head is judged by its last record", () => {
+  const events = [rec("1", ["bugs:a"]), rec("2", [], "approved"), rec("3", ["bugs:b"]), rec("9", ["bugs:x"], "changes_requested", 8),
+    rec("4", ["bugs:c"]), rec("2", ["bugs:d"])];
+  expect(roundSignal(events, 7, 4)).toEqual({ round: 4, changesRequested: 4, stop: true, blockingIds: 4,
+    paths: ["bugs:a.ts", "bugs:b.ts", "bugs:c.ts", "bugs:d.ts"] });
+  expect(roundSignal(events.slice(0, 5), 7, 3)).toMatchObject({ changesRequested: 3, stop: true });
+  expect(roundSignal(events.slice(0, 5), 7, 4)).toMatchObject({ changesRequested: 3, stop: false });
+});

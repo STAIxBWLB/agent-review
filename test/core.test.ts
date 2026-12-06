@@ -2,16 +2,16 @@ import { expect, test } from "bun:test";
 import * as core from "@staix/agent-review/core";
 import { fixture } from "./packet-fixture.ts";
 
-test("the core runtime exports match contract 1.0.0", () => {
-  expect(core.CORE_CONTRACT).toBe("1.0.0");
+test("the core runtime exports match contract 1.1.0", () => {
+  expect(core.CORE_CONTRACT).toBe("1.1.0");
   expect(Object.keys(core).sort()).toEqual([
-    "CORE_CONTRACT", "COVERAGE_PREFIX", "DEFAULT_MAX_NITS", "HOST_ORDER", "Refusal", "ReviewAnchorError",
+    "CORE_CONTRACT", "COVERAGE_PREFIX", "DEFAULT_MAX_NITS", "DEFAULT_STOP_AFTER", "HOST_ORDER", "Refusal", "ReviewAnchorError",
     "anchorStatus", "appendPacketEvent", "blocksApproval", "buildPacket", "chooseHost", "coverageGap",
     "coverageState", "findingFollowUps", "findingHead", "findingTally", "findingsForHead", "frame",
     "gateReport", "ledgerPath", "packetBrief", "packetSettings", "parseReviewAnchor", "parseReviewFindings",
     "parseReviewRecord", "positionalFindingId", "readLedger", "recordId", "recordReview", "resolveFinding",
     "reviewAnchorContractProblems", "reviewAnchorErrorMessage", "reviewHome", "reviewProjectId",
-    "reviewThreadContractProblems", "reviewThreadsContractProblems", "safeCopyText", "sanitize",
+    "reviewThreadContractProblems", "reviewThreadsContractProblems", "roundSignal", "safeCopyText", "sanitize",
   ].sort());
 });
 

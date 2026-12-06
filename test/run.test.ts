@@ -25,7 +25,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -217,6 +217,12 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       process.exit(0);
     }
 
+    if (mode === "blocking") {
+      writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
+        verdict: "changes_requested", findings: [{ id: "bugs:run-new", term: "bugs", severity: "blocking",
+          disposition: "open", origin: "introduced", path: "c.ts", text: "A new defect." }] }, null, 2));
+      process.exit(0);
+    }
     // A staged report is the record itself, so a secret-shaped value in it is refused by the recorder, not screened.
     if (mode === "secret-staged") {
       writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
@@ -434,7 +440,7 @@ test("a later PR packet includes screened previous rounds without changing the p
   expect(unavailable.brief).toContain("> bugs:first (blocking, fixed)");
 });
 
-test("run reports the first and fourth distinct rounds for PR 7", () => {
+test("run reports the round and stops only on enough non-converging changes_requested heads (#180)", () => {
   const first = reviewer("json");
   const flags = ["--pr", "7", "--host", "codex", "--implementer", "qwen"];
   const initial = first.cli("run", ...flags, "--out", first.out);
@@ -446,19 +452,23 @@ test("run reports the first and fourth distinct rounds for PR 7", () => {
   expect(repeated.status).toBe(1);
   expect(repeated.stderr).toContain("--again");
 
-  const fourth = reviewer("json");
-  for (const [head, id, path] of [
-    ["a", "bugs:first", "a.ts"], ["a", "bugs:first", "a.ts"],
-    ["b", "bugs:second", "b.ts"], ["c", "bugs:first", "a.ts"],
-  ] as const) {
-    appendEvent(fourth.dir, recordEvent(earlierRecord(head.repeat(40), [earlierFinding(id, path)])), { home: fourth.home });
-  }
-  const result = fourth.cli("run", ...flags, "--out", fourth.out);
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain("Review round 4 for PR 7.");
-  expect(result.stdout).toContain('Blocking finding ids since round 1: 2. Paths: "a.ts", "b.ts".');
-  expect(result.stdout).toContain("Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.");
-});
+  const third = (review: string) => {
+    const run = reviewer("blocking", review);
+    for (const [head, id, path] of [["a", "bugs:first", "a.ts"], ["b", "bugs:second", "b.ts"]] as const) {
+      appendEvent(run.dir, recordEvent(earlierRecord(head.repeat(40), [earlierFinding(id, path)])), { home: run.home });
+    }
+    const result = run.cli("run", ...flags, "--out", run.out);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Review round 3 for PR 7.");
+    return result.stdout;
+  };
+  // Three changes_requested heads, each adding a blocking id: below the default of five, at a merge-base stop_after of three.
+  expect(third("# Review\n")).not.toContain("Stop patching.");
+  const stopped = third("# Review\n\n[review] stop_after = 3\n");
+  expect(stopped).toContain("changes_requested on 3 heads; the last two heads each added new blocking ids.");
+  expect(stopped).toContain('Blocking finding ids since round 1: 3. Paths: "a.ts", "b.ts", "c.ts".');
+  expect(stopped).toContain("Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.");
+}, 20_000);
 
 test("run refuses the same host and head unless --again is passed", () => {
   const { cli, dir, head, home, out } = reviewer("json");

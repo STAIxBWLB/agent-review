@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Report unread project ledgers in the JSONL export trailer so an all-project
+  export can signal incomplete coverage.
+  [Issue #169](https://github.com/STAIxBWLB/agent-review/issues/169)
+
 ## 0.18.0
 
 `arev export --to jsonl` streams every project's review records and

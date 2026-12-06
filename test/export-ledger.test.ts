@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ledgerPath, recordId, type LedgerEvent, type ReviewRecordV1 } from "../src/ledger.ts";
 import { fixture } from "./packet-fixture.ts";
@@ -52,6 +52,14 @@ function ledgerFixture() {
   return { repo, outside, review, ledger, write, run, read };
 }
 
+function snapshotReviewHome(review: string) {
+  return readdirSync(review, { recursive: true, withFileTypes: true }).map(entry => {
+    const path = join(entry.parentPath, entry.name);
+    const value = entry.isSymbolicLink() ? readlinkSync(path) : entry.isFile() ? readFileSync(path).toString("hex") : null;
+    return [path, value] as const;
+  }).sort(([left], [right]) => left.localeCompare(right));
+}
+
 test("JSONL records match their stored event and show while resolve keeps its own schema", () => {
   const f = ledgerFixture(), first = record(7);
   expect(f.ledger(projectId)).toBe(ledgerPath(f.repo.dir, { home: f.repo.home }));
@@ -67,7 +75,7 @@ test("JSONL records match their stored event and show while resolve keeps its ow
     { type: "resolve", schema, projectId, finding: findingId, disposition: "fixed", head, pr: 7, at },
     { ...rows[0], projectId: otherProject, recordId: record().id, pr: null },
   ]);
-  expect(trailer).toMatchObject({ passed: 0, skipped: 0, incomplete: false });
+  expect(trailer).toMatchObject({ passed: 0, skipped: 0, unread: [], incomplete: false });
   const show = f.repo.cli("show", "--head", head, "--pr", "7", "--json");
   expect(show.status, show.stderr).toBe(0);
   expect(JSON.parse(show.stdout)).toMatchObject({ record: first.id, packet: packetId, pr: 7, head, base, verdict: first.record.verdict });
@@ -117,11 +125,7 @@ test("JSONL skips malformed lines, screens opt-in prose and leaves the review ho
   appendFileSync(f.ledger(projectId), JSON.stringify({ ...first, record: {} }) + "\n");
   appendFileSync(f.ledger(projectId), JSON.stringify(resolve) + "\n");
   f.write(otherProject, record());
-  const snapshot = () => readdirSync(f.review, { recursive: true, withFileTypes: true }).map(entry => {
-    const path = join(entry.parentPath, entry.name);
-    return [path, entry.isFile() ? readFileSync(path).toString("hex") : null] as const;
-  }).sort(([left], [right]) => left.localeCompare(right));
-  const before = snapshot();
+  const before = snapshotReviewHome(f.review);
   const clean = f.read("--all");
   const verbose = f.read("--all", "--with-text");
   expect(clean.trailer).toMatchObject({ exported: 3, passed: 0, skipped: 2, incomplete: true });
@@ -133,7 +137,7 @@ test("JSONL skips malformed lines, screens opt-in prose and leaves the review ho
   expect(verbose.rows[1].rationale).toBe("> Checked in a regression test.");
   expect(JSON.stringify(verbose)).not.toContain(secret);
   expect(f.read("--all", "--cursor", verbose.trailer.nextCursor).trailer).toMatchObject({ exported: 0, skipped: 0 });
-  expect(snapshot()).toEqual(before);
+  expect(snapshotReviewHome(f.review)).toEqual(before);
   expect(f.repo.cli("show", "--head", head, "--pr", "7").status).toBe(1);
 });
 
@@ -141,13 +145,28 @@ test("JSONL refuses invalid selections and cursor offsets without following syml
   const f = ledgerFixture();
   f.write(projectId, record(7));
   f.write(otherProject, record());
+  const clean = f.read("--all");
   const outsideLedger = join(f.outside.dir, "ledger.jsonl");
   writeFileSync(outsideLedger, JSON.stringify(record(9)) + "\n");
   symlinkSync(f.outside.dir, join(f.review, "linked-project"));
   mkdirSync(join(f.review, "linked-file"));
   symlinkSync(outsideLedger, f.ledger("linked-file"));
-  expect(f.read("--all").rows.map(row => row.projectId)).toEqual([projectId, otherProject]);
+  const secretId = "sk-" + "x".repeat(32);
+  symlinkSync(f.outside.dir, join(f.review, secretId));
+  const before = snapshotReviewHome(f.review);
+  const cursor = Buffer.from(JSON.stringify({ v: 1, offsets: { "linked-file": 17, "linked-project": 42 } }))
+    .toString("base64url");
+  const partial = f.read("--all", "--cursor", cursor);
+  expect(partial.rows).toEqual(clean.rows);
+  expect(partial.trailer).toMatchObject({
+    unread: ["<withheld>", "linked-file", "linked-project"], incomplete: true, skipped: 0,
+  });
+  expect(JSON.stringify(partial.trailer)).not.toContain(secretId);
+  const offsets = JSON.parse(Buffer.from(partial.trailer.nextCursor, "base64url").toString()).offsets;
+  expect(offsets).toMatchObject({ "linked-file": 17, "linked-project": 42 });
   expect(f.run("--project", "linked-file").exitCode).toBe(1);
+  expect(f.run("--project", "linked-project").exitCode).toBe(1);
+  expect(snapshotReviewHome(f.review)).toEqual(before);
   const unknown = f.run("--project", "../other");
   expect(unknown.exitCode).toBe(1);
   expect(unknown.stderr.toString()).toContain(f.review);

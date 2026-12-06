@@ -244,8 +244,10 @@ Each line is a JSON object under schema `agent-review.ledger-export/v1`.
 - `resolve` includes `projectId`, `finding`, `disposition`, `head`, `pr`
   and `at`, with a null PR when absent.
 - `trailer` is the last row. It reports `exported`, `passed` for other event
-  types, `skipped` for malformed lines, `nextCursor` and `incomplete`
-  when at least one line was skipped.
+  types, `skipped` for malformed lines, and `nextCursor`. In an `--all` export,
+  `unread` lists the sorted project IDs the exporter could not read, with
+  secret-shaped IDs shown as `<withheld>`. `incomplete` is true when a line was
+  skipped or a project went unread.
 
 `--with-text` adds screened, framed finding text and available resolve
 rationale. Resend the opaque `nextCursor` as `--cursor` for subsequent reads.

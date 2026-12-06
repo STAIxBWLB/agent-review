@@ -19,9 +19,11 @@ blocking ids.
 
 Update with `bun add -g @staix/agent-review@0.20.0`. Bun 1.4.4 or newer is required.
 
-`arev run` no longer stops at round four. It stops after `[review] stop_after`
-changes_requested heads (default 5, set in `REVIEW.md`, 1 to 99) and only while
-the last two heads each named a blocking id no earlier head named.
+`arev run` no longer prints the stop-patching sentence at round four. It prints
+it once `[review] stop_after` heads were changes_requested (default 5, set in
+`REVIEW.md`, 1 to 99) and the last two heads each named a blocking id no earlier
+head named. The sentence is advice to the implementer: the run still records
+the review and exits 0, and the gate is unchanged.
 `CORE_CONTRACT` is now `"1.1.0"`: it adds `roundSignal` and
 `DEFAULT_STOP_AFTER`, and `packetSettings` returns `stopAfter`. Packet ids and
 the record schema are unchanged.

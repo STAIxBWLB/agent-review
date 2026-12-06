@@ -372,6 +372,10 @@ report, the prompt gives an exact JSON example with string paths in
 `coverage.reviewed`. The runner also accepts the opening-fence bullet that
 Kimi's text renderer may add.
 
+The PR brief includes earlier rounds, and a successful run reports the number
+of distinct reviewed heads. To rerun a host that already recorded a review
+for the same head, pass `--again` and use a fresh output directory.
+
 Pass `--host kimi --keep-session` to keep screened session logs in
 `<out>/kimi-sessions`, including after a reviewer failure. Secret-shaped
 lines and oversized files are replaced with a redaction marker. Symbolic

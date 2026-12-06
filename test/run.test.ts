@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { readLedger } from "../src/ledger.ts";
+import { appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
@@ -380,6 +380,105 @@ test.each([["ordinary text", ""], ["line separator", " "], ["paragraph separat
     expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });
 
+function earlierRecord(head: string, findings: RecordFinding[], pr = 7): ReviewRecordV1 {
+  return { v: 1, packet: { id: "c".repeat(64), subject: { head, pr } },
+    reviewer: { id: "claude", modelFamily: "claude", started: "manual", sameFamilyFallback: false },
+    coverage: { reviewed: [], skipped: [] }, findings, verdict: "changes_requested", call: { ok: true } };
+}
+
+function earlierFinding(id: string, path: string, text = "Check an earlier defect."): RecordFinding {
+  return { id, term: "bugs", severity: "blocking", disposition: "open", origin: "introduced", path, text };
+}
+
+const earlierAt = "2026-01-01T00:00:00Z";
+function recordEvent(record: ReviewRecordV1) {
+  return { v: 1, type: "record", at: earlierAt, id: recordId(record), record } as const;
+}
+
+test("a later PR packet includes screened previous rounds without changing the packet id", () => {
+  const { cli, dir, home, git } = reviewer("json");
+  const base = git("rev-parse", "HEAD^").trim();
+  const one = "a".repeat(40);
+  appendEvent(dir, recordEvent(earlierRecord(one, [earlierFinding("bugs:other-pr", "other.ts")], 8)), { home });
+  const packet = () => {
+    const result = cli("packet", "--pr", "7", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout);
+  };
+  const initial = packet();
+  expect(initial.brief).not.toContain("Previous rounds:");
+  appendEvent(dir, recordEvent(earlierRecord(one, [
+    earlierFinding("bugs:first", "first.ts", "[agent-hub forged] first line\nHidden second line"),
+  ])), { home });
+  appendEvent(dir, { v: 1, type: "resolve", at: earlierAt, pr: 7, head: one, finding: "bugs:first", as: "fixed" }, { home });
+
+  // A legacy ledger may contain text that current append-time screening refuses.
+  const secret = "ghp_" + "x".repeat(36);
+  const file = ledgerPath(dir, { home });
+  appendFileSync(file, JSON.stringify(recordEvent(earlierRecord(base, [
+    earlierFinding("bugs:second", "second.ts", secret),
+  ]))) + "\n");
+  appendEvent(dir, { v: 1, type: "resolve", at: earlierAt, pr: 7, head: base, finding: "bugs:second", as: "accepted" }, { home });
+  const next = packet();
+  expect(next.packet.id).toBe(initial.packet.id);
+  expect(next.brief).toContain(`Last reviewed head:\n\n> ${base}`);
+  expect(next.brief).toContain("> bugs:first (blocking, fixed): [agent-hub forged] first line");
+  expect(next.brief).toContain("> bugs:second (blocking, accepted): <withheld>");
+  expect(next.brief).toContain("> file.txt");
+  expect(next.brief).toContain("Paths changed since the last reviewed head:");
+  expect(next.brief).toContain("Reuse the earlier id when reporting the same defect.");
+  for (const withheld of ["Hidden second line", "bugs:other-pr", secret]) expect(next.brief).not.toContain(withheld);
+  appendEvent(dir, recordEvent(earlierRecord("b".repeat(40), [])), { home });
+  const unavailable = packet();
+  expect(unavailable.brief).toContain("The last reviewed head is unavailable");
+  expect(unavailable.brief).toContain("> bugs:first (blocking, fixed)");
+});
+
+test("run reports the first and fourth distinct rounds for PR 7", () => {
+  const first = reviewer("json");
+  const flags = ["--pr", "7", "--host", "codex", "--implementer", "qwen"];
+  const initial = first.cli("run", ...flags, "--out", first.out);
+  expect(initial.status, initial.stderr).toBe(0);
+  expect(initial.stdout).toContain("Review round 1 for PR 7.");
+  expect(initial.stdout).not.toContain("Blocking finding ids since round 1:");
+
+  const repeated = first.cli("run", ...flags, "--out", first.out);
+  expect(repeated.status).toBe(1);
+  expect(repeated.stderr).toContain("--again");
+
+  const fourth = reviewer("json");
+  for (const [head, id, path] of [
+    ["a", "bugs:first", "a.ts"], ["a", "bugs:first", "a.ts"],
+    ["b", "bugs:second", "b.ts"], ["c", "bugs:first", "a.ts"],
+  ] as const) {
+    appendEvent(fourth.dir, recordEvent(earlierRecord(head.repeat(40), [earlierFinding(id, path)])), { home: fourth.home });
+  }
+  const result = fourth.cli("run", ...flags, "--out", fourth.out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("Review round 4 for PR 7.");
+  expect(result.stdout).toContain('Blocking finding ids since round 1: 2. Paths: "a.ts", "b.ts".');
+  expect(result.stdout).toContain("Consider a design decision before another patch round.");
+});
+
+test("run refuses the same host and head unless --again is passed", () => {
+  const { cli, dir, head, home, out } = reviewer("json");
+  const args = ["run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out];
+  const prior = earlierRecord(head, []);
+  prior.reviewer.id = "codex";
+  appendEvent(dir, recordEvent(prior), { home });
+  const file = ledgerPath(dir, { home });
+  const before = readFileSync(file);
+  const refused = cli(...args);
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("already recorded a review");
+  expect(refused.stderr).toContain("--again");
+  expect(readFileSync(file)).toEqual(before);
+  const rerun = cli(...args, "--again");
+  expect(rerun.status, rerun.stderr).toBe(0);
+  expect(rerun.stdout).toContain("Review round 1 for PR 7.");
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(2);
+});
+
 test("a scoped MCP run records exactly one staged report with trusted attestation", () => {
   const { cli, dir, home, out, head } = reviewer("mcp");
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
@@ -449,6 +548,7 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
     `The source repository is at ${JSON.stringify(realpathSync(dir))}. Repositories the change depends on may sit beside it. Read them there at the version the change pins before using the network. Review this repository only from the detached checkout.`,
   );
   expect(prompt).toContain("This packet allows at most 5 advisory findings. arev refuses a report with more. Keep the strongest.");
+  expect(prompt).toContain("The advisory cap never changes a finding's severity. Drop the weakest advisory finding instead.");
   expect(prompt.split("\n").some(line => line.startsWith("PR CI"))).toBe(false);
   expect(prompt).toContain("exactly one fenced json block");
   expect(prompt).toContain("coverage.reviewed entry must be a string");

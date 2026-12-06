@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Include previous PR rounds in review briefs, require realistic user impact
+  for blocking findings, and report round counts. Rerunning the same reviewer
+  on an already reviewed head requires `--again`.
+  [Issue #172](https://github.com/STAIxBWLB/agent-review/issues/172)
+
 ## 0.18.1
 
 An `--all` JSONL export now names the project ledgers it could not read,

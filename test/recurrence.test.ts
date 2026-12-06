@@ -1,0 +1,108 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { recordId, type LedgerEvent, type ReviewRecordV1 } from "../src/ledger.ts";
+import { fixture } from "./packet-fixture.ts";
+
+const at = "2026-01-01T00:00:00Z";
+const packetId = "d".repeat(64);
+const head = (n: number) => String(n).repeat(40).slice(0, 40);
+
+function record(pr: number, ids: string[], disposition: "open" | "accepted" | "fixed" = "open"): LedgerEvent {
+  const value: ReviewRecordV1 = {
+    v: 1, packet: { id: packetId, subject: { head: head(pr % 10), pr } },
+    reviewer: { id: "r", modelFamily: "f", started: "self", sameFamilyFallback: false },
+    findings: ids.map(id => ({ id, term: "bugs" as const, severity: "blocking" as const, disposition, origin: "introduced" as const, text: `It's ${id}` })),
+    coverage: { reviewed: [], skipped: [] }, verdict: "changes_requested", call: { ok: true },
+  };
+  return { v: 1, type: "record", at, id: recordId(value), record: value };
+}
+
+function setup() {
+  const repo = fixture(), outside = fixture();
+  const write = (project: string, ...events: LedgerEvent[]) => {
+    const path = join(repo.home, "review", project, "ledger.jsonl");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, events.map(event => JSON.stringify(event) + "\n").join(""));
+  };
+  const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../bin/arev.js"), "recurrence", ...args],
+    { cwd: outside.home, env: { ...process.env, AGENTHUB_HOME: repo.home } });
+  return { repo, write, run };
+}
+
+test("lists a semantic id seen in three PRs and omits positional and below-threshold ids", () => {
+  const { write, run } = setup();
+  write("github.com/o/a", record(1, ["bugs:shared", "N1", "bugs:rare"]), record(2, ["bugs:shared", "N1"]), record(3, ["bugs:shared", "N1"]),
+    record(4, ["bugs:fixed-on-record"], "fixed"));
+  const result = run("--json");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const { recurring } = JSON.parse(result.stdout.toString());
+  expect(recurring.map((item: { id: string }) => item.id)).toEqual(["bugs:shared"]);
+  expect(recurring[0].prs.map((row: { pr: number }) => row.pr)).toEqual([1, 2, 3]);
+});
+
+test("a false_positive resolution removes that PR from the count", () => {
+  const { write, run } = setup();
+  const fp: LedgerEvent = { v: 1, type: "resolve", at, head: head(3), pr: 3, finding: "bugs:shared", as: "false_positive", rationale: "no" };
+  write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]), fp);
+  expect(JSON.parse(run("--json").stdout.toString()).recurring).toEqual([]);
+  expect(JSON.parse(run("--json", "--min", "2").stdout.toString()).recurring).toHaveLength(1);
+});
+
+test("accepted resolutions are shown and fixed resolutions leave the count", () => {
+  const { write, run } = setup();
+  const res = (n: number, as: "accepted" | "fixed", finding = "bugs:shared"): LedgerEvent =>
+    ({ v: 1, type: "resolve", at, head: head(n), pr: n, finding, as, rationale: "ok" });
+  write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]), res(1, "accepted"));
+  const { recurring } = JSON.parse(run("--json").stdout.toString());
+  expect(recurring[0].prs.find((row: { pr: number }) => row.pr === 1).dispositions).toEqual(["accepted"]);
+  write("github.com/o/b", record(1, ["bugs:other"]), record(2, ["bugs:other"]), record(3, ["bugs:other"]), res(3, "fixed", "bugs:other"));
+  expect(JSON.parse(run("--json", "--min", "3").stdout.toString()).recurring.map((i: { id: string }) => i.id)).toEqual(["bugs:shared"]);
+});
+
+test("the last event wins: a false_positive later accepted counts again", () => {
+  const { write, run } = setup();
+  const res = (as: "false_positive" | "accepted"): LedgerEvent =>
+    ({ v: 1, type: "resolve", at, head: head(3), pr: 3, finding: "bugs:shared", as, rationale: "r" });
+  write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]), res("false_positive"));
+  expect(JSON.parse(run("--json").stdout.toString()).recurring).toEqual([]);
+  write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]), res("false_positive"), res("accepted"));
+  expect(JSON.parse(run("--json").stdout.toString()).recurring).toHaveLength(1);
+});
+
+test("--propose counts across project ledgers, prints one amem command per id and writes nothing", () => {
+  const { repo, write, run } = setup();
+  write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]));
+  write("github.com/o/b", record(9, ["bugs:shared"]));
+  const before = readdirSync(repo.home, { recursive: true }).sort();
+  const result = run("--propose");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const lines = result.stdout.toString().trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toStartWith("amem note add --kind finding --title 'Recurring review finding bugs:shared'");
+  expect(lines[0]).toContain("github.com/o/a#1");
+  expect(lines[0]).toContain("github.com/o/b#9");
+  expect(lines[0]).toContain("'\\''");
+  expect(readdirSync(repo.home, { recursive: true }).sort()).toEqual(before);
+});
+
+test("a later record that reclassifies an id moves its PR to the latest pass", () => {
+  const { write, run } = setup();
+  const security = (pr: number): LedgerEvent => {
+    const event = record(pr, ["bugs:shared"]);
+    if (event.type === "record") event.record.findings[0]!.term = "security";
+    return { ...event, id: event.type === "record" ? recordId(event.record) : "" } as LedgerEvent;
+  };
+  write("github.com/o/a", record(1, ["bugs:shared"]), security(1), security(2), security(3));
+  const { recurring } = JSON.parse(run("--json").stdout.toString());
+  expect(recurring.map((item: { pass: string; prs: unknown[] }) => [item.pass, item.prs.length])).toEqual([["security", 3]]);
+});
+
+test("refuses bad flags", () => {
+  const { run } = setup();
+  expect(run("--json", "--propose").exitCode).not.toBe(0);
+  expect(run("--min", "0").exitCode).not.toBe(0);
+  expect(run("--since", "yesterday").exitCode).not.toBe(0);
+  expect(run("--since", "2026-02-30").exitCode).not.toBe(0);
+  expect(run("--since", "2026-13-01").exitCode).toBe(2);
+});

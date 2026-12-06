@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Added `arev recurrence [--since DATE] [--min N] [--json | --propose]`: lists semantic finding ids that recur in at least N pull requests (default 3) across the local project ledgers, and prints one `amem note add` command per id with `--propose`. It reads the ledgers only and writes nothing.
+- Make the round signal's stop configurable with `[review] stop_after` in
+  `REVIEW.md` (default 5 changes_requested heads), and stop only while the last
+  two heads each add new blocking ids. Core contract 1.1.0 adds `roundSignal`
+  and `DEFAULT_STOP_AFTER`; `packetSettings` returns `stopAfter`.
+  [Issue #180](https://github.com/STAIxBWLB/agent-review/issues/180)
 
 ## 0.19.1
 

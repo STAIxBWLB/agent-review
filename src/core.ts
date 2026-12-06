@@ -1,4 +1,4 @@
-export const CORE_CONTRACT = "1.0.0";
+export const CORE_CONTRACT = "1.1.0";
 
 export {
   parseReviewFindings, blocksApproval, findingsForHead, findingTally, findingFollowUps,
@@ -23,3 +23,5 @@ export {
 export { recordReview, parseReviewRecord, resolveFinding, coverageState, COVERAGE_PREFIX } from "./record.ts";
 export { gateReport, type GateResult } from "./gate.ts";
 export { chooseHost, HOST_ORDER, type HostChoice } from "./host.ts";
+export { roundSignal, type RoundSignal } from "./review-rounds.ts";
+export { DEFAULT_STOP_AFTER, type ReviewMdSettings } from "./review-md.ts";

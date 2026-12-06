@@ -21,7 +21,7 @@ export function packetSettings(cwd: string, bundle: PacketBundle): ReviewMdSetti
 }
 
 export function appendPacketEvent(
-  cwd: string, bundle: PacketBundle, settings: ReviewMdSettings, copy?: Extract<LedgerEvent, { type: "packet" }>["copy"],
+  cwd: string, bundle: PacketBundle, settings: Omit<ReviewMdSettings, "stopAfter">, copy?: Extract<LedgerEvent, { type: "packet" }>["copy"],
 ): void {
   appendEvent(cwd, { v: 1, type: "packet", at: new Date().toISOString(), packet: bundle.packet,
     review: { advisory_cap: settings.advisoryCap }, ...(copy === undefined ? {} : { copy }) });

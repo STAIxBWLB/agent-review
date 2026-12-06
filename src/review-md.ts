@@ -14,9 +14,13 @@ import type { RuleText } from "./rules.ts";
 /** The spec's default cap, and the largest one a report can honour: one report carries at most 64 findings. */
 export const DEFAULT_ADVISORY_CAP = 5;
 export const MAX_ADVISORY_CAP = 64;
+/** #180: the round signal fires from this many changes_requested heads, when the rounds also stop converging. */
+export const DEFAULT_STOP_AFTER = 5;
+export const MAX_STOP_AFTER = 99;
 
 export interface ReviewMdSettings {
   advisoryCap: number;
+  stopAfter: number;
   sameFamily: "allow" | "deny";
 }
 
@@ -25,7 +29,7 @@ type Section = "review" | "gate";
 const HEADING = /^\[([A-Za-z_][A-Za-z0-9_-]*)\]\s*(.*)$/;
 const SETTING = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]*)"|(\S+))\s*$/;
 const KEYS: Record<Section, { accepts: readonly string[]; example: string }> = {
-  review: { accepts: ["advisory_cap"], example: "advisory_cap = 3" },
+  review: { accepts: ["advisory_cap", "stop_after"], example: "advisory_cap = 3" },
   gate: { accepts: ["same_family"], example: 'same_family = "allow"' },
 };
 
@@ -81,9 +85,10 @@ export function parseReviewMd(rules: readonly RuleText[]): ReviewMdSettings {
     if (open) record(open, line, `a [${open}] line`);
   }
 
-  const cap = settings.get("review.advisory_cap"), family = settings.get("gate.same_family");
+  const cap = settings.get("review.advisory_cap"), stop = settings.get("review.stop_after"), family = settings.get("gate.same_family");
   return {
     advisoryCap: cap === undefined ? DEFAULT_ADVISORY_CAP : capValue(cap),
+    stopAfter: stop === undefined ? DEFAULT_STOP_AFTER : stopValue(stop),
     sameFamily: family === undefined ? "deny" : familyValue(family),
   };
 }
@@ -92,6 +97,14 @@ function capValue(raw: string): number {
   if (!/^[0-9]+$/.test(raw) || Number(raw) > MAX_ADVISORY_CAP) {
     throw new Refusal(`REVIEW.md sets [review] advisory_cap = "${shown(raw)}", which is not a whole number in 0-${MAX_ADVISORY_CAP}`,
       `set advisory_cap to a number in 0-${MAX_ADVISORY_CAP}, or omit it for the default ${DEFAULT_ADVISORY_CAP}`);
+  }
+  return Number(raw);
+}
+
+function stopValue(raw: string): number {
+  if (!/^[1-9][0-9]?$/.test(raw)) {
+    throw new Refusal(`REVIEW.md sets [review] stop_after = "${shown(raw)}", which is not a whole number in 1-${MAX_STOP_AFTER}`,
+      `set stop_after to a number in 1-${MAX_STOP_AFTER}, or omit it for the default ${DEFAULT_STOP_AFTER}`);
   }
   return Number(raw);
 }

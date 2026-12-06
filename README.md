@@ -202,7 +202,7 @@ exits nonzero either way.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"1.0.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"1.1.0"`, versioned independently of the package. Adding an
 export requires a contract minor bump. Removing or renaming an export or
 changing its behavior requires a contract major bump and a changelog Upgrade note.
 
@@ -222,6 +222,7 @@ changing its behavior requires a contract major bump and a changelog Upgrade not
   `Refusal`, `COVERAGE_PREFIX`. Types: `ReviewRecordV1`, `RecordFinding`, `FindingDisposition`,
   `FindingOrigin`, `LedgerEvent`.
 - Gate: `gateReport` and type `GateResult`.
+- Rounds: `roundSignal`, `DEFAULT_STOP_AFTER`. Types: `RoundSignal`, `ReviewMdSettings`.
 - Hosts: `chooseHost`, `HOST_ORDER` and type `HostChoice`.
 
 Callers own authority. Pass `person: true` to `resolveFinding` only for an
@@ -374,7 +375,11 @@ report, the prompt gives an exact JSON example with string paths in
 Kimi's text renderer may add.
 
 The PR brief includes earlier rounds, and a successful run reports the number
-of distinct reviewed heads. To rerun a host that already recorded a review
+of distinct reviewed heads. It also tells the implementer to stop patching and
+ask the person for a redesign, a narrower spec or a split once `stop_after`
+heads (default 5) ended changes_requested and the last two heads each added a
+blocking finding id no earlier head named. Set it at the merge base with
+`[review] stop_after = N` (1-99) in `REVIEW.md`. To rerun a host that already recorded a review
 for the same head, pass `--again` and use a fresh output directory.
 
 Pass `--host kimi --keep-session` to keep screened session logs in

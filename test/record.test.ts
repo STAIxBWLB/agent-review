@@ -500,6 +500,13 @@ test("arev record without a packet for the report's id names the packet command"
   expect(result.stderr).toContain("arev packet");
 });
 
+test("a run report that puts blocked checks in reviewer is refused as an unknown field (#184 AC3)", () => {
+  const run = { packetId: options.packet.id, host: "kimi", model: "m", implementer: "claude", sameFamilyFallback: false };
+  const report = reportFor(HEAD, { reviewer: { checks: "The read-only review sandbox blocked tests, typecheck, and pack." } });
+  expect(() => parseReviewRecord(report, { ...options, run })).toThrow("reviewer has an unknown field (checks)");
+  expect(parseReviewRecord(reportFor(HEAD, { reviewer: {} }), { ...options, run }).reviewer.id).toBe("kimi");
+});
+
 test("light comes only from the --light flag, and a report that carries it is refused as an unknown field", () => {
   expect(parseReviewRecord(reportFor(HEAD), options).light).toBeUndefined();
   expect(parseReviewRecord(reportFor(HEAD), { ...options, light: true }).light).toBe(true);

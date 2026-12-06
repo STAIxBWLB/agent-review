@@ -119,7 +119,9 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     "If you do not stage a report over MCP, end the answer with exactly one fenced json block and no trailing text.",
     // Issue #136: arev records the call outcome it observed; a reviewer read call as "every command I tried ran".
     "Use the field names and types in this example. Set verdict and findings from your review. Leave call as in the example: arev records the call outcome it observed.",
-    "List each unit you could not review in coverage.skipped with the reason. Name a check the read-only sandbox blocked (tests, typecheck, pack) in your answer text.",
+    // Issue #184: a reviewer answering with only the json block put the blocked checks into reviewer, and arev refused the report.
+    "Leave reviewer as in the example, an empty object: arev fills it in, and a field added to it makes arev refuse the report.",
+    "List each unit you could not review in coverage.skipped with the reason. Name a check the read-only sandbox blocked (tests, typecheck, pack) as prose before the fenced json block, never as a report field.",
     "Replace the example path with all reviewed paths from packet.json. Each coverage.reviewed entry must be a string, never an object.",
     'Use {"path":"relative/path","reason":"why it was skipped"} in coverage.skipped. Account for every reviewable unit.',
     "```json",

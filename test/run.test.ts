@@ -570,7 +570,9 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   // Issues #135 and #136.
   expect(promptLines[checkoutLine + 3]).toBe("Check the acceptance criteria the change claims, then look for defects they do not name. For each changed branch, option and early return, check how it combines with the other options and states (two options together, a value above or below the expected one, every item filtered out), and whether the output shape and exit status stay the same across those paths.");
   expect(promptLines).toContain("Use the field names and types in this example. Set verdict and findings from your review. Leave call as in the example: arev records the call outcome it observed.");
-  expect(promptLines).toContain("List each unit you could not review in coverage.skipped with the reason. Name a check the read-only sandbox blocked (tests, typecheck, pack) in your answer text.");
+  // Issue #184.
+  expect(promptLines).toContain("Leave reviewer as in the example, an empty object: arev fills it in, and a field added to it makes arev refuse the report.");
+  expect(promptLines).toContain("List each unit you could not review in coverage.skipped with the reason. Name a check the read-only sandbox blocked (tests, typecheck, pack) as prose before the fenced json block, never as a report field.");
   expect(prompt).not.toContain("Set verdict, findings and call");
   const fence = String.fromCharCode(96).repeat(3);
   const sections = prompt.split(fence);

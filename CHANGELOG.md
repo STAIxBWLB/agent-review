@@ -2,10 +2,25 @@
 
 ## Unreleased
 
+## 0.19.0
+
+Review rounds on one PR now converge. The brief carries the earlier rounds, a
+blocking finding needs realistic user impact, and `arev run` reports the round.
+
 - Include previous PR rounds in review briefs, require realistic user impact
   for blocking findings, and report round counts. Rerunning the same reviewer
   on an already reviewed head requires `--again`.
   [Issue #172](https://github.com/STAIxBWLB/agent-review/issues/172)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.19.0`. Bun 1.4.4 or newer is required.
+
+`arev run` now refuses to review a head again with a host that already
+recorded a review for it; pass `--again` to rerun. Reviewer briefs change
+wording, but packet ids, the record schema and `CORE_CONTRACT` (`"1.0.0"`) do not.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.18.1...v0.19.0)
 
 ## 0.18.1
 

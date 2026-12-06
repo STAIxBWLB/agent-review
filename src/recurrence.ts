@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { readLedgerAt, reviewHome, shown, type LedgerEvent } from "./ledger.ts";
+import { readLedgerAt, reviewHome, secretShaped, shown, type LedgerEvent } from "./ledger.ts";
 import { projectLedgers } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 
@@ -45,7 +45,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       }
     }
   }
-  return [...found.values()].filter(item => item.prs.length >= min)
+  return [...found.values()].filter(item => item.prs.length >= min && !secretShaped(item.id))
     .map(({ at: _at, ...item }) => item).sort((a, b) => b.prs.length - a.prs.length || (a.pass + a.id < b.pass + b.id ? -1 : 1));
 }
 
@@ -65,7 +65,8 @@ export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
       options: { since: { type: "string" }, min: { type: "string" }, json: { type: "boolean" }, propose: { type: "boolean" } } }));
   } catch { throw new PacketUsageError(usage); }
   if (values.json && values.propose) throw new PacketUsageError(usage);
-  if (values.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.since)) throw new PacketUsageError("Pass --since as YYYY-MM-DD.");
+  if (values.since !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(values.since) ||
+      new Date(`${values.since}T00:00:00Z`).toISOString().slice(0, 10) !== values.since)) throw new PacketUsageError("Pass --since as YYYY-MM-DD.");
   if (values.min !== undefined && !/^[1-9]\d{0,3}$/.test(values.min)) throw new PacketUsageError("Pass a positive integer to --min.");
   const home = reviewHome();
   const ledgers: { project: string; events: LedgerEvent[] }[] = [];

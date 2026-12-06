@@ -74,12 +74,17 @@ const NOTE_MAX = 3000;
 export const amemCommand = (item: Recurrence): string => {
   // Issue #183: the note body stays within NOTE_MAX. References past the budget become "and N more"; the count stays.
   const refs = item.prs.map(row => `${shown(row.project)}#${row.pr}`);
-  const body = (kept: number) => `${item.id} recurred in ${refs.length} PRs (` +
-    [...refs.slice(0, kept), ...(kept < refs.length ? [`and ${refs.length - kept} more`] : [])].join(", ") +
-    `). Last text: ${prose(item.text)}`;
-  let kept = refs.length;
-  while (kept > 0 && body(kept).length > NOTE_MAX) kept--;
-  return `amem note add --kind finding --title ${quote(`Recurring review finding ${item.id}`)} ${quote(body(kept))}`;
+  const head = `${item.id} recurred in ${refs.length} PRs (`, tail = `). Last text: ${prose(item.text)}`;
+  // One pass: listed is the length of the first kept references joined by ", "; keep the largest count that fits.
+  let kept = 0, listed = 0;
+  for (let n = 0; ; n++) {
+    const more = n < refs.length ? `${n ? ", " : ""}and ${refs.length - n} more`.length : 0;
+    if (head.length + listed + more + tail.length <= NOTE_MAX) kept = n;
+    if (n === refs.length) break;
+    listed += (n ? 2 : 0) + refs[n]!.length;
+  }
+  const list = [...refs.slice(0, kept), ...(kept < refs.length ? [`and ${refs.length - kept} more`] : [])].join(", ");
+  return `amem note add --kind finding --title ${quote(`Recurring review finding ${item.id}`)} ${quote(head + list + tail)}`;
 };
 
 export function recurrenceCommand(_cwd: string, args: readonly string[]): void {

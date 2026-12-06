@@ -2,9 +2,24 @@
 
 ## Unreleased
 
+## 0.18.1
+
+An `--all` JSONL export now names the project ledgers it could not read,
+instead of leaving them out without saying so.
+
 - Report unread project ledgers in the JSONL export trailer so an all-project
   export can signal incomplete coverage.
   [Issue #169](https://github.com/STAIxBWLB/agent-review/issues/169)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.18.1`. Bun 1.4.4 or newer is required.
+
+The export schema stays `agent-review.ledger-export/v1`. The trailer gains
+`unread`, and `incomplete` is also true when a project went unread. A consumer
+that ignores unknown fields needs no change. `CORE_CONTRACT` stays `"1.0.0"`.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.18.0...v0.18.1)
 
 ## 0.18.0
 

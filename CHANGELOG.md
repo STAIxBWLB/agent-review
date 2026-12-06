@@ -2,8 +2,26 @@
 
 ## Unreleased
 
-- `arev recurrence --propose` keeps each note body within 3,000 characters: it lists pull requests up to that budget, ends the list with `and N more`, and still states the total count (#183).
-- The reviewer prompt says to name checks the read-only sandbox blocked as prose before the json block, never as a report field, and to leave `reviewer` as in the example. A report with a field added to `reviewer` is still refused (#184).
+## 0.20.1
+
+`arev recurrence --propose` keeps its amem note within amem's text limit, and
+the reviewer prompt says where blocked checks go.
+
+- Keep each `arev recurrence --propose` note body within 3,000 characters: list
+  pull requests up to that budget, end the list with `and N more`, and still
+  state the total count.
+  [Issue #183](https://github.com/STAIxBWLB/agent-review/issues/183)
+- Tell the reviewer to name checks the read-only sandbox blocked as prose
+  before the json block, never as a report field, and to leave `reviewer` as
+  in the example. A report with a field added to `reviewer` is still refused.
+  [Issue #184](https://github.com/STAIxBWLB/agent-review/issues/184)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.20.1`. Bun 1.4.4 or newer is required.
+
+Only `--propose` output for long PR lists and reviewer prompt wording change.
+Packet ids, the record schema and `CORE_CONTRACT` (`"1.1.0"`) are unchanged.
 
 ## 0.20.0
 

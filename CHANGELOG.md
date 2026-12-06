@@ -2,12 +2,31 @@
 
 ## Unreleased
 
+## 0.20.0
+
+`arev recurrence` lists finding ids that recur across pull requests, and the
+round signal's stop is configurable and waits for rounds that keep adding new
+blocking ids.
+
 - Added `arev recurrence [--since DATE] [--min N] [--json | --propose]`: lists semantic finding ids that recur in at least N pull requests (default 3) across the local project ledgers, and prints one `amem note add` command per id with `--propose`. It reads the ledgers only and writes nothing.
 - Make the round signal's stop configurable with `[review] stop_after` in
   `REVIEW.md` (default 5 changes_requested heads), and stop only while the last
   two heads each add new blocking ids. Core contract 1.1.0 adds `roundSignal`
   and `DEFAULT_STOP_AFTER`; `packetSettings` returns `stopAfter`.
   [Issue #180](https://github.com/STAIxBWLB/agent-review/issues/180)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.20.0`. Bun 1.4.4 or newer is required.
+
+`arev run` no longer stops at round four. It stops after `[review] stop_after`
+changes_requested heads (default 5, set in `REVIEW.md`, 1 to 99) and only while
+the last two heads each named a blocking id no earlier head named.
+`CORE_CONTRACT` is now `"1.1.0"`: it adds `roundSignal` and
+`DEFAULT_STOP_AFTER`, and `packetSettings` returns `stopAfter`. Packet ids and
+the record schema are unchanged.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.19.1...v0.20.0)
 
 ## 0.19.1
 

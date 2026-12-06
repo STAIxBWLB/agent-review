@@ -6,14 +6,15 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
-import { Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
+import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
 import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { advisoryCapGuidance, renderRoundSignal } from "./review-rounds.ts";
 import { mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
-const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session].";
+const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again].";
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const IDENTITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_KEYS = ["HOME", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TMPDIR"] as const;
@@ -30,7 +31,7 @@ function runOptions(args: readonly string[]) {
       args: [...args], tokens: true,
       options: {
         pr: { type: "string" }, host: { type: "string" }, implementer: { type: "string" },
-        timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" },
+        timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
       },
     });
   } catch { throw new PacketUsageError(RUN_USAGE); }
@@ -129,6 +130,7 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     "Each finding needs a semantic id, term (bugs, security or compliance), severity (blocking or advisory),",
     "disposition (open, fixed or false_positive), origin (introduced, pre_existing or indeterminate), and text.",
     `This packet allows at most ${advisoryCap} advisory findings. arev refuses a report with more. Keep the strongest.`,
+    advisoryCapGuidance,
     "Finding format example (do not copy into the report):",
     JSON.stringify({
       id: "bugs:missing-input-check", term: "bugs", severity: "blocking", disposition: "open",
@@ -446,6 +448,15 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   if (insideWorktree(root, out)) {
     throw new Refusal("The reviewer output directory is inside the source worktree", "choose an --out directory outside the worktree");
   }
+  let ci: PrCiSnapshot | undefined;
+  const bundle = buildPacket(root, requestFor(root, options.pr), { onPrCi: snapshot => { ci = snapshot; } });
+  const { head, pr } = bundle.packet.subject;
+  if (!options.again && readLedger(root).some(event =>
+    event.type === "record" && event.record.packet.subject.head === head && event.record.reviewer.id === host)) {
+    throw new Refusal(`Host ${host} already recorded a review for head ${head}.`,
+      "use the existing record, or pass --again to rerun this reviewer");
+  }
+
   try { mkdirSync(out, { recursive: true, mode: 0o700 }); }
   catch { throw new Refusal("Cannot create the reviewer output directory", "choose a writable --out path outside the repository"); }
   const hasOutput = [STDOUT_FILE, STDERR_FILE, RESPONSE_FILE, RUN_REPORT_FILE, RUN_STATE_FILE, HOST_MCP_FILE, ...(options["keep-session"] ? [KIMI_SESSIONS] : [])].some(name => {
@@ -475,9 +486,6 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     throw new Refusal("The arev executable is unavailable for reviewer MCP", "put the installed arev command on PATH outside the source worktree");
   }
 
-  let ci: PrCiSnapshot | undefined;
-  const bundle = buildPacket(root, requestFor(root, options.pr), { onPrCi: snapshot => { ci = snapshot; } });
-  const { head } = bundle.packet.subject;
   const callerHome = process.env.HOME ?? homedir();
   const model = modelOf(host, callerHome, homes);
   const run: RunAttestation = {
@@ -584,6 +592,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       throw new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
     }
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
+    if (pr !== undefined) {
+      for (const line of renderRoundSignal(readLedger(root), pr)) console.log(line);
+    }
     if (removalRefusal !== undefined) throw removalRefusal;
     return EXIT.ok;
   } catch (error) {

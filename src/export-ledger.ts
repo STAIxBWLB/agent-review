@@ -119,8 +119,13 @@ export function exportLedgerJsonl(
   const offsets = decodeCursor(options.cursor);
   const home = reviewHome();
   const review = join(home, "review");
-  const ledgers = projectLedgers(review).filter(({ file, project }) =>
-    file !== undefined && !secretShaped(project) && (options.project === undefined || project === options.project));
+  const unreadProjects = new Set<string>();
+  const ledgers = projectLedgers(review).filter(({ file, project }) => {
+    const readable = file !== undefined && !secretShaped(project);
+    if (options.project !== undefined) return readable && project === options.project;
+    if (!readable) unreadProjects.add(project);
+    return readable;
+  });
   if (options.project !== undefined && ledgers.length === 0) {
     throw new Refusal("No ledger matches --project.", `list project directories under ${shown(review)} and pass a project id from there`);
   }
@@ -153,13 +158,12 @@ export function exportLedgerJsonl(
       });
     } catch (error) {
       if (opened || options.project !== undefined) throw error;
-      if (!(error instanceof Refusal) && (error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw new Refusal("A project ledger could not be opened.", `check the ledgers under ${shown(review)} and retry`);
-      }
-      // A symlink or a project that disappeared after discovery is not read.
+      unreadProjects.add(project);
     }
   }
   const nextCursor = Buffer.from(JSON.stringify({ v: 1, offsets: Object.fromEntries(offsets) })).toString("base64url");
+  const unread = [...unreadProjects].map(shown).sort();
   for (const row of rows) emit(JSON.stringify(row));
-  emit(JSON.stringify({ type: "trailer", schema, exported: rows.length, passed, skipped, nextCursor, incomplete: skipped > 0 }));
+  emit(JSON.stringify({ type: "trailer", schema, exported: rows.length, passed, skipped, nextCursor,
+    unread, incomplete: skipped > 0 || unread.length > 0 }));
 }

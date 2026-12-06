@@ -71,4 +71,5 @@ test("refuses bad flags", () => {
   expect(run("--min", "0").exitCode).not.toBe(0);
   expect(run("--since", "yesterday").exitCode).not.toBe(0);
   expect(run("--since", "2026-02-30").exitCode).not.toBe(0);
+  expect(run("--since", "2026-13-01").exitCode).toBe(2);
 });

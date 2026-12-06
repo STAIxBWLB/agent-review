@@ -49,6 +49,10 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     .map(({ at: _at, ...item }) => item).sort((a, b) => b.prs.length - a.prs.length || (a.pass + a.id < b.pass + b.id ? -1 : 1));
 }
 
+const validDate = (value: string): boolean => {
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value;
+};
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const prose = (value: string) => shown(frame(value)).replace(/\s+/g, " ").slice(0, 300);
 
@@ -65,8 +69,7 @@ export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
       options: { since: { type: "string" }, min: { type: "string" }, json: { type: "boolean" }, propose: { type: "boolean" } } }));
   } catch { throw new PacketUsageError(usage); }
   if (values.json && values.propose) throw new PacketUsageError(usage);
-  if (values.since !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(values.since) ||
-      new Date(`${values.since}T00:00:00Z`).toISOString().slice(0, 10) !== values.since)) throw new PacketUsageError("Pass --since as YYYY-MM-DD.");
+  if (values.since !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(values.since) || !validDate(values.since))) throw new PacketUsageError("Pass --since as YYYY-MM-DD.");
   if (values.min !== undefined && !/^[1-9]\d{0,3}$/.test(values.min)) throw new PacketUsageError("Pass a positive integer to --min.");
   const home = reviewHome();
   const ledgers: { project: string; events: LedgerEvent[] }[] = [];

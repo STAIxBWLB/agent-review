@@ -19,27 +19,31 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
   for (const { project, events } of ledgers) {
     const prOfHead = new Map<string, number>();
     const falsePositive = new Set<string>();
+    const resolved = new Map<string, string>();
     for (const event of events) {
       if (event.type === "record" && event.record.packet.subject.pr !== undefined) prOfHead.set(event.record.packet.subject.head, event.record.packet.subject.pr);
     }
     for (const event of events) {
-      if (event.type !== "resolve" || event.as !== "false_positive") continue;
+      if (event.type !== "resolve") continue;
       const pr = event.pr ?? prOfHead.get(event.head);
-      if (pr !== undefined) falsePositive.add(`${pr}\0${event.finding}`);
+      if (pr === undefined) continue;
+      resolved.set(`${pr}\0${event.finding}`, event.as);
+      if (event.as === "false_positive") falsePositive.add(`${pr}\0${event.finding}`);
     }
     for (const event of events) {
       if (event.type !== "record" || (since !== undefined && event.at < since)) continue;
       const { head, pr } = event.record.packet.subject;
       if (pr === undefined) continue;
       for (const finding of event.record.findings) {
-        if (positionalFindingId(finding.id) || (finding.disposition !== "open" && finding.disposition !== "accepted") ||
+        const disposition = resolved.get(`${pr}\0${finding.id}`) ?? finding.disposition;
+        if (positionalFindingId(finding.id) || (disposition !== "open" && disposition !== "accepted") ||
             falsePositive.has(`${pr}\0${finding.id}`)) continue;
         const key = `${finding.term}:${finding.id}`;
         const entry = found.get(key) ?? { id: finding.id, pass: finding.term, prs: [], text: "", at: "" };
         let row = entry.prs.find(item => item.project === project && item.pr === pr);
         if (!row) entry.prs.push(row = { project, pr, heads: [], dispositions: [] });
         if (!row.heads.includes(head)) row.heads.push(head);
-        if (!row.dispositions.includes(finding.disposition)) row.dispositions.push(finding.disposition);
+        if (!row.dispositions.includes(disposition)) row.dispositions.push(disposition);
         if (event.at >= entry.at) { entry.at = event.at; entry.text = finding.text; }
         found.set(key, entry);
       }

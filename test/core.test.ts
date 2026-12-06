@@ -37,7 +37,9 @@ test("core records a blocking finding and gates the head after resolution", () =
   process.env.AGENTHUB_HOME = home;
   try {
     const bundle = core.buildPacket(dir, { kind: "range", base, head });
-    core.appendPacketEvent(dir, bundle, core.packetSettings(dir, bundle));
+    const settings = core.packetSettings(dir, bundle);
+    expect(settings.stopAfter).toBe(core.DEFAULT_STOP_AFTER);
+    core.appendPacketEvent(dir, bundle, settings);
     const finding = "bugs:feature-validation";
     core.recordReview(dir, {
       v: 1,

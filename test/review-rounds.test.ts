@@ -33,6 +33,11 @@ test("an id from an earlier record of a re-reviewed head still counts as named",
   expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false, blockingIds: 5 });
 });
 
+test("a head is new-blocking by its last record: a re-review that swaps a new id for a repeated one does not stop", () => {
+  const events = [...["1", "2", "3", "4"].map(head => rec(head, [`bugs:n${head}`])), rec("5", ["bugs:n5"]), rec("5", ["bugs:n4"])];
+  expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false, blockingIds: 5 });
+});
+
 test("approved heads and other PRs are not counted, and a re-reviewed head is judged by its last record", () => {
   const events = [rec("1", ["bugs:a"]), rec("2", [], "approved"), rec("3", ["bugs:b"]), rec("9", ["bugs:x"], "changes_requested", 8),
     rec("4", ["bugs:c"]), rec("2", ["bugs:d"])];

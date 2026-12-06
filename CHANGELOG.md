@@ -2,9 +2,23 @@
 
 ## Unreleased
 
+## 0.19.1
+
+Races, timing windows and corrupt local input are now advisory unless the spec
+or PR puts them in scope, and round four tells the implementer to stop patching.
+
 - Require explicit review scope for races and corrupt local input, and tell
   implementers to stop patching at round four and ask for a design decision.
   [Issue #175](https://github.com/STAIxBWLB/agent-review/issues/175)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.19.1`. Bun 1.4.4 or newer is required.
+
+Only reviewer brief and `arev run` output wording change. Packet ids, the
+record schema and `CORE_CONTRACT` (`"1.0.0"`) are unchanged.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.19.0...v0.19.1)
 
 ## 0.19.0
 

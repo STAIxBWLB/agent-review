@@ -162,8 +162,8 @@ test("code packets without AGENTS.md keep their 0.5.1 packet identity", () => {
     "A finding is blocking only when you verify it and a realistic caller or user meets it in a supported flow, causing a wrong result, data loss, a broken documented contract, or a crossed security boundary. State who meets it and how.",
     "Use advisory and name the condition when a finding needs an actor the spec or PR puts out of scope, such as a same-user process racing the tool or source written to evade a lint scanner, or a combination that no documented flow produces.",
     "Verify with the narrowest command that settles the finding, such as one test file or one type check. Do not rerun the full test suite or a full build; CI runs them. Name the command behind any claim that a compiler, type checker or test fails.",
-    "Coverage: record every reviewable path as reviewed or skipped with a reason.",
     "The advisory cap never changes a finding's severity. Drop the weakest advisory finding instead.",
+    "Coverage: record every reviewable path as reviewed or skipped with a reason.",
   ].join("\n\n"));
 });
 

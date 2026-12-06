@@ -86,6 +86,18 @@ test("--propose counts across project ledgers, prints one amem command per id an
   expect(readdirSync(repo.home, { recursive: true }).sort()).toEqual(before);
 });
 
+test("a later record that reclassifies an id moves its PR to the latest pass", () => {
+  const { write, run } = setup();
+  const security = (pr: number): LedgerEvent => {
+    const event = record(pr, ["bugs:shared"]);
+    if (event.type === "record") event.record.findings[0]!.term = "security";
+    return { ...event, id: event.type === "record" ? recordId(event.record) : "" } as LedgerEvent;
+  };
+  write("github.com/o/a", record(1, ["bugs:shared"]), security(1), security(2), security(3));
+  const { recurring } = JSON.parse(run("--json").stdout.toString());
+  expect(recurring.map((item: { pass: string; prs: unknown[] }) => [item.pass, item.prs.length])).toEqual([["security", 3]]);
+});
+
 test("refuses bad flags", () => {
   const { run } = setup();
   expect(run("--json", "--propose").exitCode).not.toBe(0);

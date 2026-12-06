@@ -40,6 +40,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
         const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text: "", at: "" };
+        state.pass = finding.term;
         state.disposition = finding.disposition;
         if (!state.heads.includes(head)) state.heads.push(head);
         state.text = finding.text;

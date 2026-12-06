@@ -60,6 +60,16 @@ test("accepted resolutions are shown and fixed resolutions leave the count", () 
   expect(JSON.parse(run("--json", "--min", "3").stdout.toString()).recurring.map((i: { id: string }) => i.id)).toEqual(["bugs:shared"]);
 });
 
+test("the last event wins: a false_positive later accepted counts again", () => {
+  const { write, run } = setup();
+  const res = (as: "false_positive" | "accepted"): LedgerEvent =>
+    ({ v: 1, type: "resolve", at, head: head(3), pr: 3, finding: "bugs:shared", as, rationale: "r" });
+  write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]), res("false_positive"));
+  expect(JSON.parse(run("--json").stdout.toString()).recurring).toEqual([]);
+  write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]), res("false_positive"), res("accepted"));
+  expect(JSON.parse(run("--json").stdout.toString()).recurring).toHaveLength(1);
+});
+
 test("--propose counts across project ledgers, prints one amem command per id and writes nothing", () => {
   const { repo, write, run } = setup();
   write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]));

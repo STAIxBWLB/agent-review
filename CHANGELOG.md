@@ -5,9 +5,9 @@
 ### Upgrade
 
 0.16.0 and 0.18.0 changed the console plugin file without saying so in their
-upgrade notes. If `$AGENTHUB_HOME/console/plugins/arev.json` names a version
-older than the installed one, run `arev setup console --undo` and then
-`arev setup console --apply`.
+upgrade notes. If you registered the console plugin with a version before
+0.18.0 and have not registered it since, run `arev setup console --undo` and
+then `arev setup console --apply`.
 
 ## 0.20.1
 

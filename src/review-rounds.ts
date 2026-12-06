@@ -63,6 +63,6 @@ export function renderRoundSignal(events: readonly LedgerEvent[], pr: number): s
   return [
     ...lines,
     `Blocking finding ids since round 1: ${ids.size}. Paths: ${[...paths].sort().map(path => JSON.stringify(path)).join(", ") || "(none recorded)"}.`,
-    "Consider a design decision before another patch round.",
+    "Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.",
   ];
 }

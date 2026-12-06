@@ -457,7 +457,7 @@ test("run reports the first and fourth distinct rounds for PR 7", () => {
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toContain("Review round 4 for PR 7.");
   expect(result.stdout).toContain('Blocking finding ids since round 1: 2. Paths: "a.ts", "b.ts".');
-  expect(result.stdout).toContain("Consider a design decision before another patch round.");
+  expect(result.stdout).toContain("Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.");
 });
 
 test("run refuses the same host and head unless --again is passed", () => {

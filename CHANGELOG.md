@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Require explicit review scope for races and corrupt local input, and tell
+  implementers to stop patching at round four and ask for a design decision.
+  [Issue #175](https://github.com/STAIxBWLB/agent-review/issues/175)
+
 ## 0.19.0
 
 Review rounds on one PR now converge. The brief carries the earlier rounds, a

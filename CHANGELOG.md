@@ -2,9 +2,25 @@
 
 ## Unreleased
 
+## 0.18.0
+
+`arev export --to jsonl` streams every project's review records and
+dispositions as read-only JSONL, so a collector can read the ledgers
+incrementally.
+
 - Export review records and dispositions as read-only JSONL across project
   ledgers, with a resumable cursor and opt-in screened finding text.
   [Issue #166](https://github.com/STAIxBWLB/agent-review/issues/166)
+
+### Upgrade
+
+Update with `bun add -g @staix/agent-review@0.18.0`. Bun 1.4.4 or newer is required.
+
+`CORE_CONTRACT` stays `"1.0.0"`. The export schema is versioned on its own as
+`agent-review.ledger-export/v1`. Existing commands, MCP tools and the ledger
+format are unchanged.
+
+[Full changelog](https://github.com/STAIxBWLB/agent-review/compare/v0.17.3...v0.18.0)
 
 ## 0.17.3
 

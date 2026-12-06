@@ -56,8 +56,8 @@ export interface RoundSignal {
 /**
  * #180: a reviewed head is a distinct head with a record for the PR, judged by its last record. The signal stops the PR
  * once `stopAfter` heads were changes_requested and the last two heads each named a blocking id no earlier head named.
- * A head is new-blocking by its last record; the ids it is compared against, and the summary, come from every record of
- * earlier heads, so a re-review that drops an id does not forget it.
+ * A head is new-blocking by its last record; it is compared against every id, at any severity, from every record of
+ * earlier heads, so a re-review that drops an id or raises an advisory to blocking does not count as new.
  */
 export function roundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): RoundSignal {
   const records = new Map<string, RecordEvent[]>();
@@ -67,22 +67,23 @@ export function roundSignal(events: readonly LedgerEvent[], pr: number, stopAfte
     records.set(head, [...records.get(head) ?? [], event]);
   }
   const order = [...records.keys()];
-  const seen = new Set<string>(), paths = new Set<string>(), adds: boolean[] = [];
+  const named = new Set<string>(), blocking = new Set<string>(), paths = new Set<string>(), adds: boolean[] = [];
   let changesRequested = 0;
   for (const head of order) {
     const all = records.get(head)!, last = all.at(-1)!.record;
     if (last.verdict === "changes_requested") changesRequested++;
-    adds.push(last.findings.some(finding => finding.severity === "blocking" && !seen.has(finding.id)));
+    adds.push(last.findings.some(finding => finding.severity === "blocking" && !named.has(finding.id)));
     for (const finding of all.flatMap(event => event.record.findings)) {
+      named.add(finding.id);
       if (finding.severity !== "blocking") continue;
-      seen.add(finding.id);
+      blocking.add(finding.id);
       const path = finding.path;
       if (path !== undefined && !deniedReportPath(path) && !secretShaped(path)) paths.add(path);
     }
   }
   // ponytail: the convergence window is fixed at two heads; make it a REVIEW.md key if a project needs another width.
   const stop = changesRequested >= stopAfter && adds.length >= 2 && adds.slice(-2).every(Boolean);
-  return { round: order.length, changesRequested, stop, blockingIds: seen.size, paths: [...paths].sort() };
+  return { round: order.length, changesRequested, stop, blockingIds: blocking.size, paths: [...paths].sort() };
 }
 
 export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): string[] {

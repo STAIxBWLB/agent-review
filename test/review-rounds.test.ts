@@ -38,6 +38,13 @@ test("a head is new-blocking by its last record: a re-review that swaps a new id
   expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false, blockingIds: 5 });
 });
 
+test("an advisory id raised to blocking on a later head is not new", () => {
+  const advisory = rec("1", ["bugs:a"]);
+  if (advisory.type === "record") advisory.record.findings[0]!.severity = "advisory";
+  const events = [advisory, rec("2", ["bugs:b"]), rec("3", ["bugs:a"])];
+  expect(roundSignal(events, 7, 3)).toMatchObject({ changesRequested: 3, stop: false, blockingIds: 2 });
+});
+
 test("approved heads and other PRs are not counted, and a re-reviewed head is judged by its last record", () => {
   const events = [rec("1", ["bugs:a"]), rec("2", [], "approved"), rec("3", ["bugs:b"]), rec("9", ["bugs:x"], "changes_requested", 8),
     rec("4", ["bugs:c"]), rec("2", ["bugs:d"])];

@@ -1,0 +1,87 @@
+import { parseArgs } from "node:util";
+import { join } from "node:path";
+import { frame } from "./frame.ts";
+import { positionalFindingId } from "./findings.ts";
+import { readLedgerAt, reviewHome, shown, type LedgerEvent } from "./ledger.ts";
+import { projectLedgers } from "./project-ledgers.ts";
+import { PacketUsageError } from "./packet-cli.ts";
+
+export interface Recurrence {
+  id: string;
+  pass: string;
+  prs: { project: string; pr: number; heads: string[]; dispositions: string[] }[];
+  text: string;
+}
+
+/** Semantic ids seen open or accepted (never only false_positive) in at least `min` distinct PRs, over the given ledgers. */
+export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[], min: number, since?: string): Recurrence[] {
+  const found = new Map<string, Recurrence & { at: string }>();
+  for (const { project, events } of ledgers) {
+    const prOfHead = new Map<string, number>();
+    const falsePositive = new Set<string>();
+    for (const event of events) {
+      if (event.type === "record" && event.record.packet.subject.pr !== undefined) prOfHead.set(event.record.packet.subject.head, event.record.packet.subject.pr);
+    }
+    for (const event of events) {
+      if (event.type !== "resolve" || event.as !== "false_positive") continue;
+      const pr = event.pr ?? prOfHead.get(event.head);
+      if (pr !== undefined) falsePositive.add(`${pr}\0${event.finding}`);
+    }
+    for (const event of events) {
+      if (event.type !== "record" || (since !== undefined && event.at < since)) continue;
+      const { head, pr } = event.record.packet.subject;
+      if (pr === undefined) continue;
+      for (const finding of event.record.findings) {
+        if (positionalFindingId(finding.id) || (finding.disposition !== "open" && finding.disposition !== "accepted") ||
+            falsePositive.has(`${pr}\0${finding.id}`)) continue;
+        const key = `${finding.term}:${finding.id}`;
+        const entry = found.get(key) ?? { id: finding.id, pass: finding.term, prs: [], text: "", at: "" };
+        let row = entry.prs.find(item => item.project === project && item.pr === pr);
+        if (!row) entry.prs.push(row = { project, pr, heads: [], dispositions: [] });
+        if (!row.heads.includes(head)) row.heads.push(head);
+        if (!row.dispositions.includes(finding.disposition)) row.dispositions.push(finding.disposition);
+        if (event.at >= entry.at) { entry.at = event.at; entry.text = finding.text; }
+        found.set(key, entry);
+      }
+    }
+  }
+  return [...found.values()].filter(item => item.prs.length >= min)
+    .map(({ at: _at, ...item }) => item).sort((a, b) => b.prs.length - a.prs.length || (a.pass + a.id < b.pass + b.id ? -1 : 1));
+}
+
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+const prose = (value: string) => shown(frame(value)).replace(/\s+/g, " ").slice(0, 300);
+
+/** Print-only: arev writes nothing to amem; a person or host agent runs the command. */
+export const amemCommand = (item: Recurrence): string =>
+  `amem note add --kind finding --title ${quote(`Recurring review finding ${item.id}`)} ` +
+  quote(`${item.id} recurred in ${item.prs.length} PRs (${item.prs.map(row => `${shown(row.project)}#${row.pr}`).join(", ")}). Last text: ${prose(item.text)}`);
+
+export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
+  const usage = "Use arev recurrence [--since YYYY-MM-DD] [--min N] [--json | --propose].";
+  let values;
+  try {
+    ({ values } = parseArgs({ args: [...args], allowPositionals: false,
+      options: { since: { type: "string" }, min: { type: "string" }, json: { type: "boolean" }, propose: { type: "boolean" } } }));
+  } catch { throw new PacketUsageError(usage); }
+  if (values.json && values.propose) throw new PacketUsageError(usage);
+  if (values.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.since)) throw new PacketUsageError("Pass --since as YYYY-MM-DD.");
+  if (values.min !== undefined && !/^[1-9]\d{0,3}$/.test(values.min)) throw new PacketUsageError("Pass a positive integer to --min.");
+  const home = reviewHome();
+  const ledgers: { project: string; events: LedgerEvent[] }[] = [];
+  const unread: string[] = [];
+  for (const { file, project } of projectLedgers(join(home, "review"))) {
+    if (file === undefined) { unread.push(project); continue; }
+    try { ledgers.push({ project, events: readLedgerAt(file, { home }) }); } catch { unread.push(project); }
+  }
+  const items = recurrences(ledgers, values.min === undefined ? 3 : Number(values.min), values.since);
+  if (values.json) {
+    console.log(JSON.stringify({ recurring: items.map(item => ({ ...item, text: prose(item.text), prs: item.prs.map(row => ({ ...row, project: shown(row.project) })) })), unread: unread.map(shown) }));
+  } else if (values.propose) {
+    for (const item of items) console.log(amemCommand(item));
+  } else {
+    for (const item of items) console.log(`${item.id}  ${item.prs.length} PRs  ${item.prs.map(row => `${shown(row.project)}#${row.pr}`).join(" ")}`);
+    if (items.length === 0) console.log("No recurring findings.");
+  }
+  if (unread.length) console.error(`arev: ${unread.length} ledger(s) could not be read: ${unread.map(shown).join(", ")}`);
+}

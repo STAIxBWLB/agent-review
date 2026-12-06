@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `arev recurrence [--since DATE] [--min N] [--json | --propose]`: lists semantic finding ids that recur in at least N pull requests (default 3) across the local project ledgers, and prints one `amem note add` command per id with `--propose`. It reads the ledgers only and writes nothing.
+
 ## 0.19.1
 
 Races, timing windows and corrupt local input are now advisory unless the spec

@@ -3,7 +3,11 @@
  * output of the consumer-facing core calls on a fixed fixture, keyed by the contract major. A changed or removed value
  * fails while the major stays; an added field does not, because a range consumer ignores fields it does not read.
  * When a change is meant, bump the major and regenerate the snapshot with `AREV_CONTRACT_WRITE=1 bun test
- * test/core-contract.test.ts`.
+ * test/core-contract.test.ts`; the write is refused while the major stays and existing output changed.
+ *
+ * Derived identities (record and packet ids are content hashes) change with any added field, so the test checks that
+ * each id is the hash of its content and that every reference names it, then compares a placeholder. Event timestamps
+ * are checked for presence and ISO format and compared as a placeholder.
  */
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -24,11 +28,18 @@ export function contractDrift(expected: unknown, actual: unknown, path = "$"): s
   return Object.is(expected, actual) ? [] : [path];
 }
 
-/** Drop the wall-clock `at` of every event so the output is a function of the fixture alone. */
-function stable(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stable);
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+/** Replace every `at` (after checking it is an ISO instant) and every derived identity with a placeholder. */
+function stable(value: unknown, identities: ReadonlyMap<string, string>): unknown {
+  if (Array.isArray(value)) return value.map(item => stable(item, identities));
+  if (typeof value === "string") return identities.get(value) ?? value;
   if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "at").map(([key, item]) => [key, stable(item)]));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    if (key !== "at") return [key, stable(item, identities)];
+    expect(typeof item === "string" && ISO.test(item), `event at must be an ISO instant, got ${String(item)}`).toBe(true);
+    return [key, "<at>"];
+  }));
 }
 
 function observe() {
@@ -70,13 +81,23 @@ function observe() {
         findings: [{ id: `bugs:n${n}`, term: "bugs", severity: "blocking", disposition: "open", origin: "introduced", text: "t" }] } as core.ReviewRecordV1;
       return { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: core.recordId(record), record } as const;
     });
+    // The identity relationships a consumer relies on, checked before the ids are replaced by placeholders.
+    if (recordEvent?.type !== "record" || resolveEvent?.type !== "resolve") throw new Error("the fixture did not write a record and a resolve");
+    expect(recordEvent.id).toBe(core.recordId(recordEvent.record));
+    expect(recorded.id).toBe(recordEvent.id);
+    expect(gateBefore.record).toBe(recordEvent.id);
+    expect(gateAfter.record).toBe(recordEvent.id);
+    expect(recordEvent.record.packet.id).toBe(bundle.packet.id);
+    expect(resolveEvent.head).toBe(head);
+    const identities = new Map([[recordEvent.id, "<recordId>"], [bundle.packet.id, "<packetId>"],
+      ...rounds.map((round, index) => [round.id, `<roundRecordId:${index}>`] as const)]);
     return stable({
       contract: core.CORE_CONTRACT,
       recordReview: { returned: recorded, event: recordEvent },
       resolveFinding: { returned: resolved, event: resolveEvent },
       gateReport: { before: gateBefore, after: gateAfter },
       roundSignal: { below: core.roundSignal(rounds, 7, 5), stopped: core.roundSignal(rounds, 7, 3) },
-    }) as Record<string, unknown> & { contract: string };
+    }, identities) as Record<string, unknown> & { contract: string };
   } finally {
     for (const [key, value] of [["AGENTHUB_HOME", previous.home], ["GIT_AUTHOR_DATE", previous.author], ["GIT_COMMITTER_DATE", previous.committer]] as const) {
       if (value === undefined) delete process.env[key];
@@ -87,14 +108,28 @@ function observe() {
 
 test("#201 AC1: the consumer-facing core output matches the snapshot for this CORE_CONTRACT major", () => {
   const actual = observe();
-  if (process.env.AREV_CONTRACT_WRITE === "1") writeFileSync(SNAPSHOT, JSON.stringify(actual, null, 2) + "\n");
   const expected = JSON.parse(readFileSync(SNAPSHOT, "utf8")) as { contract: string };
   const major = (version: string) => version.split(".")[0];
-  // A major bump is the one way to change recorded output; the snapshot is then regenerated for the new major.
-  expect(major(actual.contract), "CORE_CONTRACT's major moved: regenerate the snapshot (see the file header)").toBe(major(expected.contract));
+  const sameMajor = major(actual.contract) === major(expected.contract);
   const { contract: _expected, ...expectedOutput } = expected;
   const { contract: _actual, ...actualOutput } = actual;
-  expect(contractDrift(expectedOutput, actualOutput), "core output changed within the same CORE_CONTRACT major").toEqual([]);
+  const drift = sameMajor ? contractDrift(expectedOutput, actualOutput) : [];
+  // The baseline is compared before any write: regeneration within a major only ever adds fields.
+  if (process.env.AREV_CONTRACT_WRITE === "1" && drift.length === 0) writeFileSync(SNAPSHOT, JSON.stringify(actual, null, 2) + "\n");
+  else expect(sameMajor, "CORE_CONTRACT's major moved: regenerate the snapshot with AREV_CONTRACT_WRITE=1 (see the file header)").toBe(true);
+  expect(drift, "core output changed within the same CORE_CONTRACT major: restore the previous output, or bump the major for an intentional break and regenerate").toEqual([]);
+});
+
+test("#201 AC1: an added optional field on the record keeps the comparison green, because ids are compared by relationship", () => {
+  const baseline = JSON.parse(readFileSync(SNAPSHOT, "utf8")) as { recordReview: { event: { id: string; record: Record<string, unknown> } } };
+  expect(baseline.recordReview.event.id).toBe("<recordId>");
+  const extended = structuredClone(baseline) as typeof baseline;
+  extended.recordReview.event.record.newOptional = true;
+  expect(contractDrift(baseline, extended)).toEqual([]);
+  // A renamed or removed timestamp still fails: the placeholder keeps the key in the comparison.
+  const untimed = structuredClone(baseline) as Record<string, any>;
+  delete untimed.recordReview.event.at;
+  expect(contractDrift(baseline, untimed)).toEqual(["$.recordReview.event.at"]);
 });
 
 test("#201 AC1: contractDrift fails a changed or removed value and allows an added field", () => {

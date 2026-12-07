@@ -216,6 +216,12 @@ Depend on a range, not an exact version: declare
 the `CORE_CONTRACT` major is one you support and that its minor is at least
 your floor.
 
+0.21.0 changed consumer-visible output under the minor bump to 1.2.0, which
+this rule now forbids. Records store the canonical `reviewer.modelFamily`
+(`claude` and `anthropic` become `anthropic`, `codex`, `openai` and `gpt`
+become `openai`), and resolve events carry `by: "person" | "agent"`. A
+consumer moving from 0.20.x compares against those values.
+
 - Findings: `parseReviewFindings`, `blocksApproval`, `findingsForHead`, `findingTally`,
   `findingFollowUps`, `findingHead`, `positionalFindingId`, `DEFAULT_MAX_NITS`.
   Types: `ReviewFinding`, `ReviewFindingSet`, `FindingContract`, `FindingBoundary`, `ReviewFindingTally`.
@@ -459,8 +465,10 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 
 - On 2026-12-07, recorded the family release order. agent-hub pinned
   agent-review 0.20.1 (`CORE_CONTRACT` 1.1.0) while the installed arev 0.21.0
-  (1.2.0) wrote the same ledger, and moved to a `CORE_CONTRACT`-checked range
-  the same day (#201).
+  (1.2.0) wrote the same ledger. The owner decided the same day that agent-hub
+  will load agent-review by a `CORE_CONTRACT`-checked range, with 0.22.0 as its
+  floor (#201, agent-hub#2024). Until that hub release ships, agent-hub keeps its
+  exact pin.
 
 - On 2026-12-02, pinned the direct `@staix/mcp-stdio` dependency to 1.2.1
   for reliable socket binding on case-insensitive filesystems.

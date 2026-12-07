@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.21.0
+
+Review rounds that stop converging stay stopped until a person decides,
+settling a finding as `fixed` needs evidence, and the gate judges reviewer
+independence by model family.
+
 - Keep a PR's review stop in effect across later reviews. `arev run` and
   `arev gate` refuse it until the person records a decision with `arev decide`.
   [Issue #188](https://github.com/STAIxBWLB/agent-review/issues/188)
@@ -10,12 +16,19 @@
   reviewer whose id or family matches the implementer's known family, such as
   `claude-arev-runner` for `claude`, as a same-family review in `arev gate`.
   [Issue #190](https://github.com/STAIxBWLB/agent-review/issues/190)
-
 - Record whether a person or agent wrote a resolve and show that attribution in
   `arev show`.
   [Issue #189](https://github.com/STAIxBWLB/agent-review/issues/189)
 
 ### Upgrade
+
+Update with `asuite update arev`, or `bun add -g @staix/agent-review@0.21.0`.
+Bun 1.4.4 or newer is required. `CORE_CONTRACT` is `"1.2.0"` (a new `decision`
+ledger event); existing ledger entries remain readable.
+
+An open PR whose review rounds already fired the stop is now refused by
+`arev run` and `arev gate` until the person runs
+`arev decide --pr N --as redesign|narrow|split|continue --rationale TEXT`.
 
 CLI and MCP callers settling a finding as `fixed` now need an evidence reference,
 such as a commit SHA, a `path:line`, or command output. Pass `--evidence REF` in

@@ -65,7 +65,7 @@ test("material import matches direct build, frames screening data and cards, and
     coverage: { reviewed: packet.units.map(unit => unit.path), skipped: [] },
     findings: [{ id: "compliance:screening", kind: "screening-disagreement", term: "compliance",
       severity: "advisory", origin: "indeterminate", disposition: "open", text: "Recheck the exclusion." }],
-    verdict: "changes_requested", call: { ok: true },
+    verdict: "approved", call: { ok: true },
   }));
   expect(f.cli("record", "report.json").status).toBe(0);
   const exported = f.cli("export", "--to", "ares", "--head", packet.subject.head);

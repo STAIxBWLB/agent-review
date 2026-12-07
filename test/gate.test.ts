@@ -1195,10 +1195,14 @@ test("AC1, AC3, AC5: a later approval gates only after the person records the PR
   const at = "2026-01-01T00:00:00Z";
   for (const n of [1, 2, 3, 4, 5]) {
     const earlier = { ...subject, head: String(n).repeat(40) };
+    // #196: a round is a head whose record has an open blocking finding.
     const finding = { ...blocking({ id: `bugs:n${n}` }), term: "bugs", severity: "blocking",
-      disposition: "fixed", origin: "introduced" } as const;
+      disposition: "open", origin: "introduced" } as const;
     const record: ReviewRecordV1 = { ...recordFor(earlier), verdict: "changes_requested", findings: [finding] };
     appendEvent(repo, { v: 1, type: "record", at, id: recordId(record), record }, { home });
+    // Settled after its round, so the later approval carries no open blocker; the round still counted at record time.
+    appendEvent(repo, { v: 1, type: "resolve", at, head: earlier.head, pr: 7, finding: `bugs:n${n}`, as: "fixed",
+      by: "agent", evidence: ["abc1234"] }, { home });
   }
   seed({ repo, home, subject, record: recordFor(subject) });
   expect(roundSignal(events(repo, home), 7, 5)).toMatchObject({ round: 6, stop: false, latched: true });

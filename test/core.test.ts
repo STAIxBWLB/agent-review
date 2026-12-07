@@ -3,7 +3,7 @@ import * as core from "@staix/agent-review/core";
 import { fixture } from "./packet-fixture.ts";
 
 test("the core runtime exports match contract 1.1.0", () => {
-  expect(core.CORE_CONTRACT).toBe("1.1.0");
+  expect(core.CORE_CONTRACT).toBe("1.2.0");
   expect(Object.keys(core).sort()).toEqual([
     "CORE_CONTRACT", "COVERAGE_PREFIX", "DEFAULT_MAX_NITS", "DEFAULT_STOP_AFTER", "HOST_ORDER", "Refusal", "ReviewAnchorError",
     "anchorStatus", "appendPacketEvent", "blocksApproval", "buildPacket", "chooseHost", "coverageGap",

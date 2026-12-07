@@ -7,7 +7,6 @@ import { reviewGit } from "./review-git.ts";
 export const advisoryCapGuidance = "The advisory cap never changes a finding's severity. Drop the weakest advisory finding instead.";
 
 const fullOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
 
 function changedPaths(cwd: string, before: string, head: string): string[] {
   if (!fullOid.test(before) || !fullOid.test(head)) return ["The last reviewed head is unavailable."];
@@ -49,6 +48,7 @@ export interface RoundSignal {
   round: number;
   changesRequested: number;
   stop: boolean;
+  latched: boolean;
   blockingIds: number;
   paths: string[];
 }
@@ -58,41 +58,70 @@ export interface RoundSignal {
  * once `stopAfter` heads were changes_requested and the last two heads each named a blocking id no earlier head named.
  * A head is new-blocking by its last record; it is compared against every id, at any severity, from every record of
  * earlier heads, so a re-review that drops an id or raises an advisory to blocking does not count as new.
+ * #188: replay each record in ledger order after the last decision so later records cannot clear the stop.
  */
-export function roundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): RoundSignal {
-  const records = new Map<string, RecordEvent[]>();
-  for (const event of events) {
+function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: number) {
+  const decision = events.findLastIndex(event => event.type === "decision" && event.pr === pr);
+  const heads = new Map<string, number>();
+  const latest: { requested: boolean; blocking: string[] }[] = [];
+  const firstNamed = new Map<string, number>();
+  const blocking = new Set<string>(), paths = new Set<string>();
+  let changesRequested = 0, stop = false;
+  let stoppedAfter: number | undefined;
+  for (let i = decision + 1; i < events.length; i++) {
+    const event = events[i]!;
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
-    const head = event.record.packet.subject.head;
-    records.set(head, [...records.get(head) ?? [], event]);
-  }
-  const order = [...records.keys()];
-  const named = new Set<string>(), blocking = new Set<string>(), paths = new Set<string>(), adds: boolean[] = [];
-  let changesRequested = 0;
-  for (const head of order) {
-    const all = records.get(head)!, last = all.at(-1)!.record;
-    if (last.verdict === "changes_requested") changesRequested++;
-    adds.push(last.findings.some(finding => finding.severity === "blocking" && !named.has(finding.id)));
-    for (const finding of all.flatMap(event => event.record.findings)) {
-      named.add(finding.id);
+    const { packet, findings, verdict } = event.record;
+    const head = packet.subject.head;
+    const index = heads.get(head) ?? heads.size;
+    heads.set(head, index);
+    const requested = verdict === "changes_requested";
+    changesRequested += Number(requested) - Number(latest[index]?.requested ?? false);
+    const headBlocking: string[] = [];
+    for (const finding of findings) {
+      firstNamed.set(finding.id, Math.min(firstNamed.get(finding.id) ?? index, index));
       if (finding.severity !== "blocking") continue;
+      headBlocking.push(finding.id);
       blocking.add(finding.id);
       const path = finding.path;
       if (path !== undefined && !deniedReportPath(path) && !secretShaped(path)) paths.add(path);
     }
+    latest[index] = { requested, blocking: headBlocking };
+    // The convergence window stays fixed at the two most recently introduced heads. A re-review can
+    // change either head's verdict or name an id earlier in head order, but cannot undo a fired stop.
+    stop = changesRequested >= stopAfter && latest.length >= 2 &&
+      latest.slice(-2).every((entry, offset) =>
+        entry.blocking.some(id => firstNamed.get(id) === latest.length - 2 + offset));
+    if (stop) stoppedAfter ??= changesRequested;
   }
-  // ponytail: the convergence window is fixed at two heads; make it a REVIEW.md key if a project needs another width.
-  const stop = changesRequested >= stopAfter && adds.length >= 2 && adds.slice(-2).every(Boolean);
-  return { round: order.length, changesRequested, stop, blockingIds: blocking.size, paths: [...paths].sort() };
+  const signal: RoundSignal = { round: heads.size, changesRequested, stop, latched: stoppedAfter !== undefined,
+    blockingIds: blocking.size, paths: [...paths].sort() };
+  return { signal, stoppedAfter };
+}
+
+export function roundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): RoundSignal {
+  return replayRounds(events, pr, stopAfter).signal;
+}
+
+export function decisionCommand(pr: number): string {
+  return `arev decide --pr ${pr} --as redesign|narrow|split|continue --rationale "..."`;
+}
+
+export function reviewStopItem(events: readonly LedgerEvent[], pr: number, stopAfter: number): string | undefined {
+  const { stoppedAfter } = replayRounds(events, pr, stopAfter);
+  if (stoppedAfter === undefined) return undefined;
+  return `review stopped for PR ${pr} after ${stoppedAfter} changes_requested heads; a person records the choice with ${decisionCommand(pr)}`;
 }
 
 export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): string[] {
-  const signal = roundSignal(events, pr, stopAfter);
+  const { signal, stoppedAfter } = replayRounds(events, pr, stopAfter);
   const lines = [`Review round ${signal.round} for PR ${pr}.`];
-  if (!signal.stop) return lines;
+  if (!signal.latched) return lines;
   return [
     ...lines,
-    `changes_requested on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`,
+    signal.stop
+      ? `changes_requested on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`
+      : `Review stopped after ${stoppedAfter} changes_requested heads.`,
     `Blocking finding ids since round 1: ${signal.blockingIds}. Paths: ${signal.paths.map(path => JSON.stringify(path)).join(", ") || "(none recorded)"}.`,
     "Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.",
   ];

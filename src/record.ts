@@ -15,6 +15,7 @@ import { parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "
 import { blocksApproval, findingTally, ledgerFindingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
 import { deniedReportPath } from "./deny.ts";
 import { sanitize } from "./frame.ts";
+import { decisionCommand } from "./review-rounds.ts";
 import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
@@ -1053,6 +1054,33 @@ export function resolveCommand(cwd: string, args: readonly string[]): number {
     });
     if (parsed.flags["--json"] !== undefined) console.log(JSON.stringify(outcome, null, 2));
     else console.log(`resolved ${id} as ${as} at ${outcome.head}; next: arev show, then arev gate`);
+    return EXIT.ok;
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export function decideCommand(cwd: string, args: readonly string[]): number {
+  const parsed = parseArgs(args, { value: ["--pr", "--as", "--rationale"], boolean: [] });
+  if (!parsed || parsed.positionals.length !== 0) return usageError("decide needs --pr N, --as and --rationale TEXT");
+  const prFlag = parsed.flags["--pr"]?.at(-1);
+  const pr = Number(prFlag);
+  if (prFlag === undefined || !PR_NUMBER.test(prFlag) || !Number.isSafeInteger(pr)) {
+    return usageError("decide needs a positive integer for --pr");
+  }
+  const as = parsed.flags["--as"]?.at(-1);
+  if (as !== "redesign" && as !== "narrow" && as !== "split" && as !== "continue") {
+    return usageError("decide needs --as redesign, narrow, split or continue");
+  }
+  const rationale = parsed.flags["--rationale"]?.at(-1)?.trim();
+  if (!rationale) return usageError("decide needs non-empty --rationale TEXT");
+  try {
+    if (!interactive()) {
+      throw new Refusal("Only the person can record a review decision in an interactive terminal",
+        `from your own terminal, run ${decisionCommand(pr)}`);
+    }
+    appendEvent(cwd, { v: 1, type: "decision", at: new Date().toISOString(), pr, as, rationale });
+    console.log(`Recorded ${as} for PR ${pr}. Review rounds will restart.`);
     return EXIT.ok;
   } catch (error) {
     return failure(error);

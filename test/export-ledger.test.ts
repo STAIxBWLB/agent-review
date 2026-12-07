@@ -63,7 +63,7 @@ function snapshotReviewHome(review: string) {
 test("JSONL records match their stored event and show while resolve keeps its own schema", () => {
   const f = ledgerFixture(), first = record(7);
   expect(f.ledger(projectId)).toBe(ledgerPath(f.repo.dir, { home: f.repo.home }));
-  f.write(projectId, first, resolve);
+  f.write(projectId, first, resolve, { v: 1, type: "decision", at, pr: 7, as: "continue", rationale: "Reviewed scope" });
   f.write(otherProject, record());
   const { rows, trailer } = f.read("--all");
   expect(rows).toEqual([
@@ -75,7 +75,7 @@ test("JSONL records match their stored event and show while resolve keeps its ow
     { type: "resolve", schema, projectId, finding: findingId, disposition: "fixed", head, pr: 7, at },
     { ...rows[0], projectId: otherProject, recordId: record().id, pr: null },
   ]);
-  expect(trailer).toMatchObject({ passed: 0, skipped: 0, unread: [], incomplete: false });
+  expect(trailer).toMatchObject({ passed: 1, skipped: 0, unread: [], incomplete: false });
   const show = f.repo.cli("show", "--head", head, "--pr", "7", "--json");
   expect(show.status, show.stderr).toBe(0);
   expect(JSON.parse(show.stdout)).toMatchObject({ record: first.id, packet: packetId, pr: 7, head, base, verdict: first.record.verdict });

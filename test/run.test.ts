@@ -475,6 +475,23 @@ test("run reports the round and stops only on enough non-converging changes_requ
   expect(stopped).toContain("Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.");
 }, 40_000);
 
+test("AC2: run refuses a latched PR before spawning even the Kimi capability probe", () => {
+  const f = reviewer("json", "# Review\n", "kimi");
+  for (const n of [1, 2, 3, 4, 5]) {
+    appendEvent(f.dir, recordEvent(earlierRecord(String(n).repeat(40), [earlierFinding(`bugs:n${n}`, "file.txt")])), { home: f.home });
+  }
+  appendEvent(f.dir, recordEvent({ ...earlierRecord(f.head, []), verdict: "approved" }), { home: f.home });
+
+  const result = f.cli("run", "--pr", "7", "--host", "kimi", "--implementer", "qwen", "--out", f.out, "--again");
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("Stop patching.");
+  expect(result.stderr).toContain("arev decide --pr 7");
+  expect(existsSync(f.probeCwdFile)).toBe(false);
+  expect(existsSync(f.runCwdFile)).toBe(false);
+  expect(existsSync(f.out)).toBe(false);
+  expect(readLedger(f.dir, { home: f.home }).map(event => event.type)).toEqual(Array(6).fill("record"));
+});
+
 test("run refuses the same host and head unless --again is passed", () => {
   const { cli, dir, head, home, out } = reviewer("json");
   const args = ["run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out];

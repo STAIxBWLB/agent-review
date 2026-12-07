@@ -57,6 +57,14 @@ async function firstItem(provider: Awaited<ReturnType<typeof plugin.open>>) {
   return (items as InboxItem[])[0]!;
 }
 
+test("a decision event stays readable by the review console", async () => {
+  const { home, file, open } = fixture();
+  appendEventAt(file, { v: 1, type: "decision", at, pr: 7, as: "continue", rationale: "Reviewed scope" }, { home });
+  const provider = await open();
+  const snapshot = await provider.snapshot({ panel: "reviews", after: 0 });
+  expect(snapshot.rows).toMatchObject([{ head, pr: 7 }]);
+});
+
 test("head details expose coverage, gate state, and unavailable anchors with redacted prose", async () => {
   const { file, record, open } = fixture();
   const historical = structuredClone(record);

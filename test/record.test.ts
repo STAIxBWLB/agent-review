@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ledgerEventsView, parseReviewRecord, recordCommand, resolveFindingAt } from "../src/record.ts";
+import { decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveFindingAt } from "../src/record.ts";
 import { Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
 const roots: string[] = [];
@@ -1144,3 +1144,38 @@ test("an append completes while another writer is rebuilding its review packet",
   expect(child.exitCode, await new Response(child.stderr).text()).toBe(0);
   expect(readLedger(repo, { home }).map(event => event.type)).toEqual(["packet", "gate", "record"]);
 }, 10_000);
+
+test("AC4: decide validates named flags and requires a terminal before appending", () => {
+  const { repo, home } = fixture();
+  const flags = ["--pr", "7", "--as", "continue", "--rationale", "Reviewed scope"];
+  const refused = run(repo, home, "decide", ...flags);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("interactive terminal");
+  expect(refused.stderr).toContain("arev decide --pr 7");
+  for (const [args, flag] of [
+    [["--pr", "7", "--as", "skip", "--rationale", "Reviewed scope"], "--as"],
+    [flags.slice(0, 4), "--rationale"],
+  ] as const) {
+    const invalid = run(repo, home, "decide", ...args);
+    expect(invalid.code).not.toBe(0);
+    expect(invalid.stderr).toContain(flag);
+  }
+  expect(readLedger(repo, { home })).toEqual([]);
+  const previous = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY, home: process.env.AGENTHUB_HOME };
+  const printed = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    process.stdin.isTTY = true;
+    process.stdout.isTTY = true;
+    process.env.AGENTHUB_HOME = home;
+    expect(decideCommand(repo, flags)).toBe(0);
+  } finally {
+    printed.mockRestore();
+    process.stdin.isTTY = previous.stdin;
+    process.stdout.isTTY = previous.stdout;
+    if (previous.home === undefined) delete process.env.AGENTHUB_HOME;
+    else process.env.AGENTHUB_HOME = previous.home;
+  }
+  expect(readLedger(repo, { home })).toEqual([
+    { v: 1, type: "decision", pr: 7, as: "continue", rationale: "Reviewed scope", at: expect.any(String) },
+  ]);
+});

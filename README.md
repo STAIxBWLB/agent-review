@@ -22,6 +22,7 @@ bun add -g @staix/agent-review
 - `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
+- `arev decide`: Record the person's decision and restart review rounds for a PR
 - `arev resolve`: Settle a recorded finding as fixed, false_positive or accepted
 - `arev show`: Show the recorded review for a head
 - `arev recurrence`: List semantic finding ids that recur across pull requests in the local ledgers
@@ -202,7 +203,7 @@ exits nonzero either way.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"1.1.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"1.2.0"`, versioned independently of the package. Adding an
 export requires a contract minor bump. Removing or renaming an export or
 changing its behavior requires a contract major bump and a changelog Upgrade note.
 
@@ -379,8 +380,11 @@ of distinct reviewed heads. It also tells the implementer to stop patching and
 ask the person for a redesign, a narrower spec or a split once `stop_after`
 heads (default 5) ended changes_requested and the last two heads each added a
 blocking finding id no earlier head named. Set it at the merge base with
-`[review] stop_after = N` (1-99) in `REVIEW.md`. To rerun a host that already recorded a review
-for the same head, pass `--again` and use a fresh output directory.
+`[review] stop_after = N` (1-99) in `REVIEW.md`. Once stopped, the PR cannot start another reviewer or pass the gate,
+even if a later record approves the head. In their own terminal, the person runs
+`arev decide --pr N --as <choice> --rationale TEXT` with `redesign`, `narrow`, `split`,
+or `continue`. The decision restarts the round count. To rerun a host that already
+recorded a review for the same head, pass `--again` and use a fresh output directory.
 
 Pass `--host kimi --keep-session` to keep screened session logs in
 `<out>/kimi-sessions`, including after a reviewer failure. Secret-shaped

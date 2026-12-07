@@ -11,7 +11,7 @@ import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
 import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
-import { advisoryCapGuidance, renderRoundSignal } from "./review-rounds.ts";
+import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
 const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again].";
@@ -428,6 +428,15 @@ function lastJsonReport(source: string, host: string): unknown {
 export async function runCommand(cwd: string, args: readonly string[]): Promise<number> {
   const options = runOptions(args);
   const root = repositoryRoot(cwd);
+  let ci: PrCiSnapshot | undefined;
+  const bundle = buildPacket(root, requestFor(root, options.pr), { onPrCi: snapshot => { ci = snapshot; } });
+  const { head, pr } = bundle.packet.subject;
+  const settings = packetSettings(root, bundle);
+  const events = readLedger(root);
+  if (pr !== undefined && roundSignal(events, pr, settings.stopAfter).latched) {
+    for (const line of renderRoundSignal(events, pr, settings.stopAfter)) console.log(line);
+    throw new Refusal(`Review is stopped for PR ${pr}`, `from your own terminal, run ${decisionCommand(pr)}`);
+  }
   // Resolve relative PATH entries before changing cwd; the checkout cannot change which binary runs.
   const pathEnv = (process.env.PATH ?? "").split(delimiter).filter(Boolean)
     .map(path => resolve(cwd, path)).filter(path => !insideWorktree(root, path)).join(delimiter);
@@ -446,19 +455,16 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   }
   const homes = hostConfigHomes(cwd, root, host);
 
-  const out = options.out === undefined ? mkdtempSync(join(tmpdir(), "arev-run-output-")) : resolve(cwd, options.out);
-  if (insideWorktree(root, out)) {
-    throw new Refusal("The reviewer output directory is inside the source worktree", "choose an --out directory outside the worktree");
-  }
-  let ci: PrCiSnapshot | undefined;
-  const bundle = buildPacket(root, requestFor(root, options.pr), { onPrCi: snapshot => { ci = snapshot; } });
-  const { head, pr } = bundle.packet.subject;
-  if (!options.again && readLedger(root).some(event =>
+  if (!options.again && events.some(event =>
     event.type === "record" && event.record.packet.subject.head === head && event.record.reviewer.id === host)) {
     throw new Refusal(`Host ${host} already recorded a review for head ${head}.`,
       "use the existing record, or pass --again to rerun this reviewer");
   }
 
+  const out = options.out === undefined ? mkdtempSync(join(tmpdir(), "arev-run-output-")) : resolve(cwd, options.out);
+  if (insideWorktree(root, out)) {
+    throw new Refusal("The reviewer output directory is inside the source worktree", "choose an --out directory outside the worktree");
+  }
   try { mkdirSync(out, { recursive: true, mode: 0o700 }); }
   catch { throw new Refusal("Cannot create the reviewer output directory", "choose a writable --out path outside the repository"); }
   const hasOutput = [STDOUT_FILE, STDERR_FILE, RESPONSE_FILE, RUN_REPORT_FILE, RUN_STATE_FILE, HOST_MCP_FILE, ...(options["keep-session"] ? [KIMI_SESSIONS] : [])].some(name => {
@@ -495,7 +501,6 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     sameFamilyFallback: host === options.implementer,
   };
   const filters = workspaceFilterOptions(root);
-  const settings = packetSettings(root, bundle);
   const sourceRoot = mainCheckout(root);
   writePacketBundle(root, bundle, settings, out);
 

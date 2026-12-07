@@ -9,6 +9,7 @@ import { EXIT, errorLine } from "@staix/cli-output";
 import { Refusal, appendEvent, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
 import { validPrBaseRef } from "./packet.ts";
 import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
+import { reviewStopItem } from "./review-rounds.ts";
 import { parseReviewMd } from "./review-md.ts";
 import { commitOid, mergeBaseOid, reviewGit } from "./review-git.ts";
 import { readRules } from "./rules.ts";
@@ -183,6 +184,15 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
   const mergeBase = fileSet ? undefined : currentMergeBase(cwd, head, baseRef);
   const base = fileSet ? packet?.subject.commit : recordEvent ? ruleBase(recordEvent.record) : undefined;
   const open: string[] = [];
+  const pr = subject?.pr ?? (typeof options.pr === "number" ? options.pr : undefined);
+  // A record's base owns its gate settings. For an unreviewed head, use the current merge base for the stop item.
+  const rulesCommit = recordEvent ? base : pr === undefined ? undefined : mergeBase;
+  const rules = rulesCommit === undefined ? [] : readRules(cwd, rulesCommit, []).rules;
+  const settings = parseReviewMd(rules);
+  if (pr !== undefined) {
+    const stopped = reviewStopItem(events, pr, settings.stopAfter);
+    if (stopped !== undefined) open.push(stopped);
+  }
   const coverage = recordEvent && coverageState(recordEvent.record, events);
 
   if (!recordEvent) {
@@ -202,9 +212,7 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     if (!fileSet && recordedBase !== mergeBase) {
       open.push(`record made against merge base ${recordedBase ?? "(none)"}; current merge base is ${mergeBase}; rerun arev packet`);
     }
-    // One read of the base-tree rules: the [gate] settings and the REVIEW.md presence check both come from it (AC2).
-    const rules = base === undefined ? undefined : readRules(cwd, base, []).rules;
-    const allowed = parseReviewMd(rules ?? []).sameFamily === "allow";
+    const allowed = settings.sameFamily === "allow";
     // AC4 asks whether the reviewer is independent of the implementer, which needs the implementer named: a record
     // without one cannot be checked, so the absence fails rather than passing.
     if (implementer === undefined) {
@@ -229,7 +237,7 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     }
     if (!record.call.ok) open.push(`the reviewer call failed${record.call.error ? `: ${record.call.error}` : ""}`);
     // `--light` belongs to the record (spec #1, Decisions 2026-11-26): the reviewer states it, the gate reads it.
-    if (record.light !== true && !(rules ?? []).some(rule => rule.name === "REVIEW.md")) {
+    if (record.light !== true && !rules.some(rule => rule.name === "REVIEW.md")) {
       open.push(`${base === undefined ? "the record names no base to read REVIEW.md at" : `REVIEW.md is not at the merge base ${base}`}; record the review with --light only when it was made without one`);
     }
   }

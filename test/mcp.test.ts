@@ -335,7 +335,7 @@ test.each([
   { mode: "plain", names: MCP_TOOLS.map(tool => tool.name) },
   { mode: "run", names: ["arev_packet", "arev_rules", "arev_show", "arev_record"] },
 ])("$mode stdio accepts Codex listing metadata and reports schema errors as tool results", ({ mode, names }) => {
-  const { dir } = repo();
+  const { dir, home } = repo();
   const input = [
     { jsonrpc: "2.0", id: 1, method: "initialize",
       params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } },
@@ -353,13 +353,15 @@ test.each([
     args.push("--run", out);
   }
   const run = spawnSync(process.execPath, [join(import.meta.dir, "../bin/arev.js"), "mcp", ...args],
-    { cwd: dir, input, encoding: "utf8", timeout: 15_000 });
+    { cwd: dir, input, env: { ...process.env, AGENTHUB_HOME: home }, encoding: "utf8", timeout: 15_000 });
   expect(run.status).toBe(0);
   expect(run.stderr).toBe("");
   const replies = run.stdout.trim().split("\n").map(line => JSON.parse(line));
   expect(replies.map(reply => reply.id)).toEqual([1, 2, 3]);
   expect(replies[0].result.protocolVersion).toBe("2025-11-25");
-  expect(replies[1].result.tools.map((tool: { name: string }) => tool.name)).toEqual(names);
+  const listed = replies[1].result.tools.map((tool: { name: string }) => tool.name);
+  expect(listed).toEqual(names);
+  expect(listed.some((name: string) => name.includes("decide"))).toBe(false);
   expect(replies[2].error).toBeUndefined();
   expect(replies[2].result).toMatchObject({
     isError: true, content: [{ type: "text", text: expect.stringContaining("report") }],

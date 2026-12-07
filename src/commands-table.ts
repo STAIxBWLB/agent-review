@@ -16,7 +16,7 @@ export const commands = [
     syntax: "record <report.json> [--implementer NAME] [--light] [--json]" },
   { name: "decide", aliases: [], description: "Record the person's decision and restart review rounds for a PR",
     syntax: 'decide --pr N --as redesign|narrow|split|continue --rationale TEXT' },
-  { name: "resolve", aliases: [], description: "Settle a recorded finding as fixed, false_positive or accepted",
+  { name: "resolve", aliases: [], description: "Settle a finding. Fixed and false_positive require evidence",
     syntax: "resolve <finding-id> --as fixed|false_positive|accepted [--evidence REF]... [--rationale TEXT] [--head SHA] [--pr N|none] [--record ID] [--json]" },
   { name: "show", aliases: [], description: "Show the recorded review for a head",
     syntax: "show [--head SHA] [--pr N|none] [--json]" },

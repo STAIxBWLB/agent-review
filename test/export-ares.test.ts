@@ -142,7 +142,7 @@ test("ares exports a single selected record and applies only its later dispositi
   }));
   expect(cli("record", "report.json").status).toBe(0);
   const second = readLedger(dir, { home }).findLast(event => event.type === "record")!;
-  const resolved = cli("resolve", "bugs:clarity", "--as", "fixed", "--head", head, "--rationale", "The claim was clarified.");
+  const resolved = cli("resolve", "bugs:clarity", "--as", "fixed", "--evidence", head, "--head", head, "--rationale", "The claim was clarified.");
   expect(resolved.status, resolved.stderr).toBe(0);
 
   const refusal = cli(...exportArgs);

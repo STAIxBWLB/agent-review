@@ -294,7 +294,7 @@ test("skipped units block independently and show their stored coverage ids", () 
     .toThrow("refused over MCP");
   expect(readFileSync(file)).toEqual(bytes);
   for (const as of ["accepted", "fixed", "false_positive"]) {
-    const refusal = run(repo, env, "resolve", "coverage:src/a.ts", ...flags, "--as", as, "--rationale", "fixture");
+    const refusal = run(repo, env, "resolve", "coverage:src/a.ts", ...flags, "--as", as, "--rationale", "fixture", "--evidence", "src/a.ts:1");
     expect(refusal.code).toBe(1);
     expect(refusal.stderr).toContain(as === "accepted" ? "interactive terminal" : "can only be accepted");
     expect(readFileSync(file)).toEqual(bytes);
@@ -444,6 +444,22 @@ test("an open blocking finding fails the gate by name until a disposition settle
   };
   expect(gatedThread().open).toEqual(["blocking findings are open: bugs:open-one"]);
   expect(gatedThread({ ...resolve("fixed"), head: "f".repeat(40), pr: 7 } as LedgerEvent).open).toEqual([]);
+});
+
+test("AC4: a historical fixed resolve without evidence or by still reads, shows and passes the gate", () => {
+  const { repo, home, base, head } = fixture();
+  const subject: Subject = { kind: "range", base, head, mergeBase: base };
+  const resolve = { v: 1, type: "resolve", at: "2026-01-02T00:00:00.000Z", head, finding: "bugs:open-one", as: "fixed" } as const;
+  seed({ repo, home, subject, record: recordFor(subject, { findings: [blocking()], verdict: "changes_requested" }), extra: [resolve] });
+  expect(events(repo, home).at(-1)).toEqual(resolve);
+  const env = { AGENTHUB_HOME: home };
+  const show = run(repo, env, "show", "--json");
+  expect(show.code, show.stderr).toBe(0);
+  const view = JSON.parse(show.stdout);
+  expect(view.openBlocking).toEqual([]);
+  expect(view).not.toHaveProperty("resolutions");
+  expect(run(repo, env, "show").stdout).not.toContain(" by ");
+  expect(gateReport(repo, { home, head })).toMatchObject({ ok: true, open: [] });
 });
 
 test("a self-review needs both the fallback and [gate] same_family = allow; a declared fallback needs allow", () => {

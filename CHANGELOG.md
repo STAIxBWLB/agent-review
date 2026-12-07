@@ -6,7 +6,15 @@
   `arev gate` refuse it until the person records a decision with `arev decide`.
   [Issue #188](https://github.com/STAIxBWLB/agent-review/issues/188)
 
+- Record whether a person or agent wrote a resolve and show that attribution in
+  `arev show`.
+  [Issue #189](https://github.com/STAIxBWLB/agent-review/issues/189)
+
 ### Upgrade
+
+CLI and MCP callers settling a finding as `fixed` now need an evidence reference,
+such as a commit SHA, a `path:line`, or command output. Pass `--evidence REF` in
+the CLI or `evidence: ["REF"]` over MCP. Existing ledger entries remain readable.
 
 0.16.0 and 0.18.0 changed the console plugin file without saying so in their
 upgrade notes. If you registered the console plugin with a version before

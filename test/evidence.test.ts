@@ -79,7 +79,7 @@ test("request, attach and show use the packet snapshot, and attachment alone lea
   expect(stillOpen.status).not.toBe(0);
   expect(JSON.parse(stillOpen.stdout).open).toEqual([expect.stringContaining("evidence_attached")]);
 
-  expect(f.cli("resolve", findingId, "--as", "fixed", ...head).status).toBe(0);
+  expect(f.cli("resolve", findingId, "--as", "fixed", "--evidence", "src/a.ts:1", ...head).status).toBe(0);
   expect(list()).toBe(findingId + " fixed\n");
   expect(JSON.parse(f.cli("show", ...head, "--json").stdout).evidenceStates)
     .toEqual([{ findingId, status: "fixed" }]);

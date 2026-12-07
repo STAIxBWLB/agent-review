@@ -11,7 +11,7 @@ test("export reproduces the original hub_review arguments and selects the reques
   const exported = cli("export", "--to", "hub", "--head", head);
   expect(exported.status).toBe(0);
   expect(JSON.parse(exported.stdout)).toEqual(report.hub_review);
-  expect(cli("resolve", "compliance:port-behaviour-changes-unlisted", "--as", "fixed").status).toBe(0);
+  expect(cli("resolve", "compliance:port-behaviour-changes-unlisted", "--as", "fixed", "--evidence", "src/a.ts:1").status).toBe(0);
   const updated = JSON.parse(cli("export", "--to", "hub").stdout);
   expect(updated.findings[0].disposition).toBe("fixed");
 });
@@ -83,7 +83,7 @@ for (const [initial, disposition] of [["open", "fixed"], ["fixed", "false_positi
     const later = git("rev-parse", "HEAD").trim();
     savePacket(later);
     const resolved = cli("resolve", String(original.findings[0]?.id), "--as", disposition, "--head", later, "--pr", "7",
-      ...(disposition === "false_positive" ? ["--evidence", "src/rules.ts:1"] : []));
+      "--evidence", "src/rules.ts:1");
     expect(resolved.status).toBe(0);
 
     const shown = cli("show", "--head", head, "--pr", "7", "--json");

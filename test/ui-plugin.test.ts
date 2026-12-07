@@ -361,7 +361,7 @@ test("a harmless terminal keyword rationale confirms and a secret-shaped one is 
   const preview = await provider.action({ ...input, reason }, meta);
   if (!("fingerprint" in preview) || typeof preview.fingerprint !== "string") throw new Error("expected confirmation");
   expect(await provider.action({ ...input, reason, confirmed: true, fingerprint: preview.fingerprint }, meta)).toMatchObject({ ok: true });
-  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", actor: identity, rationale: reason });
+  expect(readLedgerAt(file, { home }).at(-1)).toMatchObject({ type: "resolve", by: "person", actor: identity, rationale: reason });
 });
 
 test("a symlinked review root is unavailable while a missing review root is empty", async () => {

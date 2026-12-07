@@ -40,7 +40,7 @@ the report before recording. Then run `arev gate` for the reviewed head.
    Finding format example (do not copy into the report)
 
    `{"id":"bugs:missing-input-check","term":"bugs","severity":"blocking","disposition":"open","origin":"introduced","text":"The handler dereferences the input before checking it.","path":"src/a.ts","anchor":{"path":"src/a.ts","side":"head","selectors":[{"kind":"lineRange","startLine":12,"endLine":12}]}}`
-4. `arev record report.json --json`, then settle each finding: `arev resolve <id> --as fixed`, or `--as
+4. `arev record report.json --json`, then settle each finding: `arev resolve <id> --as fixed --evidence <commit-or-path:line>`, or `--as
    false_positive --evidence path:line`. `--as accepted` is the person's decision at their own terminal.
 5. `arev gate` reads only the ledger and git and names each open condition. `arev gate --post` sets the `arev/gate`
    commit status and is the only GitHub write in arev: run it for a head that passed, never for one that did not.

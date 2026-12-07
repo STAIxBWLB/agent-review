@@ -21,6 +21,16 @@
 
 ### Upgrade
 
+Core consumers can depend on a range: declare `>=<first release with the
+contract you need> <1.0.0` and check at load that the `CORE_CONTRACT` major is
+supported and its minor is at least your floor. From this release,
+`test/core-contract.test.ts` fails when the output of `recordReview`,
+`resolveFinding`, `gateReport` or `roundSignal` changes without a contract major
+bump. 0.21.0 broke that rule under a minor bump (contract 1.2.0): a record's
+`reviewer.modelFamily` became the canonical family (`claude` is stored as
+`anthropic`), and resolve events gained `by`. A consumer that compared those
+values against 0.20.x output must update.
+
 `CORE_CONTRACT` is now 1.3.0: the core `resolveFinding` accepts `as: "deferred"`
 with an `issue`, and ledger readers meet resolve events that carry them. The
 existing dispositions keep their contract. Upgrade agent-hub, or any other core

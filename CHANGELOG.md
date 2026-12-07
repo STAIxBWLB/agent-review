@@ -18,6 +18,13 @@
   older `changes_requested` record without one no longer counts, and its
   message names heads with open blocking findings.
   [Issue #196](https://github.com/STAIxBWLB/agent-review/issues/196)
+- Store a record that reviewed no path on a packet with units as
+  `incomplete: "no coverage"`, from every write path, instead of refusing it.
+  An incomplete record never counts toward the review stop and never passes the
+  gate, which names it ("the record reviewed no path; review the head again"),
+  even when a person accepted every skipped path. `arev show` marks it.
+  Existing zero-coverage records are judged the same way.
+  [Issue #197](https://github.com/STAIxBWLB/agent-review/issues/197)
 
 ### Upgrade
 

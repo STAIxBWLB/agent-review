@@ -255,10 +255,11 @@ test("skipped units block independently and show their stored coverage ids", () 
   const subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
   const packet = {
     ...packetFor(subject),
-    units: [{ path: "src/a.ts" }, { path: "--- from fixture" }],
+    // #197: one reviewed unit keeps this a partial-coverage case rather than an incomplete record.
+    units: [{ path: "src/a.ts" }, { path: "--- from fixture" }, { path: "src/c.ts" }],
     excluded: [{ path: "--- from generated", reason: "generated" }],
   };
-  const raw = reportFor(subject, { coverage: { reviewed: [], skipped: [
+  const raw = reportFor(subject, { coverage: { reviewed: ["src/c.ts"], skipped: [
     { path: "src/a.ts", reason: "not inspected" },
     { path: "--- from fixture", reason: "not inspected" },
     { path: "--- from generated", reason: "excluded by packet" },
@@ -271,7 +272,7 @@ test("skipped units block independently and show their stored coverage ids", () 
   const before = run(repo, env, "gate", ...flags, "--json");
   expect(before.code).toBe(1);
   expect(JSON.parse(before.stdout)).toMatchObject({
-    coverage: { reviewed: 0, skipped: 2, accepted: 0 },
+    coverage: { reviewed: 1, skipped: 2, accepted: 0 },
     open: [expect.stringContaining("coverage:src/a.ts"), expect.stringContaining("coverage:> --- from fixture")],
   });
 
@@ -325,7 +326,7 @@ test("skipped units block independently and show their stored coverage ids", () 
   appendEvent(repo, { ...recordEvent, id: recordId(rerecorded), record: rerecorded }, { home });
   const after = run(repo, env, "gate", ...flags, "--json");
   expect(after.code, after.stderr).toBe(0);
-  expect(JSON.parse(after.stdout)).toMatchObject({ open: [], coverage: { reviewed: 0, skipped: 2, accepted: 2 } });
+  expect(JSON.parse(after.stdout)).toMatchObject({ open: [], coverage: { reviewed: 1, skipped: 2, accepted: 2 } });
 });
 
 test("a packet with no review units retains its gate result", () => {
@@ -1348,4 +1349,20 @@ describe("#195 deferred disposition", () => {
     const gated = JSON.parse(run(repo, env, "gate", "--head", head, "--pr", "7", "--json").stdout);
     expect(gated).not.toHaveProperty("deferred");
   });
+});
+
+test("#197 AC1, AC3: a record that reviewed no path is stored incomplete, fails the gate by name and is marked in show", () => {
+  const { repo, home, base, head } = fixture();
+  const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+  const record = recordFor(subject, { coverage: { reviewed: [], skipped: [{ path: "src/a.ts", reason: "not read" }] } });
+  expect(record.incomplete).toBe("no coverage");
+  seed({ repo, home, subject, record });
+  const env = { AGENTHUB_HOME: home };
+  const gated = JSON.parse(run(repo, env, "gate", "--head", head, "--pr", "7", "--json").stdout);
+  expect(gated.ok).toBe(false);
+  expect(gated.open).toContain("the record reviewed no path; review the head again");
+  expect(run(repo, env, "show", "--pr", "7").stdout).toContain("incomplete (no coverage)");
+  expect(JSON.parse(run(repo, env, "show", "--pr", "7", "--json").stdout).incomplete).toBe("no coverage");
+  // A complete record carries no flag and shows no marker.
+  expect(recordFor(subject)).not.toHaveProperty("incomplete");
 });

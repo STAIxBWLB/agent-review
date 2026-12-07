@@ -98,6 +98,16 @@ export interface ReviewRecordV1 {
   call: { ok: boolean; error?: string };
   /** The review was made without a REVIEW.md (`arev record --light` only), which `arev gate` accepts (spec AC2). */
   light?: boolean;
+  /** #197: the record reviewed no path although its packet has units. Kept for its verdict text; never a round or a pass. */
+  incomplete?: "no coverage";
+}
+
+/**
+ * #197: a record that reviewed no path while its packet has units. The stored flag decides for new records; a record
+ * written before the flag existed is judged the same way from its coverage, read-only.
+ */
+export function recordIncomplete(record: ReviewRecordV1): boolean {
+  return record.incomplete === "no coverage" || (record.coverage.reviewed.length === 0 && (record.packet.units?.length ?? 0) > 0);
 }
 
 /**

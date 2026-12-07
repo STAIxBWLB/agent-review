@@ -6,7 +6,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { EXIT, errorLine } from "@staix/cli-output";
-import { Refusal, appendEvent, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
+import { Refusal, appendEvent, recordIncomplete, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
 import { modelFamily, sameFamilyRule } from "./family.ts";
 import { validPrBaseRef } from "./packet.ts";
 import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
@@ -220,6 +220,7 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     if (!fileSet && recordedBase !== mergeBase) {
       open.push(`record made against merge base ${recordedBase ?? "(none)"}; current merge base is ${mergeBase}; rerun arev packet`);
     }
+    if (recordIncomplete(record)) open.push("the record reviewed no path; review the head again");
     const allowed = settings.sameFamily === "allow";
     // AC4 asks whether the reviewer is independent of the implementer, which needs the implementer named: a record
     // without one cannot be checked, so the absence fails rather than passing.

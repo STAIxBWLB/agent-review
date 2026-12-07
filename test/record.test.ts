@@ -57,7 +57,9 @@ const reportFor = (head: string, changes: Record<string, unknown> = {}) => ({
   reviewer: { id: "claude", modelFamily: "anthropic", started: "self", sameFamilyFallback: false },
   coverage: { reviewed: ["src/a.ts"], skipped: [{ path: "src/b.ts", reason: "too large" }] },
   findings: [],
-  verdict: "approved",
+  // #196: the default verdict agrees with the findings; a case that tests a mismatch states its verdict.
+  verdict: Array.isArray(changes.findings) && changes.findings.some((item: { severity?: string; disposition?: string }) =>
+    item.severity === "blocking" && item.disposition === "open") ? "changes_requested" : "approved",
   call: { ok: true },
   ...changes,
 });
@@ -74,8 +76,8 @@ const nextOf = (report: unknown): string | undefined => {
     return error instanceof Refusal ? error.next : undefined;
   }
 };
-const recordAt = (head: string, findings: unknown[], verdict = "changes_requested", call: unknown = { ok: true }, pr: number | null = PR) =>
-  parseReviewRecord(reportFor(head, { findings, verdict, call }), { packet: packetFor(head, pr) });
+const recordAt = (head: string, findings: unknown[], verdict?: string, call: unknown = { ok: true }, pr: number | null = PR) =>
+  parseReviewRecord(reportFor(head, { findings, ...(verdict === undefined ? {} : { verdict }), call }), { packet: packetFor(head, pr) });
 
 test("a report is recorded against the ledger's packet, not the copy it carries", () => {
   const record = parseReviewRecord(reportFor(HEAD), options);
@@ -261,7 +263,7 @@ test("a finding's lifecycle is scoped to its PR: one PR's resolve leaves another
     { v: 1, type: "packet", at: "t2", packet: other },
     // The other PR reports the same id as an advisory, and it is the later record: a resolve expands its finding from the
     // latest report of the id, so this severity is what a replay that did not skip the other PR's record would show.
-    { v: 1, type: "record", at: "t3", id: "record-2", record: recordAt(NEXT, [finding({ text: "the other PR's frame is missing", severity: "advisory" })], "changes_requested", { ok: true }, 8) },
+    { v: 1, type: "record", at: "t3", id: "record-2", record: recordAt(NEXT, [finding({ text: "the other PR's frame is missing", severity: "advisory" })], "approved", { ok: true }, 8) },
     { v: 1, type: "resolve", at: "t4", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "fixed", evidence: ["src/a.ts:40"] },
   ];
   // PR 7's own head is settled, and it settles the blocking finding this PR reported, not the advisory one PR 8 did.
@@ -294,7 +296,7 @@ test("a head two PRs share is refused without --pr, and each thread reads only i
     { v: 1, type: "record", at: "t1", id: "record-7", record: recordAt(HEAD, [finding({ id: "bugs:seven-only" })]) },
     { v: 1, type: "packet", at: "t2", packet: { ...packetFor(HEAD, 8), id: "8".repeat(64) } },
     { v: 1, type: "record", at: "t3", id: "record-8",
-      record: recordAt(HEAD, [finding({ id: "bugs:eight-only", severity: "advisory" })], "changes_requested", { ok: true }, 8) },
+      record: recordAt(HEAD, [finding({ id: "bugs:eight-only", severity: "advisory" })], "approved", { ok: true }, 8) },
     // PR 7 records again at a later head, so the ledger's newest record is not PR 8's.
     { v: 1, type: "record", at: "t4", id: "record-7-next", record: recordAt(NEXT, [finding({ id: "bugs:seven-only" })]) },
   ];
@@ -1214,4 +1216,23 @@ test("AC4: decide validates named flags and requires a terminal before appending
   expect(readLedger(repo, { home })).toEqual([
     { v: 1, type: "decision", pr: 7, as: "continue", rationale: "Reviewed scope", at: expect.any(String) },
   ]);
+});
+
+test("#196 AC1: a verdict that contradicts the blocking findings is refused, naming both fixes", () => {
+  expect(() => parseReviewRecord(reportFor(HEAD, { findings: [finding()], verdict: "approved" }), options))
+    .toThrow("the verdict is approved while blocking finding bugs:missing-frame is open");
+  try {
+    parseReviewRecord(reportFor(HEAD, { findings: [finding()], verdict: "approved" }), options);
+    throw new Error("not refused");
+  } catch (error) {
+    expect((error as { next?: string }).next).toBe("set verdict to changes_requested, or change bugs:missing-frame to severity advisory if it does not block");
+  }
+  for (const findings of [[], [finding({ severity: "advisory" })]]) {
+    expect(() => parseReviewRecord(reportFor(HEAD, { findings, verdict: "changes_requested" }), options))
+      .toThrow("the verdict is changes_requested but no finding is blocking");
+  }
+  // Consistent pairs still record, a settled blocker may be approved, and a failed call may request changes.
+  expect(parseReviewRecord(reportFor(HEAD, { findings: [finding()], verdict: "changes_requested" }), options).verdict).toBe("changes_requested");
+  expect(parseReviewRecord(reportFor(HEAD, { findings: [finding({ disposition: "fixed", evidence: ["abc1234"] })], verdict: "approved" }), options).verdict).toBe("approved");
+  expect(parseReviewRecord(reportFor(HEAD, { findings: [finding({ severity: "advisory" })], verdict: "changes_requested", call: { ok: false, error: "timed out" } }), options).verdict).toBe("changes_requested");
 });

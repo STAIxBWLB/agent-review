@@ -517,3 +517,10 @@ esac
   expect(result.brief).toContain("the contract field of this result");
   expect(result.brief).not.toContain("contract.md");
 });
+
+test("#196 AC1: arev_record refuses a verdict that contradicts the blocking findings", () => {
+  const { dir, base } = repo();
+  const { report } = flow(dir, base);
+  expect(() => fixtureHandlers(dir).arev_record({ report: { ...report, verdict: "changes_requested" } }))
+    .toThrow("the verdict is changes_requested but no finding is blocking");
+});

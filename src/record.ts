@@ -411,6 +411,18 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
   if (findings.length === 0 && call.ok !== true) refuse("an empty finding list is accepted only with call.ok true", "a failed call cannot report a clean review; set call.ok to false and name the failure, or record what you found");
 
   const rubricScores = validateRubricScores(row, options.packet);
+  const verdict = oneOf(row.verdict, ["approved", "changes_requested"] as const, "verdict");
+  // #196: the verdict must agree with the blocking findings, from every write path (CLI, MCP, arev run, import, core).
+  const openBlocking = findings.find(finding => finding.severity === "blocking" && finding.disposition === "open");
+  if (verdict === "approved" && openBlocking !== undefined) {
+    refuse(`the verdict is approved while blocking finding ${echoName(openBlocking.id)} is open; change the verdict or the finding's severity`,
+      `set verdict to changes_requested, or change ${echoName(openBlocking.id)} to severity advisory if it does not block`);
+  }
+  // A failed call is the one changes_requested that needs no blocking finding: the review itself did not happen.
+  if (verdict === "changes_requested" && call.ok === true && !findings.some(finding => finding.severity === "blocking")) {
+    refuse("the verdict is changes_requested but no finding is blocking; change the verdict or a finding's severity",
+      "set verdict to approved, or change the finding that requires the change to severity blocking");
+  }
   return {
     v: 1,
     packet: options.packet,
@@ -418,7 +430,7 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     coverage,
     findings,
     ...(rubricScores === undefined ? {} : { rubricScores }),
-    verdict: oneOf(row.verdict, ["approved", "changes_requested"] as const, "verdict"),
+    verdict,
     call,
     // Only `--light` states this: the report is untrusted content, and the flag is the reviewer's claim about the run.
     ...(options.light ? { light: true } : {}),

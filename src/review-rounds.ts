@@ -71,11 +71,13 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
-    const { packet, findings, verdict } = event.record;
+    const { packet, findings } = event.record;
     const head = packet.subject.head;
     const index = heads.get(head) ?? heads.size;
     heads.set(head, index);
-    const requested = verdict === "changes_requested";
+    // #196: a head is a round when its record has an open blocking finding at record time, not by its verdict, so an
+    // older changes_requested record without one does not count.
+    const requested = findings.some(finding => finding.severity === "blocking" && finding.disposition === "open");
     changesRequested += Number(requested) - Number(latest[index]?.requested ?? false);
     const headBlocking: string[] = [];
     for (const finding of findings) {

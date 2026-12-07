@@ -179,7 +179,7 @@ test("hub export gives a carried OCR finding its text as the rationale it has no
   const report = load("hub");
   const hub = report.hub_review as Record<string, unknown>;
   expect(ingest("hub", { ...report, head: later, packet_id: packetId,
-    hub_review: { ...hub, verdict: "changes_requested", findings: [] } }).status).toBe(0);
+    hub_review: { ...hub, verdict: "approved", findings: [] } }).status).toBe(0);
 
   // The later record has no finding of its own, so every finding exported here is carried: there is no original hub
   // argument to keep the OCR text in, and the rationale is the only field a hub finding has for a description.
@@ -220,7 +220,7 @@ for (const [label, description, cut] of [
     const report = load("hub");
     const hub = report.hub_review as Record<string, unknown>;
     expect(ingest("hub", { ...report, head: later, packet_id: savePacket(later),
-      hub_review: { ...hub, verdict: "changes_requested", findings: [] } }).status).toBe(0);
+      hub_review: { ...hub, verdict: "approved", findings: [] } }).status).toBe(0);
 
     const exported = cli("export", "--to", "hub", "--head", later, "--pr", "7");
     expect(exported.status).toBe(0);

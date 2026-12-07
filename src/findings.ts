@@ -14,7 +14,8 @@ export interface ReviewFinding {
   pass: "bugs" | "security" | "compliance";
   severity: "important" | "nit";
   path?: string;
-  disposition: "open" | "fixed" | "false_positive" | "accepted";
+  /** `deferred` (#195) comes only from a resolve event; a report never states it. */
+  disposition: "open" | "fixed" | "false_positive" | "accepted" | "deferred";
   rationale?: string;
   reopen_reason?: string;
   anchor?: ReviewAnchor;
@@ -32,7 +33,7 @@ export interface ReviewFinding {
 export type FindingContract = "off" | "required" | "stored";
 export interface ReviewFindingSet { head?: string; items: ReviewFinding[] }
 /** `openImportant` counts only findings that block approval; `needsValidation` and `preExisting` (open Important that do not) appear only when nonzero, so an off-mode readback is unchanged. */
-export interface ReviewFindingTally { important: number; nit: number; openImportant: number; openNit: number; fixed: number; falsePositive: number; accepted: number; needsValidation?: number; preExisting?: number }
+export interface ReviewFindingTally { important: number; nit: number; openImportant: number; openNit: number; fixed: number; falsePositive: number; accepted: number; deferred?: number; needsValidation?: number; preExisting?: number }
 export const DEFAULT_MAX_NITS = 5;
 const MAX_ITEMS = 64, MAX_BYTES = 64 * 1024;
 const fail = (reason: string): never => { throw new Error("review findings: " + reason); };
@@ -202,7 +203,8 @@ export function findingTally(items: readonly ReviewFinding[]): ReviewFindingTall
       else if (blocksApproval(item)) tally.openImportant++;
       else if (item.state === "needs_validation") tally.needsValidation = (tally.needsValidation ?? 0) + 1;
       else tally.preExisting = (tally.preExisting ?? 0) + 1;
-    } else tally[item.disposition === "false_positive" ? "falsePositive" : item.disposition]++;
+    } else if (item.disposition === "deferred") tally.deferred = (tally.deferred ?? 0) + 1;
+    else tally[item.disposition === "false_positive" ? "falsePositive" : item.disposition]++;
   }
   return tally;
 }

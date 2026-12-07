@@ -443,9 +443,9 @@ export interface ReviewView {
   call?: ReviewRecordV1["call"];
   /** The record's own lightness, so `arev show` echoes what `arev record --light` wrote. */
   light?: boolean;
-  findings: (ReviewFinding & { kind?: string; text?: string; evidence?: string[] })[];
+  findings: (ReviewFinding & { kind?: string; text?: string; evidence?: string[]; issue?: string })[];
   evidenceStates?: EvidenceState[];
-  resolutions?: { findingId: string; head: string; as: "fixed" | "false_positive" | "accepted"; by: "person" | "agent" }[];
+  resolutions?: { findingId: string; head: string; as: "fixed" | "false_positive" | "accepted" | "deferred"; by: "person" | "agent"; issue?: string }[];
   counts: ReviewFindingTally;
   openBlocking: string[];
 }
@@ -676,6 +676,7 @@ export function ledgerEventsView(
   const sets: ReviewFindingSet[] = [];
   const resolutions: NonNullable<ReviewView["resolutions"]> = [];
   const latest = new Map<string, RecordFinding>(), shownRecord = new Map<string, RecordFinding>(), evidence = new Map<string, string[]>();
+  const issues = new Map<string, string>();
   for (const [index, event] of events.entries()) {
     if (event.type === "record") {
       const subject = event.record.packet.subject;
@@ -694,11 +695,15 @@ export function ledgerEventsView(
       // follow, so it is that head's own.
       if (!inThread(event.pr, event.head, thread, target)) continue;
       if ((event.by === "person" || event.by === "agent") &&
-          (event.as === "fixed" || event.as === "false_positive" || event.as === "accepted")) {
-        resolutions.push({ findingId: shown(event.finding), head: shown(event.head), as: event.as, by: event.by });
+          (event.as === "fixed" || event.as === "false_positive" || event.as === "accepted" || event.as === "deferred")) {
+        resolutions.push({ findingId: shown(event.finding), head: shown(event.head), as: event.as, by: event.by,
+          ...(event.as === "deferred" && event.issue !== undefined ? { issue: shown(event.issue) } : {}) });
       }
       const reported = latest.get(event.finding);
       if (!reported) continue;
+      // #195: a deferral names the issue that tracks it; a later resolve of another kind clears it.
+      if (event.as === "deferred" && event.issue !== undefined) issues.set(event.finding, shown(event.issue));
+      else issues.delete(event.finding);
       sets.push({
         head: event.head,
         items: [{
@@ -729,6 +734,7 @@ export function ledgerEventsView(
       ...(source?.text === undefined ? {} : { text: source.text }),
       ...(source?.kind === undefined ? {} : { kind: source.kind }),
       ...(evidence.has(finding.id) ? { evidence: evidence.get(finding.id)! } : {}),
+      ...(finding.disposition === "deferred" && issues.has(finding.id) ? { issue: issues.get(finding.id)! } : {}),
     };
   });
   if (options.includeCoverage && recordEvent?.type === "record") {
@@ -923,8 +929,18 @@ export function matchingReviewRecords(
 }
 
 interface ResolveOptions {
-  as: "fixed" | "false_positive" | "accepted"; evidence?: readonly string[];
+  as: "fixed" | "false_positive" | "accepted" | "deferred"; evidence?: readonly string[];
+  /** #195: the issue that tracks a deferred finding: `#N`, `owner/repo#N` or an issue URL. Required for `deferred`. */
+  issue?: string;
   rationale?: string; head?: string; pr?: ThreadSelector; record?: string; person: boolean;
+}
+
+const ISSUE_REF = /^(?:#[1-9]\d{0,9}|[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}#[1-9]\d{0,9}|https:\/\/[A-Za-z0-9.-]{1,253}(?::\d{1,5})?\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9]\d{0,9})$/;
+
+/** #195: an issue ref in one of the three accepted forms, checked for format only (arev makes no network call). */
+export function issueRef(value: string): string | undefined {
+  const trimmed = value.trim();
+  return ISSUE_REF.test(trimmed) && !secretShaped(trimmed) ? trimmed : undefined;
 }
 
 /** Append a disposition for a repository using the caller's authority. */
@@ -982,6 +998,19 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
     throw new Refusal("accepted is the person's decision and is refused outside an interactive terminal", `run arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" from your own terminal`);
   }
   if (as === "accepted" && rationale === undefined) throw new Refusal("--as accepted needs --rationale", `pass --rationale "<what was accepted>"`);
+  let issue: string | undefined;
+  if (as === "deferred") {
+    if (coveragePath !== undefined) {
+      throw new Refusal("Skipped coverage can only be accepted", "record a new review that covers the path, or have a person use --as accepted with --rationale");
+    }
+    issue = options.issue === undefined ? undefined : issueRef(options.issue);
+    if (issue === undefined) {
+      throw new Refusal(options.issue === undefined ? "--as deferred needs --issue" : "--issue must be #N, owner/repo#N or an issue URL",
+        `run arev resolve ${visibleId} --as deferred --issue <#N, owner/repo#N or issue URL>`);
+    }
+  } else if (options.issue !== undefined) {
+    throw new Refusal("--issue applies only to --as deferred", `drop --issue, or run arev resolve ${visibleId} --as deferred --issue <ref>`);
+  }
   const needsEvidence = as === "false_positive" && !consoleRationaleRequired && evidence.length === 0;
   const requireEvidence = () => {
     if (needsEvidence) {
@@ -1035,26 +1064,40 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
       thread === undefined ? `pass --head of a head whose record reports it, or record that review first` : "run arev show to list the finding ids recorded for that PR");
   }
   if (coveragePath !== undefined && reportedFinding) requireEvidence();
+  if (as === "deferred" && !options.person) {
+    // #195: an agent defers a blocking finding only after the person narrowed or split the PR; the decision must be in
+    // the ledger already, so the gate never passes on a decision it cannot see.
+    const reported = records.flatMap(event => event.record.findings.filter(finding => finding.id === id)).at(-1);
+    const decided = thread !== undefined && events.some(event => event.type === "decision" && event.pr === thread &&
+      (event.as === "narrow" || event.as === "split"));
+    if (reported?.severity === "blocking" && !decided) {
+      throw new Refusal(`${visibleId} is blocking and ${thread === undefined ? "the review has no PR" : `PR ${thread}`} has no narrow or split decision, so an agent cannot defer it`,
+        thread === undefined
+          ? `the person runs arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" at their terminal`
+          : `the person runs arev decide --pr ${thread} --as narrow --rationale "<what moves out>" (or --as split), or arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" at their terminal`);
+    }
+  }
   const event: LedgerEvent = {
     v: 1, type: "resolve", at: new Date().toISOString(), head, finding: id, as,
     by: options.person ? "person" : "agent",
     ...(thread === undefined ? {} : { pr: thread }),
     ...(evidence.length ? { evidence } : {}),
+    ...(issue === undefined ? {} : { issue }),
     ...(rationale === undefined ? {} : { rationale: consoleRationaleRequired ? consoleRationale(rationale) : cliText(rationale, MAX_TEXT, "--rationale") }),
   };
   append(event);
-  return { finding: id, as, head, ...(thread === undefined ? {} : { pr: thread }), evidence,
+  return { finding: id, as, head, ...(thread === undefined ? {} : { pr: thread }), evidence, ...(issue === undefined ? {} : { issue }),
     ...(rationale === undefined ? {} : { rationale }) };
 }
 
-/** `arev resolve <finding-id> --as fixed|false_positive|accepted [--evidence REF]... [--rationale TEXT] [--head SHA] [--pr N|none] [--record ID] [--json]`. */
+/** `arev resolve <finding-id> --as fixed|false_positive|accepted|deferred [--issue REF] [--evidence REF]... [--rationale TEXT] [--head SHA] [--pr N|none] [--record ID] [--json]`. */
 export function resolveCommand(cwd: string, args: readonly string[]): number {
-  const parsed = parseArgs(args, { value: ["--as", "--evidence", "--rationale", "--head", "--pr", "--record"], boolean: ["--json"] });
-  if (!parsed) return usageError("resolve takes one finding id and --as fixed|false_positive|accepted, with --evidence, --rationale, --head, --pr or --record");
+  const parsed = parseArgs(args, { value: ["--as", "--issue", "--evidence", "--rationale", "--head", "--pr", "--record"], boolean: ["--json"] });
+  if (!parsed) return usageError("resolve takes one finding id and --as fixed|false_positive|accepted|deferred, with --issue, --evidence, --rationale, --head, --pr or --record");
   if (parsed.positionals.length !== 1) return usageError(`resolve takes exactly one finding id (got ${parsed.positionals.length})`);
   const id = parsed.positionals[0]!;
   const as = parsed.flags["--as"]?.at(-1);
-  if (as !== "fixed" && as !== "false_positive" && as !== "accepted") return usageError("resolve needs --as fixed, --as false_positive or --as accepted");
+  if (as !== "fixed" && as !== "false_positive" && as !== "accepted" && as !== "deferred") return usageError("resolve needs --as fixed, --as false_positive, --as accepted or --as deferred");
   const prFlag = parsed.flags["--pr"]?.at(-1);
   if (prFlag !== undefined && prFlag !== "none" && !PR_NUMBER.test(prFlag)) return usageError("Invalid PR number. Pass a positive integer to --pr, or none for a review with no PR.");
   const pr: ThreadSelector | undefined = prFlag === undefined ? undefined : prFlag === "none" ? "none" : Number(prFlag);
@@ -1067,7 +1110,9 @@ export function resolveCommand(cwd: string, args: readonly string[]): number {
   }
   try {
     const rationale = parsed.flags["--rationale"]?.at(-1);
+    const issue = parsed.flags["--issue"]?.at(-1);
     const outcome = resolveFindingFromCommand(cwd, id, {
+      ...(issue === undefined ? {} : { issue }),
       as, person: interactive(), evidence: parsed.flags["--evidence"] ?? [],
       ...(rationale === undefined ? {} : { rationale }), ...(headFlag === undefined ? {} : { head: headFlag }),
       ...(pr === undefined ? {} : { pr }), ...(record === undefined ? {} : { record }),
@@ -1134,13 +1179,13 @@ export function showCommand(cwd: string, args: readonly string[]): number {
     console.log(`head ${view.head ?? "(none)"}${view.pr === undefined ? "" : ` pr ${view.pr}`}${view.base ? ` base ${view.base}` : ""}${view.mergeBase ? ` merge-base ${view.mergeBase}` : ""}`);
     console.log(`packet ${view.packet ?? "(none)"} record ${view.record ?? "(none)"}${view.verdict ? ` verdict ${view.verdict}` : ""}${view.call ? ` call ${view.call.ok ? "ok" : "failed"}` : ""}${view.light ? " light" : ""}`);
     const counts = view.counts;
-    console.log(`findings: ${counts.important} blocking (${counts.openImportant} open), ${counts.nit} advisory (${counts.openNit} open), ${counts.fixed} fixed, ${counts.falsePositive} false_positive, ${counts.accepted} accepted`);
+    console.log(`findings: ${counts.important} blocking (${counts.openImportant} open), ${counts.nit} advisory (${counts.openNit} open), ${counts.fixed} fixed, ${counts.falsePositive} false_positive, ${counts.accepted} accepted${counts.deferred ? `, ${counts.deferred} deferred` : ""}`);
     for (const finding of view.findings) {
       const oneLine = finding.text ?? "";
-      console.log(`  ${finding.severity === "important" ? "!" : "-"} ${finding.id} ${finding.disposition}${finding.path ? ` ${finding.path}` : ""}${oneLine ? `: ${oneLine.replace(/\s+/g, " ").slice(0, 160)}` : ""}`);
+      console.log(`  ${finding.severity === "important" ? "!" : "-"} ${finding.id} ${finding.disposition}${finding.issue ? ` (${finding.issue})` : ""}${finding.path ? ` ${finding.path}` : ""}${oneLine ? `: ${oneLine.replace(/\s+/g, " ").slice(0, 160)}` : ""}`);
     }
     for (const resolution of view.resolutions ?? []) {
-      console.log(`  resolve ${resolution.findingId} ${resolution.as} by ${resolution.by} at ${resolution.head}`);
+      console.log(`  resolve ${resolution.findingId} ${resolution.as}${resolution.issue ? ` ${resolution.issue}` : ""} by ${resolution.by} at ${resolution.head}`);
     }
     for (const entry of view.evidenceStates ?? []) console.log(`  evidence ${entry.findingId} ${entry.status}`);
     if (view.openBlocking.length) console.log(`gate: fails while these are open: ${view.openBlocking.join(", ")}`);

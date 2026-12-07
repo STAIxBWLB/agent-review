@@ -1,5 +1,5 @@
 import { roundSignal } from "../src/review-rounds.ts";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { mcpHandlers } from "../src/mcp.ts";
 import { gateReport } from "../src/gate.ts";
 import { appendEvent, ledgerPath, recordId, Refusal, secretShaped, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
-import { parseReviewRecord, resolveCommand } from "../src/record.ts";
+import { parseReviewRecord, resolveCommand, resolveFinding } from "../src/record.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -1215,4 +1215,96 @@ test("AC1, AC3, AC5: a later approval gates only after the person records the PR
   const cleared = gate();
   expect(cleared.code, cleared.stderr).toBe(0);
   expect(JSON.parse(cleared.stdout).open).toEqual([]);
+});
+
+describe("#195 deferred disposition", () => {
+  const advisory = { id: "bugs:advisory-one", term: "bugs", severity: "advisory", disposition: "open", origin: "introduced", text: "a later cleanup" };
+  const setup = (extra: LedgerEvent[] = []) => {
+    const { repo, home, base, head } = fixture();
+    const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+    seed({ repo, home, subject, extra,
+      record: recordFor(subject, { findings: [blocking(), advisory], verdict: "changes_requested" }) });
+    return { repo, home, head, env: { AGENTHUB_HOME: home } };
+  };
+  const decision = (as: "narrow" | "split" | "continue"): LedgerEvent =>
+    ({ v: 1, type: "decision", at: "2026-01-01T00:00:02.000Z", pr: 7, as, rationale: "moves the cleanup out" });
+
+  test("AC1: an agent defers an advisory finding with --issue from the CLI and MCP; a missing or malformed issue is refused by command", () => {
+    const { repo, home, env } = setup();
+    const missing = run(repo, env, "resolve", "bugs:advisory-one", "--as", "deferred");
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("--as deferred needs --issue");
+    expect(missing.stderr).toContain("arev resolve bugs:advisory-one --as deferred --issue");
+    for (const bad of ["12", "#0", "owner#3", "https://github.com/o/r/pull/3", "#12 ; rm"]) {
+      const malformed = run(repo, env, "resolve", "bugs:advisory-one", "--as", "deferred", "--issue", bad);
+      expect(malformed.code).toBe(1);
+      expect(malformed.stderr).toContain("--issue must be #N, owner/repo#N or an issue URL");
+    }
+    const fixedWithIssue = run(repo, env, "resolve", "bugs:advisory-one", "--as", "fixed", "--evidence", "abc1234", "--issue", "#12");
+    expect(fixedWithIssue.stderr).toContain("--issue applies only to --as deferred");
+    const ok = run(repo, env, "resolve", "bugs:advisory-one", "--as", "deferred", "--issue", "#12");
+    expect(ok.code, ok.stderr).toBe(0);
+    expect(events(repo, home).at(-1)).toMatchObject({ type: "resolve", as: "deferred", issue: "#12", by: "agent", pr: 7 });
+
+    const context = { cwd: repo, env, sessionId: "deferred-fixture" };
+    const mcp = mcpHandlers().arev_resolve;
+    expect(() => mcp({ finding: "bugs:advisory-one", as: "deferred" }, context)).toThrow("--as deferred needs --issue");
+    expect(mcp({ finding: "bugs:advisory-one", as: "deferred", issue: "https://github.com/owner/repo/issues/12" }, context))
+      .toMatchObject({ as: "deferred", issue: "https://github.com/owner/repo/issues/12" });
+    expect(mcp({ finding: "bugs:advisory-one", as: "deferred", issue: "owner/repo#12" }, context)).toMatchObject({ issue: "owner/repo#12" });
+  });
+
+  test("AC2: an agent defers a blocking finding only after a narrow or split decision; a person always may", () => {
+    const refused = setup();
+    const agent = run(refused.repo, refused.env, "resolve", "bugs:open-one", "--as", "deferred", "--issue", "#12");
+    expect(agent.code).toBe(1);
+    expect(agent.stderr).toContain("PR 7 has no narrow or split decision");
+    expect(agent.stderr).toContain("arev decide --pr 7 --as narrow");
+    expect(agent.stderr).toContain("--as accepted");
+    // A continue decision is not a narrowing.
+    const continued = setup([decision("continue")]);
+    expect(run(continued.repo, continued.env, "resolve", "bugs:open-one", "--as", "deferred", "--issue", "#12").code).toBe(1);
+    for (const as of ["narrow", "split"] as const) {
+      const decided = setup([decision(as)]);
+      const ok = run(decided.repo, decided.env, "resolve", "bugs:open-one", "--as", "deferred", "--issue", "#12");
+      expect(ok.code, ok.stderr).toBe(0);
+    }
+    const person = setup();
+    const previous = process.env.AGENTHUB_HOME;
+    process.env.AGENTHUB_HOME = person.home;
+    try {
+      expect(resolveFinding(person.repo, "bugs:open-one", { as: "deferred", issue: "#12", person: true, pr: 7 }))
+        .toMatchObject({ as: "deferred", issue: "#12" });
+    } finally {
+      if (previous === undefined) delete process.env.AGENTHUB_HOME;
+      else process.env.AGENTHUB_HOME = previous;
+    }
+    expect(events(person.repo, person.home).at(-1)).toMatchObject({ as: "deferred", by: "person" });
+  });
+
+  test("AC3: the gate passes a head whose only blocking findings are deferred; show and gate print the issue", () => {
+    const { repo, env, head } = setup([decision("narrow")]);
+    expect(run(repo, env, "gate", "--head", head, "--pr", "7").code).toBe(1);
+    expect(run(repo, env, "resolve", "bugs:open-one", "--as", "deferred", "--issue", "owner/repo#12").code).toBe(0);
+    const gated = run(repo, env, "gate", "--head", head, "--pr", "7");
+    expect(gated.code, gated.stdout + gated.stderr).toBe(0);
+    expect(gated.stdout).toContain("deferred bugs:open-one owner/repo#12");
+    expect(gated.stdout).toContain("gate: passes");
+    const json = JSON.parse(run(repo, env, "gate", "--head", head, "--pr", "7", "--json").stdout);
+    expect(json).toMatchObject({ ok: true, deferred: [{ finding: "bugs:open-one", issue: "owner/repo#12" }] });
+    const shown = run(repo, env, "show", "--pr", "7");
+    expect(shown.stdout).toContain("1 deferred");
+    expect(shown.stdout).toContain("resolve bugs:open-one deferred owner/repo#12 by agent");
+    const settled = run(repo, env, "show", "--pr", "7", "--json");
+    expect(JSON.parse(settled.stdout).counts.deferred).toBe(1);
+  });
+
+  test("AC4: a ledger without deferred events shows and gates without the new fields", () => {
+    const { repo, env, head } = setup();
+    const shown = run(repo, env, "show", "--pr", "7", "--json");
+    expect(JSON.parse(shown.stdout).counts).not.toHaveProperty("deferred");
+    expect(run(repo, env, "show", "--pr", "7").stdout).not.toContain("deferred");
+    const gated = JSON.parse(run(repo, env, "gate", "--head", head, "--pr", "7", "--json").stdout);
+    expect(gated).not.toHaveProperty("deferred");
+  });
 });

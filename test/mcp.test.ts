@@ -88,7 +88,7 @@ function flow(dir: string, base: string): { request: Record<string, unknown>; re
 test("the tool table routes accepted to the refusal and offers no post", () => {
   expect(MCP_TOOLS.map(tool => tool.name))
     .toEqual(["arev_packet", "arev_rules", "arev_record", "arev_resolve", "arev_show", "arev_gate"]);
-  expect(schemaOf("arev_resolve").properties?.as?.enum).toEqual(["fixed", "false_positive", "accepted"]);
+  expect(schemaOf("arev_resolve").properties?.as?.enum).toEqual(["fixed", "false_positive", "accepted", "deferred"]);
   // The one GitHub write stays CLI-only, whatever a description says: no tool takes a post flag.
   expect(tools.some(tool => Object.hasOwn(tool.inputSchema.properties ?? {}, "post"))).toBe(false);
 });

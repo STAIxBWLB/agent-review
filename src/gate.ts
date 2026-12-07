@@ -30,6 +30,8 @@ export interface GateResult {
   coverage?: ReturnType<typeof coverageState>["counts"];
   ok: boolean;
   open: string[];
+  /** #195: findings deferred to an issue; they do not hold the head, and the text output lists them. */
+  deferred?: { finding: string; issue?: string }[];
 }
 
 const FULL_OID = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/;
@@ -161,6 +163,9 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
   // The view owns the choice of review thread, and it refuses a head two PRs share unless `--pr` names one: a gate that
   // picked the newest record at the head would pass a PR on another PR's review of the same commit.
   const view = ledgerEventsView(events, head, options.pr);
+  const deferred = ledgerEventsView(events, head, options.pr, { includeSettled: true }).findings
+    .filter(finding => finding.disposition === "deferred")
+    .map(finding => ({ finding: shown(finding.id), ...(finding.issue === undefined ? {} : { issue: finding.issue }) }));
   const recordEvent = view.record === undefined ? undefined : events.find((event): event is Extract<LedgerEvent, { type: "record" }> =>
     event.type === "record" && event.id === view.record);
   const packet = recordEvent?.record.packet;
@@ -260,6 +265,7 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     ...(coverage === undefined ? {} : { coverage: coverage.counts }),
     ok: open.length === 0 && recordEvent !== undefined,
     open,
+    ...(deferred.length === 0 ? {} : { deferred }),
   };
 }
 
@@ -499,6 +505,7 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
     } else {
       console.log(`head ${result.head}${result.base ? ` base ${result.base}` : ""}`);
       console.log(`record ${result.record ?? "(none)"}${result.verdict ? ` verdict ${result.verdict}` : ""}`);
+      for (const { finding, issue } of result.deferred ?? []) console.log(`deferred ${finding}${issue === undefined ? "" : ` ${issue}`}`);
       if (result.ok) console.log("gate: passes");
       else for (const line of ["gate: fails", ...result.open.map(condition => `  ${condition}`)]) console.log(line);
       if (parsed.flags["--post"] !== undefined && result.ok && result.record) {

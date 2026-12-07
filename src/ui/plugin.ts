@@ -16,6 +16,8 @@ import { consoleRationale, ledgerEventsView, resolveFindingAt } from "../record.
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
 type Finding = ReturnType<typeof ledgerEventsView>["findings"][number];
 const dispositions = ["fixed", "false_positive", "accepted"] as const;
+/** What a resolve event may carry: the console's verbs plus #195's deferred, which only arev resolve writes. */
+const resolvedAs: readonly string[] = [...dispositions, "deferred"];
 type Disposition = typeof dispositions[number];
 const labels = { fixed: "Mark fixed", false_positive: "Mark false positive", accepted: "Accept finding" };
 const verbs: InboxVerb[] = dispositions.map(as => ({
@@ -77,11 +79,11 @@ function validEvent(event: LedgerEvent): boolean {
         Array.isArray(coverage?.skipped) && coverage.skipped.every(item => isText(item?.path) && isText(item?.reason)) &&
         Array.isArray(findings) && findings.every(finding => !!finding && isText(finding.id) &&
           (finding.severity === "blocking" || finding.severity === "advisory") &&
-          (finding.disposition === "open" || dispositions.includes(finding.disposition)) &&
+          (finding.disposition === "open" || (dispositions as readonly string[]).includes(finding.disposition)) &&
           (finding.path === undefined || isText(finding.path)) && isText(finding.text));
     }
     case "resolve":
-      return isHead(event.head) && isPr(event.pr) && isText(event.finding) && dispositions.includes(event.as);
+      return isHead(event.head) && isPr(event.pr) && isText(event.finding) && resolvedAs.includes(event.as);
     case "decision":
       return event.pr !== undefined && isPr(event.pr) && isText(event.rationale) && event.rationale.trim().length > 0 &&
         ["redesign", "narrow", "split", "continue"].includes(event.as);

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add `arev resolve <id> --as deferred --issue <#N, owner/repo#N or issue URL>`
+  for a finding that is real but out of scope, from the CLI and from
+  `arev_resolve`. An agent defers a blocking finding only after the person
+  records `arev decide --as narrow` or `--as split` for the PR. The gate does
+  not hold a head on a deferred finding, and `arev show` and `arev gate` list
+  each one with its issue.
+  [Issue #195](https://github.com/STAIxBWLB/agent-review/issues/195)
+
+### Upgrade
+
+`CORE_CONTRACT` is now 1.3.0: the core `resolveFinding` accepts `as: "deferred"`
+with an `issue`, and ledger readers meet resolve events that carry them. The
+existing dispositions keep their contract. Upgrade agent-hub, or any other core
+consumer, to a version that reads contract 1.3.0 before an agent writes a
+deferred resolve.
+
 ## 0.21.0
 
 Review rounds that stop converging stay stopped until a person decides,

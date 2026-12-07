@@ -32,7 +32,7 @@ export type ReviewDecision = "redesign" | "narrow" | "split" | "continue";
 export type LedgerEvent =
   | { v: 1; type: "packet"; at: string; packet: PacketBlock; review?: { advisory_cap?: number }; copy?: { manifestSha256: string } }
   | { v: 1; type: "record"; at: string; id: string; record: ReviewRecordV1; source?: ReviewSource }
-  | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted"; pr?: number; evidence?: string[]; rationale?: string; actor?: string; by?: "person" | "agent" }
+  | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted" | "deferred"; pr?: number; evidence?: string[]; rationale?: string; issue?: string; actor?: string; by?: "person" | "agent" }
   | { v: 1; type: "evidence.attached"; at: string; findingId: string; packetId: string; head: string; referenceSha256: string; identifier: string; passageSha256?: string }
   | { v: 1; type: "decision"; at: string; pr: number; as: ReviewDecision; rationale: string }
   | { v: 1; type: "gate"; at: string; head: string; base?: string; ok: boolean; record?: string; open?: string[] }
@@ -67,7 +67,8 @@ export interface PacketBlock {
   contract?: { kind: string; ref: string; sha256: string };
 }
 
-export type FindingDisposition = "open" | "fixed" | "false_positive" | "accepted";
+/** `deferred` (#195) is written only by a resolve event; a report never states it. */
+export type FindingDisposition = "open" | "fixed" | "false_positive" | "accepted" | "deferred";
 export type FindingOrigin = "introduced" | "pre_existing" | "indeterminate";
 
 /** One finding of a `ReviewRecordV1`. `blocking`/`advisory` are the hub's `important`/`nit` in this vocabulary. */

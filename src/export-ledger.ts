@@ -9,7 +9,7 @@ import { projectLedgers } from "./project-ledgers.ts";
 const schema = "agent-review.ledger-export/v1";
 const passedTypes = new Set(["packet", "evidence.attached", "gate", "post", "decision"]);
 const verdicts = new Set(["approved", "changes_requested"]);
-const dispositions = new Set(["open", "fixed", "false_positive", "accepted"]);
+const dispositions = new Set(["open", "fixed", "false_positive", "accepted", "deferred"]);
 const origins = new Set(["introduced", "pre_existing", "indeterminate"]);
 const passes = new Set(["bugs", "security", "compliance"]);
 const severities = new Set(["blocking", "advisory"]);

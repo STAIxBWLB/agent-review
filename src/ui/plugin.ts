@@ -60,7 +60,7 @@ const isText = (value: unknown): value is string => typeof value === "string";
 const isHead = (value: unknown): boolean => isText(value) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const isPr = (value: unknown): boolean => value === undefined || (Number.isSafeInteger(value) && Number(value) > 0);
 
-const eventTypes = new Set<LedgerEvent["type"]>(["packet", "record", "resolve", "gate", "post", "evidence.attached"]);
+const eventTypes = new Set<LedgerEvent["type"]>(["packet", "record", "resolve", "decision", "gate", "post", "evidence.attached"]);
 
 function validEvent(event: LedgerEvent): boolean {
   if (!event || event.v !== 1 || !isText(event.at) || !Number.isFinite(Date.parse(event.at))) return false;
@@ -82,6 +82,9 @@ function validEvent(event: LedgerEvent): boolean {
     }
     case "resolve":
       return isHead(event.head) && isPr(event.pr) && isText(event.finding) && dispositions.includes(event.as);
+    case "decision":
+      return event.pr !== undefined && isPr(event.pr) && isText(event.rationale) && event.rationale.trim().length > 0 &&
+        ["redesign", "narrow", "split", "continue"].includes(event.as);
     case "gate": return isHead(event.head) && typeof event.ok === "boolean";
     case "post": return isHead(event.head) && isText(event.record) && event.status === "success";
     case "evidence.attached": return isHead(event.head) && isText(event.packetId) && isText(event.findingId);

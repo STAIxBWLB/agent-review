@@ -1,3 +1,4 @@
+import { roundSignal } from "../src/review-rounds.ts";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1146,4 +1147,34 @@ test("a diagnostic carrying URL userinfo is withheld, and the pattern does not s
   // Markup between two values is not userinfo: the characters a URL cannot carry unencoded end both classes, so a host:
   // port and someone's address around an angle bracket are two values, not one credential.
   expect(secretShaped(`<https://example.org:443>,a@b.example`)).toBe(false);
+});
+
+test("AC1, AC3, AC5: a later approval gates only after the person records the PR decision", () => {
+  const { repo, home, base, head } = fixture();
+  const subject = { kind: "pr", pr: 7, mergeBase: base, base, head } satisfies Subject;
+  const env = { AGENTHUB_HOME: home };
+  const gate = () => run(repo, env, "gate", "--head", head, "--pr", "7", "--json");
+  const at = "2026-01-01T00:00:00Z";
+  for (const n of [1, 2, 3, 4, 5]) {
+    const earlier = { ...subject, head: String(n).repeat(40) };
+    const finding = { ...blocking({ id: `bugs:n${n}` }), term: "bugs", severity: "blocking",
+      disposition: "fixed", origin: "introduced" } as const;
+    const record: ReviewRecordV1 = { ...recordFor(earlier), verdict: "changes_requested", findings: [finding] };
+    appendEvent(repo, { v: 1, type: "record", at, id: recordId(record), record }, { home });
+  }
+  seed({ repo, home, subject, record: recordFor(subject) });
+  expect(roundSignal(events(repo, home), 7, 5)).toMatchObject({ round: 6, stop: false, latched: true });
+  const stopped = gate();
+  expect(stopped.code).toBe(1);
+  expect(JSON.parse(stopped.stdout).open).toEqual([
+    'review stopped for PR 7 after 5 changes_requested heads; a person records the choice with arev decide --pr 7 --as redesign|narrow|split|continue --rationale "..."',
+  ]);
+
+  const other = { ...subject, pr: 8 };
+  seed({ repo, home, subject: other, record: recordFor(other) });
+  expect(run(repo, env, "gate", "--head", head, "--pr", "8", "--json").code).toBe(0);
+  appendEvent(repo, { v: 1, type: "decision", at, pr: 7, as: "narrow", rationale: "Reviewed scope" }, { home });
+  const cleared = gate();
+  expect(cleared.code, cleared.stderr).toBe(0);
+  expect(JSON.parse(cleared.stdout).open).toEqual([]);
 });

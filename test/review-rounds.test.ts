@@ -17,7 +17,7 @@ function rec(head: string, ids: string[], verdict: "approved" | "changes_request
 test("five changes_requested heads whose last two add new blocking ids stop at the default", () => {
   const events = ["1", "2", "3", "4", "5"].map(head => rec(head, [`bugs:n${head}`]));
   expect(DEFAULT_STOP_AFTER).toBe(5);
-  expect(roundSignal(events, 7, DEFAULT_STOP_AFTER)).toEqual({ round: 5, changesRequested: 5, stop: true, blockingIds: 5,
+  expect(roundSignal(events, 7, DEFAULT_STOP_AFTER)).toEqual({ round: 5, changesRequested: 5, stop: true, latched: true, blockingIds: 5,
     paths: ["bugs:n1.ts", "bugs:n2.ts", "bugs:n3.ts", "bugs:n4.ts", "bugs:n5.ts"] });
   expect(roundSignal(events.slice(0, 4), 7, DEFAULT_STOP_AFTER).stop).toBe(false);
 });
@@ -33,9 +33,9 @@ test("an id from an earlier record of a re-reviewed head still counts as named",
   expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false, blockingIds: 5 });
 });
 
-test("a head is new-blocking by its last record: a re-review that swaps a new id for a repeated one does not stop", () => {
+test("a head is new-blocking by its last record: a re-review that swaps a new id for a repeated one leaves an earlier stop latched", () => {
   const events = [...["1", "2", "3", "4"].map(head => rec(head, [`bugs:n${head}`])), rec("5", ["bugs:n5"]), rec("5", ["bugs:n4"])];
-  expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false, blockingIds: 5 });
+  expect(roundSignal(events, 7, 5)).toMatchObject({ changesRequested: 5, stop: false, latched: true, blockingIds: 5 });
 });
 
 test("an advisory id raised to blocking on a later head is not new", () => {
@@ -48,8 +48,22 @@ test("an advisory id raised to blocking on a later head is not new", () => {
 test("approved heads and other PRs are not counted, and a re-reviewed head is judged by its last record", () => {
   const events = [rec("1", ["bugs:a"]), rec("2", [], "approved"), rec("3", ["bugs:b"]), rec("9", ["bugs:x"], "changes_requested", 8),
     rec("4", ["bugs:c"]), rec("2", ["bugs:d"])];
-  expect(roundSignal(events, 7, 4)).toEqual({ round: 4, changesRequested: 4, stop: true, blockingIds: 4,
+  expect(roundSignal(events, 7, 4)).toEqual({ round: 4, changesRequested: 4, stop: true, latched: true, blockingIds: 4,
     paths: ["bugs:a.ts", "bugs:b.ts", "bugs:c.ts", "bugs:d.ts"] });
   expect(roundSignal(events.slice(0, 5), 7, 3)).toMatchObject({ changesRequested: 3, stop: true });
   expect(roundSignal(events.slice(0, 5), 7, 4)).toMatchObject({ changesRequested: 3, stop: false });
+});
+
+test("a decision resets only its PR in ledger order, even when the next review reuses a head and finding", () => {
+  const events = ["1", "2", "3", "4", "5"].map(head => rec(head, [`bugs:n${head}`]));
+  events.push(rec("6", [], "approved"));
+  const decision = { v: 1, type: "decision", at, pr: 8, as: "continue", rationale: "Reviewed scope" } as const;
+  events.push(decision);
+  expect(roundSignal(events, 7, 5)).toMatchObject({ round: 6, stop: false, latched: true });
+  events.push({ ...decision, pr: 7 });
+  expect(roundSignal(events, 7, 5)).toMatchObject({ round: 0, changesRequested: 0, stop: false, latched: false });
+  events.push(rec("5", ["bugs:n5"]));
+  expect(roundSignal(events, 7, 5)).toMatchObject({ round: 1, changesRequested: 1, blockingIds: 1, latched: false });
+  events.push(rec("7", ["bugs:n7"]));
+  expect(roundSignal(events, 7, 2)).toMatchObject({ round: 2, changesRequested: 2, blockingIds: 2, latched: true });
 });

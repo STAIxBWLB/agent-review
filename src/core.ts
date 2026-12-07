@@ -1,4 +1,4 @@
-export const CORE_CONTRACT = "1.1.0";
+export const CORE_CONTRACT = "1.2.0";
 
 export {
   parseReviewFindings, blocksApproval, findingsForHead, findingTally, findingFollowUps,

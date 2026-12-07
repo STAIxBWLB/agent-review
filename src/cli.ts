@@ -8,7 +8,7 @@ import { runCommand } from "./run.ts";
 import { hostCommand } from "./host.ts";
 import { Refusal } from "./ledger.ts";
 import { PacketUsageError, runPacket, runRules } from "./packet-cli.ts";
-import { recordCommand, resolveCommand, showCommand } from "./record.ts";
+import { decideCommand, recordCommand, resolveCommand, showCommand } from "./record.ts";
 import { importCommand } from "./import.ts";
 import { exportCommand } from "./export.ts";
 import { recurrenceCommand } from "./recurrence.ts";
@@ -43,6 +43,7 @@ const RUN = {
   export: exportCommand,
   record: recordCommand,
   resolve: resolveCommand,
+  decide: decideCommand,
   show: showCommand,
   recurrence: recurrenceCommand,
   evidence: evidenceCommand,

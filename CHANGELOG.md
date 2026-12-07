@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep a PR's review stop in effect across later reviews. `arev run` and
+  `arev gate` refuse it until the person records a decision with `arev decide`.
+  [Issue #188](https://github.com/STAIxBWLB/agent-review/issues/188)
+
 ### Upgrade
 
 0.16.0 and 0.18.0 changed the console plugin file without saying so in their

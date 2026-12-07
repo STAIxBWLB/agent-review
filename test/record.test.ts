@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveFindingAt } from "../src/record.ts";
+import { decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
 import { Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
 const roots: string[] = [];
@@ -430,9 +430,37 @@ test("arev record, resolve and show read and append the same ledger", () => {
   expect(accepted.code).toBe(1);
   expect(accepted.stderr).toContain("interactive terminal");
 
-  const fixed = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed");
+  const before = readLedger(repo, { home });
+  const withoutEvidence = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed");
+  expect(withoutEvidence.code).toBe(1);
+  expect(withoutEvidence.stderr).toContain("arev resolve bugs:missing-frame --as fixed --evidence <commit or path:line>");
+  expect(readLedger(repo, { home })).toEqual(before);
+
+  const fixed = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", head);
   expect(fixed.code).toBe(0);
-  expect(JSON.parse(run(repo, home, "show", "--json").stdout).openBlocking).toEqual([]);
+  expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", by: "agent", evidence: [head] });
+  expect(JSON.parse(run(repo, home, "show", "--json").stdout)).toMatchObject({
+    openBlocking: [],
+    resolutions: [{ findingId: "bugs:missing-frame", as: "fixed", by: "agent", head }],
+  });
+  expect(run(repo, home, "show").stdout).toContain(`resolve bugs:missing-frame fixed by agent at ${head}`);
+
+  const previous = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY, home: process.env.AGENTHUB_HOME };
+  const printed = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    process.stdin.isTTY = true;
+    process.stdout.isTTY = true;
+    process.env.AGENTHUB_HOME = home;
+    expect(resolveCommand(repo, ["bugs:missing-frame", "--as", "accepted", "--rationale", "Reviewed the impact."])).toBe(0);
+  } finally {
+    printed.mockRestore();
+    process.stdin.isTTY = previous.stdin;
+    process.stdout.isTTY = previous.stdout;
+    if (previous.home === undefined) delete process.env.AGENTHUB_HOME;
+    else process.env.AGENTHUB_HOME = previous.home;
+  }
+  expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", by: "person", as: "accepted" });
+  expect(run(repo, home, "show").stdout).toContain(`resolve bugs:missing-frame accepted by person at ${head}`);
 
   const absent = run(repo, home, "record", join(root, "missing.json"));
   expect(absent.code).toBe(1);
@@ -539,13 +567,13 @@ test("an abbreviated --head selects the full recorded head, and one that names n
   expect(abbreviated.code).toBe(0);
   expect(JSON.parse(abbreviated.stdout)).toMatchObject({ head, record: recorded.id });
   // `resolve` reads the same flag through the same resolution, so a short head settles the finding it names.
-  const resolved = run(repo, home, "resolve", "bugs:short-head", "--as", "fixed", "--head", head.slice(0, 12));
+  const resolved = run(repo, home, "resolve", "bugs:short-head", "--as", "fixed", "--evidence", "src/a.ts:1", "--head", head.slice(0, 12));
   expect(resolved.code).toBe(1);
   expect(resolved.stderr).toContain("no record at " + head + " reports the finding bugs:short-head");
 
   // A hexadecimal value that resolves to no commit is refused by name, not answered as a head with no review: the two
   // are different facts, and only one of them is about the ledger.
-  for (const args of [["show", "--head", "deadbeef1234", "--json"], ["resolve", "bugs:one", "--as", "fixed", "--head", "deadbeef1234"]] as const) {
+  for (const args of [["show", "--head", "deadbeef1234", "--json"], ["resolve", "bugs:one", "--as", "fixed", "--evidence", "src/a.ts:1", "--head", "deadbeef1234"]] as const) {
     const refused = run(repo, home, ...args);
     expect(refused.code, args.join(" ")).toBe(1);
     expect(refused.stderr, args.join(" ")).toContain("--head deadbeef1234 does not name a commit in this repository");
@@ -610,7 +638,7 @@ test("the thread with no PR reads only its own head's events, never a numbered P
   // `resolve --pr none` reports only what the no-PR thread reported: bugs:seven-only is PR 7's alone, so the refusal
   // names the id instead of writing a no-PR disposition for another thread's finding.
   for (const event of events) appendEvent(repo, event, { home });
-  const refused = run(repo, home, "resolve", "bugs:seven-only", "--as", "fixed", "--pr", "none");
+  const refused = run(repo, home, "resolve", "bugs:seven-only", "--as", "fixed", "--evidence", "src/a.ts:1", "--pr", "none");
   expect(refused.code).toBe(1);
   expect(refused.stderr).toContain(`no record at ${HEAD} reports the finding bugs:seven-only`);
   expect(refused.stderr).toContain("→ pass --head of a head whose record reports it, or record that review first");
@@ -651,7 +679,7 @@ test("a PR refusal at an unrelated head points to the latest recorded review", (
   for (const args of [
     ["gate"],
     ["show", "--head", current],
-    ["resolve", "bugs:missing-frame", "--as", "fixed", "--head", current],
+    ["resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", "src/a.ts:1", "--head", current],
     ["export", "--to", "markdown", "--head", current],
   ]) {
     const result = run(repo, home, ...args, "--pr", "7");
@@ -672,7 +700,7 @@ test("resolve --record requires the latest matching record and leaves a stale le
     appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: recordId(record), record }, { home });
   }
   const before = readFileSync(path);
-  const args = ["resolve", "bugs:missing-frame", "--as", "fixed", "--head", HEAD, "--pr", String(PR)];
+  const args = ["resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", "src/a.ts:1", "--head", HEAD, "--pr", String(PR)];
   const stale = run(repo, home, ...args, "--record", recordId(older));
   expect(stale.code).toBe(1);
   expect(stale.stderr).toContain(recordId(latest));
@@ -704,7 +732,7 @@ test("a coverage-prefixed finding recorded before the reservation can still be r
   const record = recordAt(HEAD, [finding()], "changes_requested");
   record.findings[0]!.id = "coverage:older-finding";
   appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00.000Z", id: recordId(record), record }, { home });
-  const settled = run(repo, home, "resolve", "coverage:older-finding", "--as", "fixed");
+  const settled = run(repo, home, "resolve", "coverage:older-finding", "--as", "fixed", "--evidence", "src/a.ts:1");
   expect(settled.code, settled.stderr).toBe(0);
   expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", as: "fixed", finding: "coverage:older-finding" });
 });
@@ -971,7 +999,7 @@ test("a secret-shaped report is refused before it is parsed, and its value reach
 
   // The guard on a printed value: this one comes from the command line rather than the report, so no screen sees it, and
   // the refusal still withholds it.
-  const withheld = run(repo, home, "resolve", secretId, "--as", "fixed", "--head", packetHead);
+  const withheld = run(repo, home, "resolve", secretId, "--as", "fixed", "--evidence", "src/a.ts:1", "--head", packetHead);
   expect(withheld.code).toBe(1);
   expect(withheld.stderr).toContain("<withheld>");
   expect(withheld.stderr).not.toContain(secretId);
@@ -1011,7 +1039,7 @@ test("a secret-shaped report is refused before it is parsed, and its value reach
   expect(mismatch.stderr).toContain("<withheld>");
   expect(mismatch.stderr).not.toContain(secretId);
   // `--head` reaches a refusal only as a commit id, so a value that is not one is refused as usage and never printed.
-  for (const [command, extra] of [["show", []], ["resolve", ["bugs:one", "--as", "fixed"]]] as const) {
+  for (const [command, extra] of [["show", []], ["resolve", ["bugs:one", "--as", "fixed", "--evidence", "src/a.ts:1"]]] as const) {
     const refused = run(repo, home, command, ...extra, "--head", secretId);
     expect(refused.code, command).toBe(2);
     expect(refused.stderr, command).toContain("--head must be a commit SHA: 4 to 64 hexadecimal characters");
@@ -1035,7 +1063,7 @@ test("a resolve names an id it will not echo, and still names a plain one", () =
   const { repo, home } = fixture();
   // A secret-shaped id is withheld, but the refusal still names a plain id. Give the exact head so the
   // thread-aware lookup can check for that finding even in an empty ledger.
-  const plain = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed", "--head", HEAD);
+  const plain = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", "src/a.ts:1", "--head", HEAD);
   expect(plain.code).toBe(1);
   expect(plain.stderr).toContain("reports the finding bugs:missing-frame");
   const secret = run(repo, home, "resolve", SECRET, "--as", "false_positive");
@@ -1090,7 +1118,7 @@ test("a resolve waiting on a record transaction reads the committed record", asy
       import { main } from ${JSON.stringify(entry)};
       const sleep = Bun.sleepSync.bind(Bun);
       Bun.sleepSync = ms => { writeFileSync(${JSON.stringify(waiting)}, "waiting"); sleep(ms); };
-      process.exitCode = await main(["resolve", "bugs:missing-frame", "--as", "fixed"]);
+      process.exitCode = await main(["resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", "src/a.ts:1"]);
     `], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
     const deadline = performance.now() + 3_000;
     while (!existsSync(waiting) && performance.now() < deadline) Bun.sleepSync(5);

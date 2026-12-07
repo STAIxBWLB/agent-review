@@ -17,7 +17,7 @@ import { gateReport } from "./gate.ts";
 import { MAX_REPORT_BYTES, Refusal, readLedger } from "./ledger.ts";
 import { buildPacket, packetBrief, packetResult, type PacketRequest, type ReviewPacket } from "./packet.ts";
 import { appendPacketEvent, packetSettings, PacketUsageError, rulesForPaths } from "./packet-cli.ts";
-import { COVERAGE_PREFIX, assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, resolveFinding, resolveHead, type ThreadSelector } from "./record.ts";
+import { COVERAGE_PREFIX, assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, resolveFindingFromCommand, resolveHead, type ThreadSelector } from "./record.ts";
 
 import { inReviewSession, MCP_ENV_KEYS } from "./review-git.ts";
 export { MCP_ENV_KEYS } from "./review-git.ts";
@@ -146,7 +146,8 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
       if (as !== "fixed" && as !== "false_positive") {
         return fail("arev_resolve settles a finding as fixed or false_positive", "pass as: fixed or false_positive");
       }
-      const evidence = args.evidence === undefined ? [] : pathsArgument(args.evidence);
+      const evidence = args.evidence === undefined || (Array.isArray(args.evidence) && args.evidence.length === 0)
+        ? [] : pathsArgument(args.evidence);
       if (evidence === undefined) return fail("arev_resolve evidence must be one or more strings", "pass evidence: a path:line or a command's output that settles the finding");
       const rationale = text(args.rationale);
       const head = reviewHead(args.head, "arev_resolve");
@@ -155,7 +156,7 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
       if (record !== undefined && typeof record !== "string") {
         return fail("arev_resolve record must be a string", "pass the record id from arev_show");
       }
-      return resolveFinding(cwd, finding, { as, person: false, evidence, head, pr, rationale, record });
+      return resolveFindingFromCommand(cwd, finding, { as, person: false, evidence, head, pr, rationale, record });
     }),
     arev_show: inSession((cwd, args) => {
       const requested = reviewHead(args.head, "arev_show");
@@ -246,7 +247,7 @@ export const MCP_TOOLS: readonly (Tool & { name: McpToolName })[] = [
   },
   {
     name: "arev_resolve",
-    description: "Settle one recorded finding as fixed or false_positive, with the evidence or rationale the disposition needs. accepted is refused with the terminal command because it is the person's decision.",
+    description: "Settle one recorded finding as fixed or false_positive, with at least one evidence reference. accepted is refused with the terminal command because it is the person's decision.",
     inputSchema: {
       type: "object",
       properties: {
@@ -254,7 +255,7 @@ export const MCP_TOOLS: readonly (Tool & { name: McpToolName })[] = [
         // Admit the spelling at the protocol boundary so the handler can give the terminal-only refusal.
         as: { type: "string", enum: ["fixed", "false_positive", "accepted"],
           description: "MCP can apply fixed or false_positive. For accepted, run arev resolve <id> --as accepted --rationale <reason> at your terminal." },
-        evidence: { type: "array", items: { type: "string" }, maxItems: 16, description: "path:line or command output, required for false_positive." },
+        evidence: { type: "array", items: { type: "string" }, maxItems: 16, description: "Commit SHA, path:line or command output. Required for fixed and false_positive." },
         rationale: { type: "string", description: "What was settled and why, at most 2048 bytes." },
         head: { type: "string", description: "Full head SHA to resolve against; defaults to the newest record's." },
         pr: THREAD_SCHEMA,

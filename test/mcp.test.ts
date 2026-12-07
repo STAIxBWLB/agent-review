@@ -188,11 +188,36 @@ test("arev_resolve refuses stale record selectors without changing the ledger", 
   }) as { id: string };
   const path = ledgerPath(dir, { home });
   const before = readFileSync(path);
-  const args = { finding: "bugs:fixture", as: "fixed", record: older.id };
+  const args = { finding: "bugs:fixture", as: "fixed", evidence: ["src/a.ts:1"], record: older.id };
   expect(argumentError(args, schemaOf("arev_resolve"))).toBeUndefined();
   expect(() => handlers.arev_resolve(args)).toThrow(latest.id);
   expect(() => handlers.arev_resolve({ ...args, record: " " })).toThrow("Invalid record id");
   expect(readFileSync(path)).toEqual(before);
+});
+
+test("AC1 and AC2: MCP fixed requires evidence and writes agent attribution", () => {
+  const { dir, base, home } = repo();
+  const { report } = flow(dir, base);
+  const handlers = fixtureHandlers(dir);
+  handlers.arev_record({ report: {
+    ...report,
+    findings: [{ id: "bugs:fixture", term: "bugs", severity: "blocking", text: "Fixture finding",
+      disposition: "open", origin: "introduced" }],
+    verdict: "changes_requested",
+  } });
+  const args = { finding: "bugs:fixture", as: "fixed" };
+  const before = readLedger(dir, { home });
+  for (const input of [args, { ...args, evidence: [] }]) {
+    try {
+      handlers.arev_resolve(input);
+      throw new Error("resolve unexpectedly succeeded");
+    } catch (error) {
+      expect(mcpFailureText(error)).toContain("arev resolve bugs:fixture --as fixed --evidence <commit or path:line>");
+    }
+  }
+  expect(readLedger(dir, { home })).toEqual(before);
+  expect(handlers.arev_resolve({ ...args, evidence: [base] })).toMatchObject({ finding: "bugs:fixture", as: "fixed" });
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "resolve", by: "agent", evidence: [base] });
 });
 
 test("a failed tool call carries a cause and a next step, and never an internal message", () => {
@@ -423,7 +448,7 @@ test("MCP selects and resolves findings only in the requested PR thread", () => 
     } });
   }
   expect(() => handlers.arev_show({})).toThrow("more than one thread");
-  handlers.arev_resolve({ finding: "bugs:fixture", as: "fixed", pr: 7 });
+  handlers.arev_resolve({ finding: "bugs:fixture", as: "fixed", pr: 7, evidence: ["src/a.ts:1"] });
   expect(handlers.arev_show({ pr: "none" })).toMatchObject({ view: { openBlocking: ["bugs:fixture"] } });
   expect(handlers.arev_show({ pr: 7 })).toMatchObject({ view: { openBlocking: [] } });
   expect(handlers.arev_gate({ pr: "none" })).toMatchObject({ ok: false });

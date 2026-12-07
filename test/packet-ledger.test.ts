@@ -204,15 +204,15 @@ test("a resolve names its own PR, so a head with a packet but no record settles 
   gh(third);
   expect(cli("packet", "--pr", "7", "--json").status).toBe(0);
   // An id this PR never reported is refused, so the resolve cannot reach past its own thread.
-  const unknown = cli("resolve", "bugs:nowhere", "--head", third, "--as", "fixed");
+  const unknown = cli("resolve", "bugs:nowhere", "--head", third, "--as", "fixed", "--evidence", "src/a.ts:1");
   expect(unknown.status).toBe(1);
   expect(unknown.stderr).toContain("no record of PR 7 reports the finding bugs:nowhere");
   // An id the other PR alone reports is refused here too, so the check is this head\x27s thread, not the whole ledger.
-  const elsewhere = cli("resolve", "bugs:other-only", "--head", third, "--as", "fixed");
+  const elsewhere = cli("resolve", "bugs:other-only", "--head", third, "--as", "fixed", "--evidence", "src/a.ts:1");
   expect(elsewhere.status).toBe(1);
   expect(elsewhere.stderr).toContain("no record of PR 7 reports the finding bugs:other-only");
 
-  const resolved = cli("resolve", "bugs:cross-pr", "--head", third, "--as", "fixed");
+  const resolved = cli("resolve", "bugs:cross-pr", "--head", third, "--as", "fixed", "--evidence", "src/a.ts:1");
   expect(resolved.stderr).toBe("");
   expect(resolved.status).toBe(0);
   // The event carries the thread it was made in, which is what a replay matches: the head alone would settle PR 7's id
@@ -270,13 +270,13 @@ test("two PRs share one head, so each report records against its own packet and 
   expect(nothing.stderr).toContain(`no packet or record at head ${head} belongs to PR 9`);
 
   // resolve follows the same rule: ambiguous without --pr, refused in the wrong thread, and settled in its own.
-  const noPr = cli("resolve", "bugs:seven-only", "--as", "fixed");
+  const noPr = cli("resolve", "bugs:seven-only", "--as", "fixed", "--evidence", "src/a.ts:1");
   expect(noPr.status).toBe(1);
   expect(noPr.stderr).toContain("is reviewed in more than one thread");
-  const wrongThread = cli("resolve", "bugs:seven-only", "--pr", "8", "--as", "fixed");
+  const wrongThread = cli("resolve", "bugs:seven-only", "--pr", "8", "--as", "fixed", "--evidence", "src/a.ts:1");
   expect(wrongThread.status).toBe(1);
   expect(wrongThread.stderr).toContain("no record of PR 8 reports the finding bugs:seven-only");
-  expect(cli("resolve", "bugs:seven-only", "--pr", "7", "--as", "fixed").status).toBe(0);
+  expect(cli("resolve", "bugs:seven-only", "--pr", "7", "--as", "fixed", "--evidence", "src/a.ts:1").status).toBe(0);
   expect(JSON.parse(cli("show", "--head", head, "--pr", "7", "--json").stdout).openBlocking).toEqual([]);
   expect(JSON.parse(cli("show", "--head", head, "--pr", "8", "--json").stdout).openBlocking).toEqual(["bugs:eight-only"]);
 
@@ -296,7 +296,7 @@ test("two PRs share one head, so each report records against its own packet and 
   gh(eightNext);
   const eightSecond = JSON.parse(cli("packet", "--pr", "8", "--json").stdout).packet as BuiltPacket;
   expect(cli("record", report(reportFor(eightSecond, { findings: [eightOnly], verdict: "changes_requested" }))).status).toBe(0);
-  const backToSeven = cli("resolve", "bugs:seven-only", "--pr", "7", "--as", "fixed");
+  const backToSeven = cli("resolve", "bugs:seven-only", "--pr", "7", "--as", "fixed", "--evidence", "src/a.ts:1");
   expect(backToSeven.stdout).toContain(`at ${sevenNext}`);
   expect(JSON.parse(cli("show", "--head", sevenNext, "--json").stdout).openBlocking).toEqual([]);
 });

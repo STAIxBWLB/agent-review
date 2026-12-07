@@ -56,7 +56,12 @@ test("core records a blocking finding and gates the head after resolution", () =
     expect(core.gateReport(dir, { head })).toMatchObject({
       ok: false, open: [`blocking findings are open: ${finding}`],
     });
-    core.resolveFinding(dir, finding, { as: "fixed", evidence: ["feature.ts:1"], head, person: false });
+    // Agent-hub uses its approval verdict as the evidence and passes it in the rationale.
+    const rationale = "settled by the approval of fixture-reviewer in hub task 1";
+    core.resolveFinding(dir, finding, { as: "fixed", rationale, head, person: false });
+    const resolve = core.readLedger(dir).at(-1);
+    expect(resolve).toMatchObject({ type: "resolve", by: "agent", as: "fixed", rationale });
+    expect(resolve).not.toHaveProperty("evidence");
     expect(core.gateReport(dir, { head })).toMatchObject({ ok: true, open: [] });
   } finally {
     if (previous === undefined) delete process.env.AGENTHUB_HOME;

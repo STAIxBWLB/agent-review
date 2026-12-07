@@ -444,6 +444,7 @@ export interface ReviewView {
   light?: boolean;
   findings: (ReviewFinding & { kind?: string; text?: string; evidence?: string[] })[];
   evidenceStates?: EvidenceState[];
+  resolutions?: { findingId: string; head: string; as: "fixed" | "false_positive" | "accepted"; by: "person" | "agent" }[];
   counts: ReviewFindingTally;
   openBlocking: string[];
 }
@@ -672,6 +673,7 @@ export function ledgerEventsView(
   const recordIndex = recordEvent === undefined ? -1 : events.lastIndexOf(recordEvent);
 
   const sets: ReviewFindingSet[] = [];
+  const resolutions: NonNullable<ReviewView["resolutions"]> = [];
   const latest = new Map<string, RecordFinding>(), shownRecord = new Map<string, RecordFinding>(), evidence = new Map<string, string[]>();
   for (const [index, event] of events.entries()) {
     if (event.type === "record") {
@@ -686,12 +688,16 @@ export function ledgerEventsView(
         else evidence.delete(finding.id);
       }
     } else if (event.type === "resolve") {
-      const reported = latest.get(event.finding);
-      if (!reported) continue;
       // A resolve names the thread it was made in (`arev resolve` writes it from the head it settles), so a resolve in
       // one PR is not replayed in another even when both report the same id. The thread with no PR has no branch to
       // follow, so it is that head's own.
       if (!inThread(event.pr, event.head, thread, target)) continue;
+      if ((event.by === "person" || event.by === "agent") &&
+          (event.as === "fixed" || event.as === "false_positive" || event.as === "accepted")) {
+        resolutions.push({ findingId: shown(event.finding), head: shown(event.head), as: event.as, by: event.by });
+      }
+      const reported = latest.get(event.finding);
+      if (!reported) continue;
       sets.push({
         head: event.head,
         items: [{
@@ -763,6 +769,7 @@ export function ledgerEventsView(
     ...(recordEvent?.type === "record" && recordEvent.record.light ? { light: true } : {}),
     findings,
     ...(evidenceStates.length === 0 ? {} : { evidenceStates }),
+    ...(resolutions.length === 0 ? {} : { resolutions }),
     counts: findingTally(findings),
     openBlocking: findings.filter(blocksApproval).map(finding => finding.id),
   };
@@ -919,10 +926,21 @@ interface ResolveOptions {
   rationale?: string; head?: string; pr?: ThreadSelector; record?: string; person: boolean;
 }
 
-/** Append a disposition using the CLI's repository and terminal authority. */
+/** Append a disposition for a repository using the caller's authority. */
 export function resolveFinding(cwd: string, id: string, options: ResolveOptions) {
   return withLedgerLock(ledgerPath(cwd), () => resolveFindingCore(id, options, () => readLedger(cwd),
     head => resolveHead(cwd, head), event => appendEvent(cwd, event)));
+}
+
+/** CLI and MCP require evidence for fixed. Core and confirmed console callers keep their existing contracts. */
+export function resolveFindingFromCommand(cwd: string, id: string, options: ResolveOptions) {
+  if (options.as === "fixed" && !options.evidence?.length) {
+    const name = echoName(id);
+    const visibleId = name === id ? name : "<id>";
+    throw new Refusal("--as fixed needs --evidence",
+      `run arev resolve ${visibleId} --as fixed --evidence <commit or path:line>`);
+  }
+  return resolveFinding(cwd, id, options);
 }
 
 /** The console supplies a confirmed, authenticated person and an exact ledger snapshot. */
@@ -1018,6 +1036,7 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
   if (coveragePath !== undefined && reportedFinding) requireEvidence();
   const event: LedgerEvent = {
     v: 1, type: "resolve", at: new Date().toISOString(), head, finding: id, as,
+    by: options.person ? "person" : "agent",
     ...(thread === undefined ? {} : { pr: thread }),
     ...(evidence.length ? { evidence } : {}),
     ...(rationale === undefined ? {} : { rationale: consoleRationaleRequired ? consoleRationale(rationale) : cliText(rationale, MAX_TEXT, "--rationale") }),
@@ -1047,7 +1066,7 @@ export function resolveCommand(cwd: string, args: readonly string[]): number {
   }
   try {
     const rationale = parsed.flags["--rationale"]?.at(-1);
-    const outcome = resolveFinding(cwd, id, {
+    const outcome = resolveFindingFromCommand(cwd, id, {
       as, person: interactive(), evidence: parsed.flags["--evidence"] ?? [],
       ...(rationale === undefined ? {} : { rationale }), ...(headFlag === undefined ? {} : { head: headFlag }),
       ...(pr === undefined ? {} : { pr }), ...(record === undefined ? {} : { record }),
@@ -1118,6 +1137,9 @@ export function showCommand(cwd: string, args: readonly string[]): number {
     for (const finding of view.findings) {
       const oneLine = finding.text ?? "";
       console.log(`  ${finding.severity === "important" ? "!" : "-"} ${finding.id} ${finding.disposition}${finding.path ? ` ${finding.path}` : ""}${oneLine ? `: ${oneLine.replace(/\s+/g, " ").slice(0, 160)}` : ""}`);
+    }
+    for (const resolution of view.resolutions ?? []) {
+      console.log(`  resolve ${resolution.findingId} ${resolution.as} by ${resolution.by} at ${resolution.head}`);
     }
     for (const entry of view.evidenceStates ?? []) console.log(`  evidence ${entry.findingId} ${entry.status}`);
     if (view.openBlocking.length) console.log(`gate: fails while these are open: ${view.openBlocking.join(", ")}`);

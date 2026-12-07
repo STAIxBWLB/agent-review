@@ -1,6 +1,7 @@
 import { fstatSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { deniedReportPath } from "./deny.ts";
+import { storedFamily } from "./family.ts";
 import { frame } from "./frame.ts";
 import { Refusal, reviewHome, secretShaped, shown, withLedgerReaderAt } from "./ledger.ts";
 import { projectLedgers } from "./project-ledgers.ts";
@@ -91,7 +92,7 @@ function recordRow(event: Fields, projectId: string, at: string, withText: boole
     type: "record", schema, projectId, recordId: shown(event.id), packetId: shown(packet.id),
     pr: subject.pr ?? null, headSha: shown(subject.head), baseSha: subject.base === undefined ? null : shown(subject.base),
     mergeBaseSha: subject.mergeBase === undefined ? null : shown(subject.mergeBase), verdict: record.verdict, at,
-    reviewer: { id: shown(reviewer.id), modelFamily: shown(reviewer.modelFamily),
+    reviewer: { id: shown(reviewer.id), modelFamily: shown(storedFamily(reviewer.modelFamily)),
       model: reviewer.model === undefined ? null : shown(reviewer.model) },
     findings,
   };

@@ -1000,9 +1000,6 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
   if (as === "accepted" && rationale === undefined) throw new Refusal("--as accepted needs --rationale", `pass --rationale "<what was accepted>"`);
   let issue: string | undefined;
   if (as === "deferred") {
-    if (coveragePath !== undefined) {
-      throw new Refusal("Skipped coverage can only be accepted", "record a new review that covers the path, or have a person use --as accepted with --rationale");
-    }
     issue = options.issue === undefined ? undefined : issueRef(options.issue);
     if (issue === undefined) {
       throw new Refusal(options.issue === undefined ? "--as deferred needs --issue" : "--issue must be #N, owner/repo#N or an issue URL",
@@ -1067,10 +1064,11 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
   if (as === "deferred" && !options.person) {
     // #195: an agent defers a blocking finding only after the person narrowed or split the PR; the decision must be in
     // the ledger already, so the gate never passes on a decision it cannot see.
-    const reported = records.flatMap(event => event.record.findings.filter(finding => finding.id === id)).at(-1);
+    // The replay's effective severity, not the last raw report: a blocker later reported as advisory is still blocking.
+    const effective = ledgerEventsView(events, head, thread ?? "none", { includeSettled: true }).findings.find(finding => finding.id === id);
     const decided = thread !== undefined && events.some(event => event.type === "decision" && event.pr === thread &&
       (event.as === "narrow" || event.as === "split"));
-    if (reported?.severity === "blocking" && !decided) {
+    if (effective?.severity === "important" && !decided) {
       throw new Refusal(`${visibleId} is blocking and ${thread === undefined ? "the review has no PR" : `PR ${thread}`} has no narrow or split decision, so an agent cannot defer it`,
         thread === undefined
           ? `the person runs arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" at their terminal`

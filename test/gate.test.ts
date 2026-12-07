@@ -1299,6 +1299,31 @@ describe("#195 deferred disposition", () => {
     expect(JSON.parse(settled.stdout).counts.deferred).toBe(1);
   });
 
+  test("AC2: authorization reads the replay's effective severity across records, not the last raw report", () => {
+    const { repo, home, older, base, head } = fixture();
+    const first: Subject = { kind: "range", base: older, head: base, mergeBase: older, pr: 7 };
+    const second: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+    seed({ repo, home, subject: first, record: recordFor(first, { findings: [blocking()], verdict: "changes_requested" }) });
+    appendEvent(repo, { v: 1, type: "packet", at: "2026-01-01T00:00:03.000Z", packet: packetFor(second) }, { home });
+    const later = recordFor(second, { findings: [blocking({ severity: "advisory" })] });
+    appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:04.000Z", id: recordId(later), record: later }, { home });
+    const env = { AGENTHUB_HOME: home };
+    const agent = run(repo, env, "resolve", "bugs:open-one", "--as", "deferred", "--issue", "#12", "--pr", "7");
+    expect(agent.code).toBe(1);
+    expect(agent.stderr).toContain("PR 7 has no narrow or split decision");
+  });
+
+  test("a legacy authored finding whose id starts with coverage: defers like any other advisory finding", () => {
+    const { repo, home, base, head } = fixture();
+    const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+    const record = recordFor(subject, { findings: [{ ...advisory }] });
+    const legacy = { ...record, findings: record.findings.map(finding => ({ ...finding, id: "coverage:legacy-note" })) };
+    seed({ repo, home, subject, record: legacy });
+    const ok = run(repo, { AGENTHUB_HOME: home }, "resolve", "coverage:legacy-note", "--as", "deferred", "--issue", "#12");
+    expect(ok.code, ok.stderr).toBe(0);
+    expect(events(repo, home).at(-1)).toMatchObject({ as: "deferred", finding: "coverage:legacy-note" });
+  });
+
   test("AC4: a ledger without deferred events shows and gates without the new fields", () => {
     const { repo, env, head } = setup();
     const shown = run(repo, env, "show", "--pr", "7", "--json");

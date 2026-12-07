@@ -473,10 +473,10 @@ test("run reports the round and stops only on enough non-converging changes_requ
   expect(later("# Review\n", two)).not.toContain("Stop patching.");
   // Five heads at the default: the stop fires when the fifth adds an id, not when it repeats the fourth head's id.
   const four = [...two, ["c", "bugs:third", "c.ts"], ["d", "bugs:fourth", "d.ts"]] as const;
-  expect(later("# Review\n", four)).toContain("changes_requested on 5 heads; the last two heads each added new blocking ids.");
+  expect(later("# Review\n", four)).toContain("open blocking findings on 5 heads; the last two heads each added new blocking ids.");
   expect(later("# Review\n", [...two, ["c", "bugs:third", "c.ts"], ["d", "bugs:run-new", "c.ts"]])).not.toContain("Stop patching.");
   const stopped = later("# Review\n\n[review] stop_after = 3\n", two);
-  expect(stopped).toContain("changes_requested on 3 heads; the last two heads each added new blocking ids.");
+  expect(stopped).toContain("open blocking findings on 3 heads; the last two heads each added new blocking ids.");
   expect(stopped).toContain('Blocking finding ids since round 1: 3. Paths: "a.ts", "b.ts", "c.ts".');
   expect(stopped).toContain("Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.");
 }, 40_000);

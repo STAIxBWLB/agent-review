@@ -55,7 +55,7 @@ export interface RoundSignal {
 
 /**
  * #180: a reviewed head is a distinct head with a record for the PR, judged by its last record. The signal stops the PR
- * once `stopAfter` heads were changes_requested and the last two heads each named a blocking id no earlier head named.
+ * once `stopAfter` heads had open blocking findings and the last two heads each named a blocking id no earlier head named.
  * A head is new-blocking by its last record; it is compared against every id, at any severity, from every record of
  * earlier heads, so a re-review that drops an id or raises an advisory to blocking does not count as new.
  * #188: replay each record in ledger order after the last decision so later records cannot clear the stop.
@@ -122,7 +122,7 @@ export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, st
   return [
     ...lines,
     signal.stop
-      ? `changes_requested on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`
+      ? `open blocking findings on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`
       : `Review stopped after ${stoppedAfter} heads with open blocking findings.`,
     `Blocking finding ids since round 1: ${signal.blockingIds}. Paths: ${signal.paths.map(path => JSON.stringify(path)).join(", ") || "(none recorded)"}.`,
     "Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.",

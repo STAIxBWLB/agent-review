@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.22.0
+
+A finding can be deferred to an issue, a record's verdict must match its
+blocking findings, a record that reviewed nothing never passes the gate, and
+core consumers can depend on a version range.
+
 - Add `arev resolve <id> --as deferred --issue <#N, owner/repo#N or issue URL>`
   for a finding that is real but out of scope, from the CLI and from
   `arev_resolve`. An agent defers a blocking finding only after the person
@@ -27,6 +33,9 @@
   [Issue #197](https://github.com/STAIxBWLB/agent-review/issues/197)
 
 ### Upgrade
+
+Update with `asuite update arev`, or `bun add -g @staix/agent-review@0.22.0`.
+Bun 1.4.4 or newer is required.
 
 Core consumers can depend on a range: declare `>=<first release with the
 contract you need> <1.0.0` and check at load that the `CORE_CONTRACT` major is

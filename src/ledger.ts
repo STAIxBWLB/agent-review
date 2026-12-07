@@ -11,6 +11,7 @@ import { appendFileSync, closeSync, constants, fstatSync, ftruncateSync, lstatSy
 import { constants as osConstants, homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
+import { sanitize } from "./frame.ts";
 import { reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
 
 /** A refusal a person or agent can act on: the cause, and the command, setting or file that fixes it. */
@@ -107,7 +108,19 @@ export interface ReviewRecordV1 {
  * written before the flag existed is judged the same way from its coverage, read-only.
  */
 export function recordIncomplete(record: ReviewRecordV1): boolean {
-  return record.incomplete === "no coverage" || (record.coverage.reviewed.length === 0 && (record.packet.units?.length ?? 0) > 0);
+  if (record.incomplete === "no coverage") return true;
+  const { reviewable, reviewed } = reviewedUnits(record);
+  return reviewable > 0 && reviewed === 0;
+}
+
+/**
+ * The reviewable units (packet units not excluded) and how many of them the record reviewed, counted exactly as
+ * `coverageState` counts them, so a reviewed entry outside the units does not make a record complete.
+ */
+export function reviewedUnits(record: Pick<ReviewRecordV1, "packet" | "coverage">): { reviewable: number; reviewed: number } {
+  const excluded = new Set(record.packet.excluded?.map(({ path }) => path));
+  const reviewable = new Set(record.packet.units?.filter(({ path }) => !excluded.has(path)).map(({ path }) => sanitize(path.trim())));
+  return { reviewable: reviewable.size, reviewed: new Set(record.coverage.reviewed.filter(path => reviewable.has(path))).size };
 }
 
 /**

@@ -434,7 +434,7 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     // Only `--light` states this: the report is untrusted content, and the flag is the reviewer's claim about the run.
     ...(options.light ? { light: true } : {}),
     // #197: stored, not refused, so the verdict text is kept; the gate and the stop read it.
-    ...(coverage.reviewed.length === 0 && (options.packet.units?.length ?? 0) > 0 ? { incomplete: "no coverage" as const } : {}),
+    ...(recordIncomplete({ packet: options.packet, coverage } as ReviewRecordV1) ? { incomplete: "no coverage" as const } : {}),
   };
 }
 

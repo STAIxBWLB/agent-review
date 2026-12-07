@@ -1366,3 +1366,20 @@ test("#197 AC1, AC3: a record that reviewed no path is stored incomplete, fails 
   // A complete record carries no flag and shows no marker.
   expect(recordFor(subject)).not.toHaveProperty("incomplete");
 });
+
+test("#197: reviewed entries outside the packet's units do not make a record complete", () => {
+  const { repo, home, base, head } = fixture();
+  const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+  const record = recordFor(subject, { coverage: { reviewed: ["src/not-a-unit.ts"], skipped: [{ path: "src/a.ts", reason: "not read" }] } });
+  expect(record.incomplete).toBe("no coverage");
+  seed({ repo, home, subject, record });
+  const env = { AGENTHUB_HOME: home };
+  const gated = JSON.parse(run(repo, env, "gate", "--head", head, "--pr", "7", "--json").stdout);
+  expect(gated.coverage).toMatchObject({ reviewed: 0 });
+  expect(gated.open).toContain("the record reviewed no path; review the head again");
+  expect(run(repo, env, "show", "--pr", "7").stdout).toContain("incomplete (no coverage)");
+  // A stored record without the flag (written before it existed) is judged by the same effective count.
+  const legacy = { ...record };
+  delete legacy.incomplete;
+  expect(roundSignal([{ v: 1, type: "record", at: "t", id: recordId(legacy), record: legacy }], 7, 1)).toMatchObject({ round: 0 });
+});

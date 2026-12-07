@@ -27,7 +27,7 @@ function reviewFixture(twoClaims = false) {
       implementer: "fixture-author", sameFamilyFallback: false },
     coverage: { reviewed: ["draft.md"], skipped: [] },
     findings: [finding, ...(twoClaims ? [{ ...finding, id: secondaryId, text: "Verify the method." }] : [])],
-    verdict: "changes_requested", call: { ok: true },
+    verdict: "approved", call: { ok: true },
   }));
   const recorded = f.cli("record", "report.json", "--light");
   expect(recorded.stderr).toBe("");

@@ -41,6 +41,17 @@ test("core records a blocking finding and gates the head after resolution", () =
     expect(settings.stopAfter).toBe(core.DEFAULT_STOP_AFTER);
     core.appendPacketEvent(dir, bundle, settings);
     const finding = "bugs:feature-validation";
+    // #196 AC1: the core refuses a verdict that contradicts the blocking findings, as agent-hub's path calls it.
+    const mismatch = {
+      v: 1, packet: { id: bundle.packet.id, subject: { head } },
+      reviewer: { id: "fixture-reviewer", modelFamily: "fixture-reviewer", started: "self", implementer: "fixture-author", sameFamilyFallback: false },
+      coverage: { reviewed: ["feature.ts"], skipped: [] }, findings: [], verdict: "changes_requested", call: { ok: true },
+    };
+    expect(() => core.recordReview(dir, mismatch, { label: "fixture" })).toThrow("the verdict is changes_requested but no finding is blocking");
+    // agent-hub's rejection shape: a blocking compliance:changes-requested finding keeps changes_requested valid.
+    expect(() => core.parseReviewRecord({ ...mismatch, findings: [{ id: "compliance:changes-requested", term: "compliance",
+      severity: "blocking", disposition: "open", origin: "indeterminate", text: "The reviewer requested changes." }] },
+    { packet: bundle.packet })).not.toThrow();
     core.recordReview(dir, {
       v: 1,
       packet: { id: bundle.packet.id, subject: { head } },

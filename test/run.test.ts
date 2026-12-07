@@ -25,7 +25,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -217,6 +217,12 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       process.exit(0);
     }
 
+    if (mode === "mismatch") {
+      writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
+        verdict: "approved", findings: [{ id: "bugs:run-new", term: "bugs", severity: "blocking",
+          disposition: "open", origin: "introduced", path: "c.ts", text: "A new defect." }] }, null, 2));
+      process.exit(0);
+    }
     if (mode === "blocking") {
       writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
         verdict: "changes_requested", findings: [{ id: "bugs:run-new", term: "bugs", severity: "blocking",
@@ -467,10 +473,10 @@ test("run reports the round and stops only on enough non-converging changes_requ
   expect(later("# Review\n", two)).not.toContain("Stop patching.");
   // Five heads at the default: the stop fires when the fifth adds an id, not when it repeats the fourth head's id.
   const four = [...two, ["c", "bugs:third", "c.ts"], ["d", "bugs:fourth", "d.ts"]] as const;
-  expect(later("# Review\n", four)).toContain("changes_requested on 5 heads; the last two heads each added new blocking ids.");
+  expect(later("# Review\n", four)).toContain("open blocking findings on 5 heads; the last two heads each added new blocking ids.");
   expect(later("# Review\n", [...two, ["c", "bugs:third", "c.ts"], ["d", "bugs:run-new", "c.ts"]])).not.toContain("Stop patching.");
   const stopped = later("# Review\n\n[review] stop_after = 3\n", two);
-  expect(stopped).toContain("changes_requested on 3 heads; the last two heads each added new blocking ids.");
+  expect(stopped).toContain("open blocking findings on 3 heads; the last two heads each added new blocking ids.");
   expect(stopped).toContain('Blocking finding ids since round 1: 3. Paths: "a.ts", "b.ts", "c.ts".');
   expect(stopped).toContain("Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.");
 }, 40_000);
@@ -1113,4 +1119,13 @@ test("the reviewer prompt opens with the merge-base root AGENTS.md as instructio
   expect(lines).toContain("This packet allows at most 2 advisory findings. arev refuses a report with more. Keep the strongest.");
   expect(prompt).not.toContain("HEAD_AGENT_INSTRUCTION");
   expect(plain.join("\n")).not.toContain("Repository instructions");
+});
+
+test("#196 AC1: arev run refuses an approved report with an open blocking finding and records nothing", () => {
+  const { cli, dir, home, out } = reviewer("mismatch");
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("the verdict is approved while blocking finding bugs:run-new is open");
+  expect(result.stderr).toContain("change the verdict or the finding's severity");
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });

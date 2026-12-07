@@ -42,7 +42,8 @@ test("an advisory id raised to blocking on a later head is not new", () => {
   const advisory = rec("1", ["bugs:a"]);
   if (advisory.type === "record") advisory.record.findings[0]!.severity = "advisory";
   const events = [advisory, rec("2", ["bugs:b"]), rec("3", ["bugs:a"])];
-  expect(roundSignal(events, 7, 3)).toMatchObject({ changesRequested: 3, stop: false, blockingIds: 2 });
+  // #196: the advisory-only head is not a round, whatever its verdict.
+  expect(roundSignal(events, 7, 3)).toMatchObject({ changesRequested: 2, stop: false, blockingIds: 2 });
 });
 
 test("approved heads and other PRs are not counted, and a re-reviewed head is judged by its last record", () => {
@@ -66,4 +67,13 @@ test("a decision resets only its PR in ledger order, even when the next review r
   expect(roundSignal(events, 7, 5)).toMatchObject({ round: 1, changesRequested: 1, blockingIds: 1, latched: false });
   events.push(rec("7", ["bugs:n7"]));
   expect(roundSignal(events, 7, 2)).toMatchObject({ round: 2, changesRequested: 2, blockingIds: 2, latched: true });
+});
+
+test("#196 AC2: an old changes_requested record without a blocking finding is not a round", () => {
+  const empty = rec("1", []);
+  const settled = rec("2", ["bugs:s"]);
+  if (settled.type === "record") settled.record.findings[0]!.disposition = "fixed";
+  const events = [empty, settled, rec("3", ["bugs:a"]), rec("4", ["bugs:b"])];
+  expect(roundSignal(events, 7, 3)).toMatchObject({ round: 4, changesRequested: 2, stop: false, latched: false });
+  expect(roundSignal(events, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
 });

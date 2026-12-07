@@ -55,7 +55,7 @@ export interface RoundSignal {
 
 /**
  * #180: a reviewed head is a distinct head with a record for the PR, judged by its last record. The signal stops the PR
- * once `stopAfter` heads were changes_requested and the last two heads each named a blocking id no earlier head named.
+ * once `stopAfter` heads had open blocking findings and the last two heads each named a blocking id no earlier head named.
  * A head is new-blocking by its last record; it is compared against every id, at any severity, from every record of
  * earlier heads, so a re-review that drops an id or raises an advisory to blocking does not count as new.
  * #188: replay each record in ledger order after the last decision so later records cannot clear the stop.
@@ -71,11 +71,13 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
-    const { packet, findings, verdict } = event.record;
+    const { packet, findings } = event.record;
     const head = packet.subject.head;
     const index = heads.get(head) ?? heads.size;
     heads.set(head, index);
-    const requested = verdict === "changes_requested";
+    // #196: a head is a round when its record has an open blocking finding at record time, not by its verdict, so an
+    // older changes_requested record without one does not count.
+    const requested = findings.some(finding => finding.severity === "blocking" && finding.disposition === "open");
     changesRequested += Number(requested) - Number(latest[index]?.requested ?? false);
     const headBlocking: string[] = [];
     for (const finding of findings) {
@@ -110,7 +112,7 @@ export function decisionCommand(pr: number): string {
 export function reviewStopItem(events: readonly LedgerEvent[], pr: number, stopAfter: number): string | undefined {
   const { stoppedAfter } = replayRounds(events, pr, stopAfter);
   if (stoppedAfter === undefined) return undefined;
-  return `review stopped for PR ${pr} after ${stoppedAfter} changes_requested heads; a person records the choice with ${decisionCommand(pr)}`;
+  return `review stopped for PR ${pr} after ${stoppedAfter} heads with open blocking findings; a person records the choice with ${decisionCommand(pr)}`;
 }
 
 export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): string[] {
@@ -120,8 +122,8 @@ export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, st
   return [
     ...lines,
     signal.stop
-      ? `changes_requested on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`
-      : `Review stopped after ${stoppedAfter} changes_requested heads.`,
+      ? `open blocking findings on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`
+      : `Review stopped after ${stoppedAfter} heads with open blocking findings.`,
     `Blocking finding ids since round 1: ${signal.blockingIds}. Paths: ${signal.paths.map(path => JSON.stringify(path)).join(", ") || "(none recorded)"}.`,
     "Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.",
   ];

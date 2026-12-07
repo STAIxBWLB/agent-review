@@ -524,3 +524,13 @@ test("#196 AC1: arev_record refuses a verdict that contradicts the blocking find
   expect(() => fixtureHandlers(dir).arev_record({ report: { ...report, verdict: "changes_requested" } }))
     .toThrow("the verdict is changes_requested but no finding is blocking");
 });
+
+test("#197 AC1: arev_record stores a zero-coverage report as incomplete", () => {
+  const { dir, base, home } = repo();
+  const { report } = flow(dir, base);
+  const units = (report.coverage as { reviewed: string[] }).reviewed;
+  fixtureHandlers(dir).arev_record({ report: { ...report,
+    coverage: { reviewed: [], skipped: units.map(path => ({ path, reason: "not read" })) } } });
+  const stored = readLedger(dir, { home }).findLast(event => event.type === "record");
+  expect(stored?.type === "record" ? stored.record.incomplete : undefined).toBe("no coverage");
+});

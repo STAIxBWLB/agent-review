@@ -1,6 +1,6 @@
 import { deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
-import { readLedger, secretShaped, shown, withholdSecrets, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { readLedger, recordIncomplete, secretShaped, shown, withholdSecrets, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import type { PacketSubject } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 
@@ -71,6 +71,8 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
+    // #197: a record that reviewed no path is not a round, so a reviewer that read nothing cannot latch a PR.
+    if (recordIncomplete(event.record)) continue;
     const { packet, findings } = event.record;
     const head = packet.subject.head;
     const index = heads.get(head) ?? heads.size;

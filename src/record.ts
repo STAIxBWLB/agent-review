@@ -17,7 +17,7 @@ import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
 import { decisionCommand } from "./review-rounds.ts";
-import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
+import { MAX_REPORT_BYTES, Refusal, recordIncomplete, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP } from "./review-md.ts";
@@ -433,6 +433,8 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     call,
     // Only `--light` states this: the report is untrusted content, and the flag is the reviewer's claim about the run.
     ...(options.light ? { light: true } : {}),
+    // #197: stored, not refused, so the verdict text is kept; the gate and the stop read it.
+    ...(recordIncomplete({ packet: options.packet, coverage } as ReviewRecordV1) ? { incomplete: "no coverage" as const } : {}),
   };
 }
 
@@ -454,6 +456,8 @@ export interface ReviewView {
   call?: ReviewRecordV1["call"];
   /** The record's own lightness, so `arev show` echoes what `arev record --light` wrote. */
   light?: boolean;
+  /** #197: the head's record reviewed no path. */
+  incomplete?: "no coverage";
   findings: (ReviewFinding & { kind?: string; text?: string; evidence?: string[]; issue?: string })[];
   evidenceStates?: EvidenceState[];
   resolutions?: { findingId: string; head: string; as: "fixed" | "false_positive" | "accepted" | "deferred"; by: "person" | "agent"; issue?: string }[];
@@ -785,6 +789,7 @@ export function ledgerEventsView(
     ...(recordEvent?.type === "record" ? { record: recordEvent.id } : {}),
     ...(recordEvent?.type === "record" ? { verdict: recordEvent.record.verdict, call: recordEvent.record.call } : {}),
     ...(recordEvent?.type === "record" && recordEvent.record.light ? { light: true } : {}),
+    ...(recordEvent?.type === "record" && recordIncomplete(recordEvent.record) ? { incomplete: "no coverage" as const } : {}),
     findings,
     ...(evidenceStates.length === 0 ? {} : { evidenceStates }),
     ...(resolutions.length === 0 ? {} : { resolutions }),
@@ -1186,7 +1191,7 @@ export function showCommand(cwd: string, args: readonly string[]): number {
       return EXIT.ok;
     }
     console.log(`head ${view.head ?? "(none)"}${view.pr === undefined ? "" : ` pr ${view.pr}`}${view.base ? ` base ${view.base}` : ""}${view.mergeBase ? ` merge-base ${view.mergeBase}` : ""}`);
-    console.log(`packet ${view.packet ?? "(none)"} record ${view.record ?? "(none)"}${view.verdict ? ` verdict ${view.verdict}` : ""}${view.call ? ` call ${view.call.ok ? "ok" : "failed"}` : ""}${view.light ? " light" : ""}`);
+    console.log(`packet ${view.packet ?? "(none)"} record ${view.record ?? "(none)"}${view.verdict ? ` verdict ${view.verdict}` : ""}${view.call ? ` call ${view.call.ok ? "ok" : "failed"}` : ""}${view.light ? " light" : ""}${view.incomplete ? " incomplete (no coverage)" : ""}`);
     const counts = view.counts;
     console.log(`findings: ${counts.important} blocking (${counts.openImportant} open), ${counts.nit} advisory (${counts.openNit} open), ${counts.fixed} fixed, ${counts.falsePositive} false_positive, ${counts.accepted} accepted${counts.deferred ? `, ${counts.deferred} deferred` : ""}`);
     for (const finding of view.findings) {

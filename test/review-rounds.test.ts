@@ -77,3 +77,17 @@ test("#196 AC2: an old changes_requested record without a blocking finding is no
   expect(roundSignal(events, 7, 3)).toMatchObject({ round: 4, changesRequested: 2, stop: false, latched: false });
   expect(roundSignal(events, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
 });
+
+test("#197 AC2: a record that reviewed no path on a packet with units is not a round", () => {
+  const blind = (head: string, id: string): LedgerEvent => {
+    const event = rec(head, [id]);
+    if (event.type === "record") event.record.packet.units = [{ path: `${id}.ts`, status: "M", insertions: 1, deletions: 0 }];
+    return event;
+  };
+  const events = [rec("1", ["bugs:a"]), blind("2", "bugs:b"), blind("3", "bugs:c"), rec("4", ["bugs:d"])];
+  expect(roundSignal(events, 7, 3)).toMatchObject({ round: 2, changesRequested: 2, stop: false, latched: false });
+  // The stored flag decides too, whatever the coverage says.
+  const flagged = rec("5", ["bugs:e"]);
+  if (flagged.type === "record") flagged.record.incomplete = "no coverage";
+  expect(roundSignal([...events, flagged], 7, 3)).toMatchObject({ round: 2, changesRequested: 2 });
+});

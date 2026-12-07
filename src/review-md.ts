@@ -14,7 +14,7 @@ import type { RuleText } from "./rules.ts";
 /** The spec's default cap, and the largest one a report can honour: one report carries at most 64 findings. */
 export const DEFAULT_ADVISORY_CAP = 5;
 export const MAX_ADVISORY_CAP = 64;
-/** #180: the round signal fires from this many changes_requested heads, when the rounds also stop converging. */
+/** #180: the round signal fires from this many heads with open blocking findings (#196), when the rounds also stop converging. */
 export const DEFAULT_STOP_AFTER = 5;
 export const MAX_STOP_AFTER = 99;
 

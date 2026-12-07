@@ -11,11 +11,12 @@
   [Issue #195](https://github.com/STAIxBWLB/agent-review/issues/195)
 - Refuse a record whose verdict contradicts its blocking findings: `approved`
   with an open blocking finding, or `changes_requested` with no blocking
-  finding (a failed call is still allowed to request changes). The refusal
-  applies to `arev record`, `arev_record`, `arev run`, `arev import` and the
-  core `recordReview`. The review stop now counts a head as a round when its
-  record has an open blocking finding, not by its verdict, so an older
-  `changes_requested` record without one no longer counts.
+  finding. The refusal applies to `arev record`, `arev_record`, `arev run`,
+  `arev import` and the core `recordReview`, and a verdict `arev import`
+  derives now follows the findings alone. The review stop counts a head as a
+  round when its record has an open blocking finding, not by its verdict, so an
+  older `changes_requested` record without one no longer counts, and its
+  message names heads with open blocking findings.
   [Issue #196](https://github.com/STAIxBWLB/agent-review/issues/196)
 
 ### Upgrade

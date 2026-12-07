@@ -1209,7 +1209,7 @@ test("AC1, AC3, AC5: a later approval gates only after the person records the PR
   const stopped = gate();
   expect(stopped.code).toBe(1);
   expect(JSON.parse(stopped.stdout).open).toEqual([
-    'review stopped for PR 7 after 5 changes_requested heads; a person records the choice with arev decide --pr 7 --as redesign|narrow|split|continue --rationale "..."',
+    'review stopped for PR 7 after 5 heads with open blocking findings; a person records the choice with arev decide --pr 7 --as redesign|narrow|split|continue --rationale "..."',
   ]);
 
   const other = { ...subject, pr: 8 };

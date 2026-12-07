@@ -274,9 +274,11 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
     "findings").map(finding => mapFinding(finding, format));
   // Issue #136: under `arev run` the call is the outcome arev observed, so the reviewer's own call is not read.
   const call = run ? { ok: true } : report.call ?? (hub ? { ok: true } : undefined);
+  // #196: a derived verdict follows the findings alone, so it never contradicts them; a failed call still fails the gate
+  // through the call itself.
+  requireRow(call, "call");
   const verdict = input.verdict ?? (
-    findings.some(finding => finding.severity === "blocking" && finding.disposition === "open") ||
-    requireRow(call, "call").ok !== true ? "changes_requested" : "approved"
+    findings.some(finding => finding.severity === "blocking" && finding.disposition === "open") ? "changes_requested" : "approved"
   );
   const reviewer = typeof report.reviewer === "string"
     ? { id: report.reviewer, modelFamily: report.modelFamily, ...(report.model === undefined ? {} : { model: report.model }) }

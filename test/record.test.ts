@@ -422,6 +422,14 @@ test("arev record, resolve and show read and append the same ledger", () => {
     findings: [finding()],
   })));
 
+  // #196 AC1 from the CLI: a contradicting verdict is refused and nothing is appended.
+  const mismatched = join(root, "mismatch.json");
+  writeFileSync(mismatched, JSON.stringify({ ...JSON.parse(readFileSync(report, "utf8")), verdict: "approved" }));
+  const refused = run(repo, home, "record", mismatched);
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("the verdict is approved while blocking finding bugs:missing-frame is open; change the verdict or the finding's severity");
+  expect(readLedger(repo, { home }).some(event => event.type === "record")).toBe(false);
+
   const recorded = run(repo, home, "record", report);
   expect(recorded.code).toBe(0);
   expect(recorded.stdout).toContain("1 finding(s), 1 blocking open");
@@ -1227,12 +1235,15 @@ test("#196 AC1: a verdict that contradicts the blocking findings is refused, nam
   } catch (error) {
     expect((error as { next?: string }).next).toBe("set verdict to changes_requested, or change bugs:missing-frame to severity advisory if it does not block");
   }
-  for (const findings of [[], [finding({ severity: "advisory" })]]) {
-    expect(() => parseReviewRecord(reportFor(HEAD, { findings, verdict: "changes_requested" }), options))
-      .toThrow("the verdict is changes_requested but no finding is blocking");
+  for (const findings of [[finding({ severity: "advisory" })]]) {
+    for (const call of [{ ok: true }, { ok: false, error: "timed out" }]) {
+      expect(() => parseReviewRecord(reportFor(HEAD, { findings, verdict: "changes_requested", call }), options))
+        .toThrow("the verdict is changes_requested but no finding is blocking");
+    }
   }
-  // Consistent pairs still record, a settled blocker may be approved, and a failed call may request changes.
+  expect(() => parseReviewRecord(reportFor(HEAD, { findings: [], verdict: "changes_requested" }), options))
+    .toThrow("the verdict is changes_requested but no finding is blocking");
+  // Consistent pairs still record, and a settled blocker may be approved.
   expect(parseReviewRecord(reportFor(HEAD, { findings: [finding()], verdict: "changes_requested" }), options).verdict).toBe("changes_requested");
   expect(parseReviewRecord(reportFor(HEAD, { findings: [finding({ disposition: "fixed", evidence: ["abc1234"] })], verdict: "approved" }), options).verdict).toBe("approved");
-  expect(parseReviewRecord(reportFor(HEAD, { findings: [finding({ severity: "advisory" })], verdict: "changes_requested", call: { ok: false, error: "timed out" } }), options).verdict).toBe("changes_requested");
 });

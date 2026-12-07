@@ -112,7 +112,7 @@ export function decisionCommand(pr: number): string {
 export function reviewStopItem(events: readonly LedgerEvent[], pr: number, stopAfter: number): string | undefined {
   const { stoppedAfter } = replayRounds(events, pr, stopAfter);
   if (stoppedAfter === undefined) return undefined;
-  return `review stopped for PR ${pr} after ${stoppedAfter} changes_requested heads; a person records the choice with ${decisionCommand(pr)}`;
+  return `review stopped for PR ${pr} after ${stoppedAfter} heads with open blocking findings; a person records the choice with ${decisionCommand(pr)}`;
 }
 
 export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): string[] {
@@ -123,7 +123,7 @@ export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, st
     ...lines,
     signal.stop
       ? `changes_requested on ${signal.changesRequested} heads; the last two heads each added new blocking ids.`
-      : `Review stopped after ${stoppedAfter} changes_requested heads.`,
+      : `Review stopped after ${stoppedAfter} heads with open blocking findings.`,
     `Blocking finding ids since round 1: ${signal.blockingIds}. Paths: ${signal.paths.map(path => JSON.stringify(path)).join(", ") || "(none recorded)"}.`,
     "Stop patching. Ask the person to choose a redesign, a narrower spec, or a split.",
   ];

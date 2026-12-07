@@ -14,6 +14,7 @@ import { EXIT, errorLine } from "@staix/cli-output";
 import { parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "./anchor.ts";
 import { blocksApproval, findingTally, ledgerFindingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
 import { deniedReportPath } from "./deny.ts";
+import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
 import { decisionCommand } from "./review-rounds.ts";
 import { MAX_REPORT_BYTES, Refusal, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
@@ -292,7 +293,7 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     if (options.run.packetId !== options.packet.id) {
       refuse("The reviewer reported a different packet from the one given to this run", "use the packet issued for this review");
     }
-    reviewer = { id: host, modelFamily: host, model, implementer, sameFamilyFallback, started: "run" };
+    reviewer = { id: host, modelFamily: storedFamily(host), model, implementer, sameFamilyFallback, started: "run" };
   } else {
     const declaredImplementer = optionalText(reviewerRow, "implementer", MAX_NAME, "reviewer.implementer");
     const flaggedImplementer = options.implementer === undefined ? undefined : cliText(options.implementer, MAX_NAME, "--implementer");
@@ -303,7 +304,7 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     if (typeof reviewerRow.sameFamilyFallback !== "boolean") refuse("reviewer.sameFamilyFallback must be true or false", "set it in the report: true when the reviewer is the implementer's family and the gate may allow it");
     reviewer = {
       id: text(reviewerRow.id, MAX_NAME, "reviewer.id"),
-      modelFamily: text(reviewerRow.modelFamily, MAX_FAMILY, "reviewer.modelFamily"),
+      modelFamily: storedFamily(text(reviewerRow.modelFamily, MAX_FAMILY, "reviewer.modelFamily")),
       started: oneOf(reviewerRow.started, ["self", "manual"] as const, "reviewer.started"),
       sameFamilyFallback: reviewerRow.sameFamilyFallback,
       ...(reviewerRow.model === undefined ? {} : { model: text(reviewerRow.model, MAX_NAME, "reviewer.model") }),

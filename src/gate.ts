@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { Refusal, appendEvent, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
+import { modelFamily, sameFamilyRule } from "./family.ts";
 import { validPrBaseRef } from "./packet.ts";
 import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
 import { reviewStopItem } from "./review-rounds.ts";
@@ -201,7 +202,9 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     const record = recordEvent.record;
     const reviewer = record.reviewer;
     const implementer = reviewer.implementer;
-    const selfReview = implementer !== undefined && implementer === reviewer.id;
+    // Issue #190: same id, or both families known and equal, is judged as a self-review; old records read the same way.
+    const familyRule = implementer === undefined ? undefined : sameFamilyRule(reviewer, implementer);
+    const selfReview = familyRule !== undefined;
     // AC4 gates the head *and* the base: a record built against a base the branch no longer merges into reviewed a
     // different change, and a workspace or commit record reviewed something that is not this branch.
     const kind = record.packet.subject.kind;
@@ -220,7 +223,9 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     }
     // Spec AC4: pass iff the reviewer is not the implementer, or the fallback is declared and REVIEW.md allows it.
     if (selfReview && !(reviewer.sameFamilyFallback && allowed)) {
-      open.push(`the reviewer ${reviewer.id} is the implementer; a self-review passes only with sameFamilyFallback and [gate] same_family = "allow"`);
+      open.push(familyRule === "same-id"
+        ? `the reviewer ${reviewer.id} is the implementer; a self-review passes only with sameFamilyFallback and [gate] same_family = "allow"`
+        : `the reviewer ${reviewer.id} is the implementer's family (${modelFamily(implementer ?? "") ?? ""}); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"`);
     }
     // A declared fallback on someone else's review needs the same setting; on a self-review the condition above names it.
     if (reviewer.sameFamilyFallback && !allowed && !selfReview) {

@@ -213,6 +213,14 @@ test("--implementer overrides only when the report states none", () => {
     .toThrow("--implementer qwen disagrees with the report's reviewer.implementer codex");
 });
 
+test("issue #190 AC3: a record stores the canonical family when known and the value as given when not", () => {
+  const stored = (modelFamily: string) => parseReviewRecord(reportFor(HEAD, { reviewer: { id: "codex", modelFamily, started: "manual", implementer: "jcode", sameFamilyFallback: false } }),
+    { packet: packetFor(HEAD) }).reviewer.modelFamily;
+  expect(stored("gpt")).toBe("openai");
+  expect(stored("Claude")).toBe("anthropic");
+  expect(stored("local-llama")).toBe("local-llama");
+});
+
 test("the view carries an open blocking finding to a later head and a resolve settles it", () => {
   const events: LedgerEvent[] = [
     { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) },

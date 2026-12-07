@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { exportLedgerJsonl } from "./export-ledger.ts";
 import { PacketUsageError } from "./packet-cli.ts";
+import { storedFamily } from "./family.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
 import { readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
@@ -186,7 +187,7 @@ function exportAres(event: RecordEvent, findings: EffectiveFinding[]) {
     packetId: packet.id,
     profile: packet.profile ?? "code",
     subjectHashes: packet.subjectHashes ?? [],
-    reviewer: { id, modelFamily, ...(model === undefined ? {} : { model }), started, sameFamilyFallback },
+    reviewer: { id, modelFamily: storedFamily(modelFamily), ...(model === undefined ? {} : { model }), started, sameFamilyFallback },
     ...(attestation === undefined ? {} : { attestation }),
     findings,
     ...(rubricScores === undefined ? {} : { rubricScores }),

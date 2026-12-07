@@ -5,6 +5,11 @@
 - Keep a PR's review stop in effect across later reviews. `arev run` and
   `arev gate` refuse it until the person records a decision with `arev decide`.
   [Issue #188](https://github.com/STAIxBWLB/agent-review/issues/188)
+- Map reviewer families to one canonical name (`gpt` and `codex` record as
+  `openai`, `claude` as `anthropic`) on record, run and export, and treat a
+  reviewer whose id or family matches the implementer's known family, such as
+  `claude-arev-runner` for `claude`, as a same-family review in `arev gate`.
+  [Issue #190](https://github.com/STAIxBWLB/agent-review/issues/190)
 
 - Record whether a person or agent wrote a resolve and show that attribution in
   `arev show`.

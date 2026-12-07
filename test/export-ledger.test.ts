@@ -181,3 +181,19 @@ test("JSONL refuses invalid selections and cursor offsets without following syml
     expect(bad.stderr.toString()).toContain("run the export again without --cursor");
   }
 });
+
+test("#195 Design 4: JSONL refuses a resolve disposition this arev does not know, naming the upgrade", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  appendFileSync(f.ledger(projectId), JSON.stringify({ ...resolve, as: "postponed" }) + "\n");
+  const result = f.run("--all");
+  expect(result.exitCode).not.toBe(0);
+  const stderr = result.stderr.toString();
+  expect(stderr).toContain("disposition postponed, which this arev does not know");
+  expect(stderr).toContain("upgrade arev");
+  const deferred = ledgerFixture();
+  deferred.write(projectId, record(7));
+  appendFileSync(deferred.ledger(projectId), JSON.stringify({ ...resolve, as: "deferred", issue: "#12" }) + "\n");
+  expect(deferred.read("--all").rows.map((row: { type: string; disposition?: string }) => row.disposition ?? row.type))
+    .toEqual(["record", "deferred"]);
+});

@@ -480,16 +480,29 @@ export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: s
   });
 }
 
+/** Every disposition a resolve event may carry at this contract (1.3.0). */
+export const RESOLVE_DISPOSITIONS = ["fixed", "false_positive", "accepted", "deferred"] as const;
+
 function ledgerEvents(text: string, next: string): LedgerEvent[] {
   const events: LedgerEvent[] = [];
   text.split("\n").forEach((line, index) => {
     if (!line.trim()) return;
+    let event: LedgerEvent;
     try {
-      events.push(JSON.parse(line) as LedgerEvent);
+      event = JSON.parse(line) as LedgerEvent;
     } catch {
       throw new Refusal(`ledger line ${index + 1} is not valid JSON; the ledger is append-only and is not repaired`,
         next);
     }
+    // #195 Design 4: a resolve disposition this version does not know was written by a newer arev. Replaying it as any
+    // known state would misread it, so the reader refuses it and names the upgrade.
+    const row = event as { type?: unknown; as?: unknown } | null;
+    const as: unknown = row?.type === "resolve" ? row.as : undefined;
+    if (as !== undefined && !RESOLVE_DISPOSITIONS.includes(as as never)) {
+      throw new Refusal(`ledger line ${index + 1} resolves a finding as ${typeof as === "string" ? shown(as) : "<invalid>"}, which this arev does not know`,
+        "upgrade arev (and agent-hub's pinned core) to the version that wrote this ledger, then retry");
+    }
+    events.push(event);
   });
   return events;
 }

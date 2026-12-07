@@ -18,6 +18,12 @@ existing dispositions keep their contract. Upgrade agent-hub, or any other core
 consumer, to a version that reads contract 1.3.0 before an agent writes a
 deferred resolve.
 
+A reader from 0.21.0 or earlier, including agent-hub's pinned core, cannot
+refuse a `deferred` resolve: it replays it as a settled disposition, so its gate
+does not hold the head and its show prints `deferred` without the issue. From
+this release on, a reader that meets a resolve disposition it does not know
+refuses the ledger and names the upgrade.
+
 ## 0.21.0
 
 Review rounds that stop converging stay stopped until a person decides,

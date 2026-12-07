@@ -1324,6 +1324,18 @@ describe("#195 deferred disposition", () => {
     expect(events(repo, home).at(-1)).toMatchObject({ as: "deferred", finding: "coverage:legacy-note" });
   });
 
+  test("Design 4: a resolve disposition this arev does not know is refused with an upgrade message", () => {
+    const { repo, home, head, env } = setup();
+    appendEvent(repo, { v: 1, type: "resolve", at: "2026-01-03T00:00:00.000Z", head, finding: "bugs:open-one", pr: 7,
+      as: "postponed" as never }, { home });
+    for (const args of [["show", "--pr", "7"], ["gate", "--head", head, "--pr", "7"]]) {
+      const result = run(repo, env, ...args);
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("resolves a finding as postponed, which this arev does not know");
+      expect(result.stderr).toContain("upgrade arev");
+    }
+  });
+
   test("AC4: a ledger without deferred events shows and gates without the new fields", () => {
     const { repo, env, head } = setup();
     const shown = run(repo, env, "show", "--pr", "7", "--json");

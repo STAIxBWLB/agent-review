@@ -203,9 +203,24 @@ exits nonzero either way.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"1.2.0"`, versioned independently of the package. Adding an
-export requires a contract minor bump. Removing or renaming an export or
-changing its behavior requires a contract major bump and a changelog Upgrade note.
+`CORE_CONTRACT` is `"1.3.0"`, versioned independently of the package. Adding an
+export, or an optional field to what a core call returns or writes, requires a
+contract minor bump. Removing or renaming an export, or changing what a core
+call returns or writes, requires a contract major bump and a changelog Upgrade
+note. `test/core-contract.test.ts` records the output of `recordReview`,
+`resolveFinding`, `gateReport` and `roundSignal` on a fixed ledger and fails
+when that output changes while the major stays.
+
+Depend on a range, not an exact version: declare
+`>=<first release with the contract you need> <1.0.0`, and at load check that
+the `CORE_CONTRACT` major is one you support and that its minor is at least
+your floor.
+
+0.21.0 changed consumer-visible output under the minor bump to 1.2.0, which
+this rule now forbids. Records store the canonical `reviewer.modelFamily`
+(`claude` and `anthropic` become `anthropic`, `codex`, `openai` and `gpt`
+become `openai`), and resolve events carry `by: "person" | "agent"`. A
+consumer moving from 0.20.x compares against those values.
 
 - Findings: `parseReviewFindings`, `blocksApproval`, `findingsForHead`, `findingTally`,
   `findingFollowUps`, `findingHead`, `positionalFindingId`, `DEFAULT_MAX_NITS`.
@@ -447,6 +462,13 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 `src/commands-table.ts`.
 
 ## AGENTS.md background
+
+- On 2026-12-07, recorded the family release order. agent-hub pinned
+  agent-review 0.20.1 (`CORE_CONTRACT` 1.1.0) while the installed arev 0.21.0
+  (1.2.0) wrote the same ledger. The owner decided the same day that agent-hub
+  will load agent-review by a `CORE_CONTRACT`-checked range, with 0.22.0 as its
+  floor (#201, agent-hub#2024). Until that hub release ships, agent-hub keeps its
+  exact pin.
 
 - On 2026-12-02, pinned the direct `@staix/mcp-stdio` dependency to 1.2.1
   for reliable socket binding on case-insensitive filesystems.

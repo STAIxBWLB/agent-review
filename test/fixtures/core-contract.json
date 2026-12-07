@@ -1,0 +1,149 @@
+{
+  "contract": "1.3.0",
+  "recordReview": {
+    "returned": {
+      "id": "<recordId>",
+      "head": "f206199756341b9accba7cbc62ea76350348b58f",
+      "verdict": "changes_requested",
+      "call": {
+        "ok": true
+      },
+      "findings": 1,
+      "blockingOpen": 1
+    },
+    "event": {
+      "v": 1,
+      "type": "record",
+      "at": "<at>",
+      "id": "<recordId>",
+      "record": {
+        "v": 1,
+        "packet": {
+          "id": "<packetId>",
+          "profile": "code",
+          "subject": {
+            "kind": "range",
+            "base": "c2ced447dc0275313e64521ad0a53d39b8ea3fc5",
+            "head": "f206199756341b9accba7cbc62ea76350348b58f",
+            "mergeBase": "c2ced447dc0275313e64521ad0a53d39b8ea3fc5"
+          },
+          "units": [
+            {
+              "path": "feature.ts",
+              "status": "A",
+              "insertions": 1,
+              "deletions": 0
+            }
+          ],
+          "excluded": [],
+          "diffSha256": "a19b589c0973667a4698a5728c9caae4fc24e9ea769f36ec487f06da882cbce1",
+          "rules": [
+            {
+              "name": "REVIEW.md",
+              "sha256": "6cf00613cb0c581c03f0524f4f28cd76aef24bf9767e77a23b62c1f69e95caa6",
+              "appliesTo": [
+                "feature.ts"
+              ]
+            }
+          ]
+        },
+        "reviewer": {
+          "id": "claude",
+          "modelFamily": "anthropic",
+          "started": "self",
+          "sameFamilyFallback": false,
+          "implementer": "codex"
+        },
+        "coverage": {
+          "reviewed": [
+            "feature.ts"
+          ],
+          "skipped": []
+        },
+        "findings": [
+          {
+            "id": "bugs:feature-validation",
+            "term": "bugs",
+            "severity": "blocking",
+            "disposition": "open",
+            "origin": "introduced",
+            "text": "Verify the feature readiness check."
+          }
+        ],
+        "verdict": "changes_requested",
+        "call": {
+          "ok": true
+        }
+      }
+    }
+  },
+  "resolveFinding": {
+    "returned": {
+      "finding": "bugs:feature-validation",
+      "as": "fixed",
+      "head": "f206199756341b9accba7cbc62ea76350348b58f",
+      "evidence": [],
+      "rationale": "settled by the approval in hub task 1"
+    },
+    "event": {
+      "v": 1,
+      "type": "resolve",
+      "at": "<at>",
+      "head": "f206199756341b9accba7cbc62ea76350348b58f",
+      "finding": "bugs:feature-validation",
+      "as": "fixed",
+      "by": "agent",
+      "rationale": "settled by the approval in hub task 1"
+    }
+  },
+  "gateReport": {
+    "before": {
+      "head": "f206199756341b9accba7cbc62ea76350348b58f",
+      "base": "c2ced447dc0275313e64521ad0a53d39b8ea3fc5",
+      "mergeBase": "c2ced447dc0275313e64521ad0a53d39b8ea3fc5",
+      "record": "<recordId>",
+      "verdict": "changes_requested",
+      "coverage": {
+        "reviewed": 1,
+        "skipped": 0,
+        "accepted": 0
+      },
+      "ok": false,
+      "open": [
+        "blocking findings are open: bugs:feature-validation"
+      ]
+    },
+    "after": {
+      "head": "f206199756341b9accba7cbc62ea76350348b58f",
+      "base": "c2ced447dc0275313e64521ad0a53d39b8ea3fc5",
+      "mergeBase": "c2ced447dc0275313e64521ad0a53d39b8ea3fc5",
+      "record": "<recordId>",
+      "verdict": "changes_requested",
+      "coverage": {
+        "reviewed": 1,
+        "skipped": 0,
+        "accepted": 0
+      },
+      "ok": true,
+      "open": []
+    }
+  },
+  "roundSignal": {
+    "below": {
+      "round": 3,
+      "changesRequested": 3,
+      "stop": false,
+      "latched": false,
+      "blockingIds": 3,
+      "paths": []
+    },
+    "stopped": {
+      "round": 3,
+      "changesRequested": 3,
+      "stop": true,
+      "latched": true,
+      "blockingIds": 3,
+      "paths": []
+    }
+  }
+}

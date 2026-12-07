@@ -23,7 +23,7 @@ bun add -g @staix/agent-review
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
-- `arev resolve`: Settle a finding. Fixed and false_positive require evidence
+- `arev resolve`: Settle a finding. Fixed and false_positive require evidence, deferred an issue
 - `arev show`: Show the recorded review for a head
 - `arev recurrence`: List semantic finding ids that recur across pull requests in the local ledgers
 - `arev evidence`: Request, attach or list evidence for unsupported claims

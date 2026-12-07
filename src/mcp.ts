@@ -3,7 +3,7 @@
  *
  * A handler returns data and never prints. The protocol owns stdout, so a command wrapper that writes there would
  * corrupt the stream: every tool calls the same function its command calls and hands back the result. `arev_resolve`
- * offers `fixed` and `false_positive` only, because `accepted` is the person's decision at a terminal and a server
+ * offers `fixed`, `false_positive` and `deferred` (#195) only, because `accepted` is the person's decision at a terminal and a server
  * never has one; `arev_gate` takes no `--post`, so the one GitHub write stays CLI-only (AC5, AC9).
  */
 import { createHash } from "node:crypto";
@@ -143,9 +143,13 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
         return fail("accepted is the person's decision and is refused over MCP",
           `ask them to run arev resolve <id> --as accepted --rationale "<what was accepted>" at their terminal`);
       }
-      if (as !== "fixed" && as !== "false_positive") {
-        return fail("arev_resolve settles a finding as fixed or false_positive", "pass as: fixed or false_positive");
+      if (as !== "fixed" && as !== "false_positive" && as !== "deferred") {
+        return fail("arev_resolve settles a finding as fixed, false_positive or deferred", "pass as: fixed, false_positive or deferred");
       }
+      if (args.issue !== undefined && typeof args.issue !== "string") {
+        return fail("arev_resolve issue must be a string", "pass issue: #N, owner/repo#N or an issue URL");
+      }
+      const issue = args.issue;
       const evidence = args.evidence === undefined || (Array.isArray(args.evidence) && args.evidence.length === 0)
         ? [] : pathsArgument(args.evidence);
       if (evidence === undefined) return fail("arev_resolve evidence must be one or more strings", "pass evidence: a path:line or a command's output that settles the finding");
@@ -156,7 +160,8 @@ export function mcpHandlers(): Record<McpToolName, Handler> {
       if (record !== undefined && typeof record !== "string") {
         return fail("arev_resolve record must be a string", "pass the record id from arev_show");
       }
-      return resolveFindingFromCommand(cwd, finding, { as, person: false, evidence, head, pr, rationale, record });
+      return resolveFindingFromCommand(cwd, finding, { as, person: false, evidence, head, pr, rationale, record,
+        ...(issue === undefined ? {} : { issue }) });
     }),
     arev_show: inSession((cwd, args) => {
       const requested = reviewHead(args.head, "arev_show");
@@ -247,14 +252,15 @@ export const MCP_TOOLS: readonly (Tool & { name: McpToolName })[] = [
   },
   {
     name: "arev_resolve",
-    description: "Settle one recorded finding as fixed or false_positive, with at least one evidence reference. accepted is refused with the terminal command because it is the person's decision.",
+    description: "Settle one recorded finding as fixed or false_positive with evidence, or as deferred with the issue that tracks it. A finding that is real but out of scope for this PR is deferred with an issue, never false_positive. A blocking finding can be deferred only after the person recorded a narrow or split decision for the PR. accepted is refused with the terminal command because it is the person's decision.",
     inputSchema: {
       type: "object",
       properties: {
         finding: { type: "string", description: "The recorded finding id, as arev_show reports it." },
         // Admit the spelling at the protocol boundary so the handler can give the terminal-only refusal.
-        as: { type: "string", enum: ["fixed", "false_positive", "accepted"],
-          description: "MCP can apply fixed or false_positive. For accepted, run arev resolve <id> --as accepted --rationale <reason> at your terminal." },
+        as: { type: "string", enum: ["fixed", "false_positive", "accepted", "deferred"],
+          description: "MCP can apply fixed, false_positive or deferred. For accepted, run arev resolve <id> --as accepted --rationale <reason> at your terminal." },
+        issue: { type: "string", description: "Required for deferred: #N, owner/repo#N or an issue URL. Checked for format only." },
         evidence: { type: "array", items: { type: "string" }, maxItems: 16, description: "Commit SHA, path:line or command output. Required for fixed and false_positive." },
         rationale: { type: "string", description: "What was settled and why, at most 2048 bytes." },
         head: { type: "string", description: "Full head SHA to resolve against; defaults to the newest record's." },

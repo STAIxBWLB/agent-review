@@ -3,13 +3,13 @@ import { join } from "node:path";
 import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { frame } from "./frame.ts";
-import { Refusal, reviewHome, secretShaped, shown, withLedgerReaderAt } from "./ledger.ts";
+import { RESOLVE_DISPOSITIONS, Refusal, reviewHome, secretShaped, shown, withLedgerReaderAt } from "./ledger.ts";
 import { projectLedgers } from "./project-ledgers.ts";
 
 const schema = "agent-review.ledger-export/v1";
 const passedTypes = new Set(["packet", "evidence.attached", "gate", "post", "decision"]);
 const verdicts = new Set(["approved", "changes_requested"]);
-const dispositions = new Set(["open", "fixed", "false_positive", "accepted"]);
+const dispositions = new Set(["open", "fixed", "false_positive", "accepted", "deferred"]);
 const origins = new Set(["introduced", "pre_existing", "indeterminate"]);
 const passes = new Set(["bugs", "security", "compliance"]);
 const severities = new Set(["blocking", "advisory"]);
@@ -106,6 +106,11 @@ function eventRow(raw: Buffer, projectId: string, withText: boolean): Fields | "
   const at = shown(event.at);
   if (event.type === "record") return recordRow(event, projectId, at, withText);
   const { finding, as, head, pr, rationale } = event;
+  // #195 Design 4: an unknown disposition is a newer writer's, so the export refuses it rather than skipping the row.
+  if (event.type === "resolve" && as !== undefined && !(RESOLVE_DISPOSITIONS as readonly unknown[]).includes(as)) {
+    throw new Refusal(`a ledger resolve uses the disposition ${typeof as === "string" ? shown(as) : "<invalid>"}, which this arev does not know`,
+      "upgrade arev (and agent-hub's pinned core) to the version that wrote this ledger, then run the export again");
+  }
   if (event.type !== "resolve" || !text(finding) || !text(head) || !enumValue(dispositions, as) || as === "open" ||
       (pr !== undefined && !positive(pr)) || !optionalText(rationale)) return undefined;
   return {

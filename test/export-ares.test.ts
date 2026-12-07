@@ -72,7 +72,7 @@ test("ares receipts bind the packet and ledger bytes, carry rubric scores and re
     packetId: packet.id,
     profile: "rubric",
     subjectHashes: packet.subjectHashes!,
-    reviewer: { id: "codex", modelFamily: "codex", model: "fixture-model", started: "run", sameFamilyFallback: false },
+    reviewer: { id: "codex", modelFamily: "openai", model: "fixture-model", started: "run", sameFamilyFallback: false },
     attestation: { packetSha256: sha256(bytes), host: "codex", model: "fixture-model", started: "run" },
     findings: [{ id: "bugs:clarity", disposition: "open", text: "> Clarify the claim.\n> Use the supporting evidence." }],
     rubricScores,

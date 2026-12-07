@@ -448,6 +448,10 @@ Regenerate the command list with `bun scripts/gen-readme.ts` after editing
 
 ## AGENTS.md background
 
+- On 2026-12-07, recorded the family release order and the agent-hub pin
+  lockstep. agent-hub pinned agent-review 0.20.1 (`CORE_CONTRACT` 1.1.0)
+  while the installed arev 0.21.0 (1.2.0) wrote the same ledger.
+
 - On 2026-12-02, pinned the direct `@staix/mcp-stdio` dependency to 1.2.1
   for reliable socket binding on case-insensitive filesystems.
 

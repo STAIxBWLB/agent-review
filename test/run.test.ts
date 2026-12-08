@@ -83,7 +83,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
   writeFileSync(arev, `#!${process.execPath}\nif (process.env.AREV_FIXTURE_CHECKOUT_ENV || !process.cwd().endsWith("/launch")) process.exit(19);\nawait import(${JSON.stringify(cliEntry)});\n`, { mode: 0o755 });
   const executable = join(bin, host);
   writeFileSync(executable, `#!${process.execPath}
-    import { chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+    import { chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
     const mode = ${JSON.stringify(mode)}, out = ${JSON.stringify(out)}, host = ${JSON.stringify(host)};
     if (process.argv.includes("--help")) {
       writeFileSync(${JSON.stringify(probeCwdFile)}, process.cwd());
@@ -94,6 +94,26 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       process.exit(0);
     }
     // Pi takes no --add-dir: it finds the checkout in the prompt it reads on stdin.
+    // Pi in --mode json prints events: a tool result, then each answer as an assistant message_end naming its model.
+    if (host === "pi") {
+      const said = [];
+      console.log = (...parts) => { said.push(parts.join(" ")); };
+      process.on("exit", () => {
+        const event = value => writeSync(1, JSON.stringify(value) + "\\n");
+        const requested = process.argv.includes("--model") ? process.argv[process.argv.indexOf("--model") + 1] : "qwen-coder";
+        const answer = (text, model, provider) => event({ type: "message_end", message: { role: "assistant",
+          content: [{ type: "thinking", thinking: "fixture" }, { type: "text", text }],
+          ...(model === undefined ? {} : { model }), ...(provider === undefined ? {} : { provider }) } });
+        event({ type: "message_end", message: { role: "user", content: "prompt", model: "user-side-model" } });
+        writeSync(1, "not json\\n");
+        event({ type: "tool_execution_end", result: { content: [{ type: "text", text: "tool output" }] } });
+        if (requested === "fixture-no-answer") return;
+        if (requested === "fixture-two") answer("Looking.", "kimi-k2", "moonshot");
+        const model = requested === "fixture-silent" ? undefined : requested === "fixture-two" ? "qwen-coder"
+          : requested === "fixture-provider" ? "house-model" : requested;
+        answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
+      });
+    }
     const checkout = host === "pi"
       ? JSON.parse(/^Read the detached checkout at ("(?:[^"\\\\]|\\\\.)*")/m.exec(readFileSync(0, "utf8"))?.[1] ?? '""')
       : process.argv[process.argv.indexOf("--add-dir") + 1];
@@ -1143,25 +1163,28 @@ test("arev run --host pi builds the read-only argv, attaches no MCP and records 
   writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
   const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
   expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual(["-p", "--no-session", "--mode", "text", "--offline", "--no-mcp",
+  expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual(["-p", "--no-session", "--mode", "json", "--offline", "--no-mcp",
     "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files"]);
   expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
   for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
-    record: { reviewer: { id: "pi", modelFamily: "pi", model: "unknown", started: "run", implementer: "claude" } },
+    record: { reviewer: { id: "pi", modelFamily: "alibaba", model: "qwen-coder", started: "run", implementer: "claude" } },
   });
+  // The report is the final answer's text; the stream with its tool output is kept only as the screened reviewer.stdout.
+  expect(readFileSync(join(out, "reviewer-response.md"), "utf8")).not.toContain("tool output");
+  expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain('"message_end"');
 });
 
-test("arev run --host pi attests no model from Pi's settings", () => {
+test("arev run --host pi attests the model Pi's stream names, never Pi's settings", () => {
   const { cli, dir, home, out, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
   writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "coding" }));
   expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
   const piReviewer = (readLedger(dir, { home }).at(-1) as { record: { reviewer: { id: string; model: string; modelFamily: string } } }).record.reviewer;
-  expect(piReviewer).toMatchObject({ id: "pi", model: "unknown", modelFamily: "pi" });
-  // An unverified Pi family pairs with no implementer under today's gate rule (#207 Q1 goes to its own issue).
-  expect(sameFamilyRule(piReviewer, "qwen")).toBeUndefined();
-  expect(sameFamilyRule(piReviewer, "pi")).toBe("same-id");
+  expect(piReviewer).toMatchObject({ id: "pi", model: "qwen-coder", modelFamily: "alibaba" });
+  // Issue #210: the observed family makes a qwen implementer a same-family pairing for the gate.
+  expect(sameFamilyRule(piReviewer, "qwen")).toBe("same-family");
+  expect(sameFamilyRule(piReviewer, "claude")).toBeUndefined();
 });
 
 test("arev run --host pi --model overrides Pi's settings, and no run file carries Pi's credential", () => {
@@ -1178,7 +1201,7 @@ test("arev run --host pi --model overrides Pi's settings, and no run file carrie
   expect(argv.slice(-2)).toEqual(["--model", "kimi-k2"]);
   expect(argv).not.toContain("--agent-dir");
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({
-    record: { reviewer: { id: "pi", model: "unknown", modelFamily: "pi" } } });
+    record: { reviewer: { id: "pi", model: "kimi-k2", modelFamily: "moonshot" } } });
   const files = (path: string): string[] => statSync(path).isDirectory()
     ? readdirSync(path).flatMap(name => files(join(path, name))) : [path];
   for (const file of files(out)) expect(readFileSync(file, "utf8")).not.toContain(canary);
@@ -1247,4 +1270,27 @@ test("arev run --host pi refuses Pi's default agent directory when it resolves i
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("The default PI_CODING_AGENT_DIR directory is inside the source worktree");
   expect(existsSync(argvFile)).toBe(false);
+});
+
+// Issue #210: one distinct model attests it; none or several attest unknown with the host's family, as before.
+test("arev run --host pi attests unknown when Pi's answers name no model or several, and reads a family from the provider", () => {
+  for (const [requested, model, modelFamily] of [
+    ["fixture-silent", "unknown", "pi"],
+    ["fixture-two", "unknown", "pi"],
+    ["fixture-provider", "house-model", "openai"],
+    ["glm-5", "glm-5", "glm-5"],
+  ] as const) {
+    const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+    const result = cli("run", "--host", "pi", "--model", requested, "--implementer", "claude", "--out", out);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model, modelFamily } } });
+  }
+});
+
+test("arev run --host pi fails a stream with no final assistant message and records nothing", () => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-no-answer", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Pi's output has no final assistant message");
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });

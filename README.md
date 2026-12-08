@@ -397,7 +397,7 @@ report, the prompt gives an exact JSON example with string paths in
 `coverage.reviewed`. The runner also accepts the opening-fence bullet that
 Kimi's text renderer may add.
 
-Pi starts as `pi -p --no-session --mode text --offline --no-mcp --tools
+Pi starts as `pi -p --no-session --mode json --offline --no-mcp --tools
 read,grep,find,ls --no-extensions --no-skills --no-prompt-templates
 --no-context-files`, with the prompt on stdin and its own agent directory.
 `--offline` keeps Pi from installing missing configured packages at startup.
@@ -408,11 +408,15 @@ staging at startup. The user's own Pi system prompts (`SYSTEM.md` and
 `--no-context-files` does not cover them. Pi has no sandbox flag and reads
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
-are the guard, as for Kimi. arev reads, writes and passes no Pi credential. Pi's
-text output does not say which model it used, and Pi can fall back to another
-one, so a Pi record's `reviewer.model` is `unknown`. Its `reviewer.modelFamily`
-is `pi`, as for any run the host id names, and the gate treats it as an unknown
-family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
+are the guard, as for Kimi. arev reads, writes and passes no Pi credential.
+Pi prints a JSON event stream: arev screens it as reviewer output, keeps it as
+`reviewer.stdout`, and records the report from the text of the final assistant
+message, written to `reviewer-response.md`. A stream with no final assistant
+message fails the run. When every assistant message names the same model, the
+record's `reviewer.model` is that model and `reviewer.modelFamily` its family
+(from the model id, else from the provider, else the model id as given). When
+they name none or several, the model is `unknown` and the family is `pi`, which
+the gate treats as an unknown family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
 reviewed worktree. It may start with `~` or be a `file:` URL, which arev
 expands as Pi does. When it is unset, arev still refuses a run whose default
 `~/.pi/agent` resolves inside the reviewed worktree.

@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
+import { modelFamily } from "./family.ts";
 import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
@@ -265,10 +266,40 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
   // detached worktree and the clean-checkout check are the guard, as for Kimi. The prompt arrives on stdin.
   if (host === "pi") {
     // --offline stops Pi's startup from installing a missing configured package before --no-extensions applies.
-    return ["-p", "--no-session", "--mode", "text", "--offline", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
+    return ["-p", "--no-session", "--mode", "json", "--offline", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
       "--no-skills", "--no-prompt-templates", "--no-context-files", ...(model === "unknown" ? [] : ["--model", model])];
   }
   return ["-p", ...(model === "unknown" ? [] : ["--model", model]), "--permission-mode", "plan", "--setting-sources", "", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}', "--add-dir", checkout, "--add-dir", out, ...mcp];
+}
+
+/**
+ * Pi's `--mode json` stream: the text of the final assistant message, and the model and provider when every assistant
+ * message names the same one. Unparseable lines and other events are skipped; a model or provider that is not a plain
+ * id counts as none.
+ */
+function piStream(file: string): { text?: string; model?: string; provider?: string } {
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size > MAX_OUTPUT) return {};
+  const plain = (value: unknown): value is string => typeof value === "string"
+    && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(value) && !secretShaped(value);
+  const models = new Set<string>(), providers = new Set<string>();
+  let text: string | undefined;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event: { type?: unknown; message?: { role?: unknown; content?: unknown; model?: unknown; provider?: unknown } };
+    try { event = JSON.parse(line); } catch { continue; }
+    const message = event?.type === "message_end" ? event.message : undefined;
+    if (!message || typeof message !== "object" || message.role !== "assistant") continue;
+    models.add(plain(message.model) ? message.model : "");
+    providers.add(plain(message.provider) ? message.provider : "");
+    text = Array.isArray(message.content)
+      ? message.content.flatMap((part: unknown) => part && typeof part === "object" && (part as { type?: unknown }).type === "text"
+        && typeof (part as { text?: unknown }).text === "string" ? [(part as { text: string }).text] : []).join("\n")
+      : "";
+  }
+  const [model] = models.size === 1 ? [...models] : [""];
+  const [provider] = providers.size === 1 ? [...providers] : [""];
+  return { ...(text === undefined ? {} : { text }), ...(model ? { model } : {}), ...(provider ? { provider } : {}) };
 }
 
 function runReviewer(
@@ -528,8 +559,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   const callerHome = process.env.HOME ?? homedir();
   // Pi's settings pair defaultModel with defaultProvider, so a bare --model of the discovered default could pick another
-  // provider: Pi gets --model only when the caller passed one. Pi may also fall back to another model and its text mode
-  // does not say which it used, so a Pi record attests no model and its family stays unknown (issue #207).
+  // provider: Pi gets --model only when the caller passed one. Pi may also fall back to another model, so the attested
+  // model comes from Pi's JSON stream after the run (issue #210), never from the launch, and stays unknown until then.
   const launchModel = host === "pi" ? options.model ?? "unknown" : modelOf(host, callerHome, homes);
   const model = host === "pi" ? "unknown" : launchModel;
   const run: RunAttestation = {
@@ -614,12 +645,24 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     const response = join(out, RESPONSE_FILE);
     const staged = join(out, RUN_REPORT_FILE);
     const hasStagedReport = existsSync(staged);
-    const file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
+    let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
     const retry = hasStagedReport
       ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
       : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
     if (outcome.reason !== undefined || outcome.code !== 0) {
       throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
+    }
+    if (host === "pi") {
+      // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
+      // the model it names becomes the attested model (issue #210).
+      const stream = piStream(stdout);
+      if (stream.text === undefined) throw new Refusal("Pi's output has no final assistant message", retry);
+      writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
+      file = response;
+      if (stream.model !== undefined) {
+        run.model = stream.model;
+        run.observedFamily = modelFamily(stream.model) ?? (stream.provider === undefined ? undefined : modelFamily(stream.provider)) ?? stream.model;
+      }
     }
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.size > MAX_OUTPUT) throw new Refusal("The reviewer report is not a bounded regular file", retry);

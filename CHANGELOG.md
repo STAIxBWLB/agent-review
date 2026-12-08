@@ -16,6 +16,11 @@
   `claude, codex, kimi`. A Pi record's model is `unknown`, since Pi does
   not report the model it used, and its family is `pi`, which the gate treats
   as an unknown family (#207).
+- `arev run --host pi` reads Pi's `--mode json` stream: the record attests the
+  model Pi's answers name and its family, or `unknown` when they name none or
+  several, and a stream with no final answer fails the run. A run attestation
+  gains an optional `observedFamily`; existing attestations record as before
+  (#210).
 
 ### Upgrade
 

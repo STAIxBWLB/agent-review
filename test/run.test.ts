@@ -456,6 +456,66 @@ test.each([["ordinary text", ""], ["line separator", " "], ["paragraph separat
     expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });
 
+test("matching PR pins preserve the run packet ID", () => {
+  const { cli, git, head, out, sandbox } = reviewer("json");
+  const base = git("rev-parse", "HEAD^").trim();
+  const args = ["run", "--pr", "7", "--host", "codex", "--implementer", "qwen"];
+  const unpinned = cli(...args, "--out", out);
+  expect(unpinned.status, unpinned.stderr).toBe(0);
+
+  const pinnedOut = join(sandbox, "pinned");
+  const pinned = cli(...args, "--out", pinnedOut, "--again", "--expect-base", base, "--expect-head", head.toUpperCase());
+  expect(pinned.status, pinned.stderr).toBe(0);
+  const packet = JSON.parse(readFileSync(join(pinnedOut, "packet.json"), "utf8"));
+  expect(packet.id).toBe(JSON.parse(readFileSync(join(out, "packet.json"), "utf8")).id);
+});
+
+test.each(["base", "head"] as const)("a changed PR %s refuses before contract lookup, packet output, ledger writes or spawn", (kind) => {
+  const f = reviewer("json", "# Review\n", "kimi");
+  const base = f.git("rev-parse", "HEAD^").trim();
+  const calls = join(f.sandbox, "gh-calls");
+  const metadata = { baseRefOid: base, headRefOid: f.head, baseRefName: "new-target",
+    title: "Private fixture path", body: "Unique fixture diff #8" };
+  writeFileSync(f.gh, `#!/bin/sh
+printf '%s\\n' "$1" >> ${JSON.stringify(calls)}
+printf '%s\\n' '${JSON.stringify(metadata)}'
+`);
+  const expected = kind === "base" ? f.head : base;
+  const actual = kind === "base" ? base : f.head;
+  const result = f.cli("run", "--pr", "7", "--host", "kimi", "--implementer", "qwen", "--out", f.out,
+    `--expect-${kind}`, expected);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`PR ${kind} mismatch (expected ${expected}, got ${actual}).`);
+  expect(result.stderr).not.toContain(metadata.title);
+  expect(result.stderr).not.toContain(metadata.body);
+  expect(result.stdout).toBe("");
+  expect(readFileSync(calls, "utf8")).toBe("pr\n");
+  expect(existsSync(f.out)).toBe(false);
+  expect(existsSync(ledgerPath(f.dir, { home: f.home }))).toBe(false);
+  expect(existsSync(f.probeCwdFile)).toBe(false);
+  expect(existsSync(f.runCwdFile)).toBe(false);
+});
+
+test("invalid PR pins fail usage validation before gh is called", () => {
+  const { cli, gh, sandbox, head } = reviewer("json");
+  const called = join(sandbox, "gh-called");
+  writeFileSync(gh, `#!/bin/sh
+touch ${JSON.stringify(called)}
+exit 1
+`);
+  for (const flag of ["--expect-base", "--expect-head"]) {
+    for (const invalid of [head.slice(0, 39), "g".repeat(40), head + "\n", "a".repeat(64)]) {
+      const result = cli("run", "--implementer", "qwen", "--pr", "7", flag, invalid);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(`Pass a full 40-character commit ID to ${flag}.`);
+    }
+    const withoutPr = cli("run", "--implementer", "qwen", flag, head);
+    expect(withoutPr.status).toBe(2);
+    expect(withoutPr.stderr).toContain(`Pass --pr N to use ${flag}.`);
+  }
+  expect(existsSync(called)).toBe(false);
+});
+
 function earlierRecord(head: string, findings: RecordFinding[], pr = 7): ReviewRecordV1 {
   return { v: 1, packet: { id: "c".repeat(64), subject: { head, pr } },
     reviewer: { id: "claude", modelFamily: "claude", started: "manual", sameFamilyFallback: false },

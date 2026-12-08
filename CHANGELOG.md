@@ -38,7 +38,7 @@ stop no longer counts heads whose blockers a person already settled.
 - `arev run --host pi` decodes only a literal `file://` `PI_CODING_AGENT_DIR`,
   as Pi does; `file:/path` is a relative path. The secret screen and a kept
   copy cover only Pi's answer text, without thinking blocks or tool-call
-  arguments, and the 4 MiB cap counts only that text; Pi's error text is
+  arguments, which no longer count toward the 4 MiB output cap; Pi's error text is
   screened whole and withheld when secret-shaped. A Pi refusal names its
   actual screening cause, and with
   `--keep-session` a failure points at `reviewer-response.md`, never the
@@ -62,8 +62,9 @@ The other core calls return what 1.3.0 returned. A range consumer that checks
 the contract major adds 2 to the majors it supports once it reads the round
 signal this way.
 
-agent-hub pins 0.22.0, which reads contract 1.3.0; raise it to 0.23.0 so the
-hub's gate and `arev gate` apply the same rules.
+agent-hub pins 0.22.0, which reads contract 1.3.0. Raise the pin to 0.23.0 and
+update its contract check to accept major 2 in the same change, so the hub's
+gate and `arev gate` apply the same rules.
 
 ## 0.22.0
 

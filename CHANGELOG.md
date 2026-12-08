@@ -13,8 +13,9 @@
 
 `CORE_CONTRACT` is now 2.0.0: `roundSignal` returns a lower
 `changesRequested`, and can return `stop: false`, for a ledger in which a
-head's blockers were all accepted or false_positive before the next record.
-The other core calls return what 1.3.0 returned. A range consumer that checks
+head's blockers were all accepted or false_positive before the next record,
+and `gateReport` then leaves out the review-stop item it built from that
+count. The other core calls return what 1.3.0 returned. A range consumer that checks
 the contract major adds 2 to the majors it supports once it reads the round
 signal this way.
 

@@ -14,7 +14,7 @@ import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
-const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again].";
+const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again] [--model ID].";
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const IDENTITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_KEYS = ["HOME", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TMPDIR"] as const;
@@ -32,6 +32,7 @@ function runOptions(args: readonly string[]) {
       options: {
         pr: { type: "string" }, host: { type: "string" }, implementer: { type: "string" },
         timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
+        model: { type: "string" },
       },
     });
   } catch { throw new PacketUsageError(RUN_USAGE); }
@@ -49,6 +50,13 @@ function runOptions(args: readonly string[]) {
   }
   if (values["keep-session"] && values.host !== "kimi") {
     throw new PacketUsageError("Pass --host kimi to use --keep-session.");
+  }
+  // Issue #207: Pi's model is the caller's to choose; the other hosts keep their config's model.
+  if (values.model !== undefined) {
+    if (values.host !== "pi") throw new PacketUsageError("Pass --host pi to use --model.");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(values.model) || secretShaped(values.model)) {
+      throw new PacketUsageError("--model takes a model id such as qwen-coder or provider/model: letters, digits, dots, colons, slashes, @, dashes or underscores.");
+    }
   }
   const timeout = Number(values.timeout ?? "30") * 60_000;
   if (!(timeout >= 1 && timeout <= 2_147_483_647)) {
@@ -503,7 +511,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   }
 
   const callerHome = process.env.HOME ?? homedir();
-  const model = modelOf(host, callerHome, homes);
+  const model = options.model ?? modelOf(host, callerHome, homes);
   const run: RunAttestation = {
     packetId: bundle.packet.id, host, model, implementer: options.implementer,
     sameFamilyFallback: host === options.implementer,

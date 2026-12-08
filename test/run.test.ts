@@ -1159,3 +1159,34 @@ test("arev run --host pi with an unknown model family records the model id as gi
   expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", modelFamily: "coding" } } });
 });
+
+test("arev run --host pi --model overrides Pi's settings, and no run file carries Pi's credential", () => {
+  const { cli, dir, home, out, argvFile, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  const agent = join(userHome, ".pi", "agent");
+  mkdirSync(agent, { recursive: true });
+  const canary = "pi-fixture-credential-" + "z".repeat(24);
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
+  writeFileSync(join(agent, "auth.json"), JSON.stringify({ local: { apiKey: canary } }));
+  writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { local: { apiKey: canary } } }));
+  const result = cli("run", "--host", "pi", "--model", "kimi-k2", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  expect(argv.slice(-2)).toEqual(["--model", "kimi-k2"]);
+  expect(argv).not.toContain("--agent-dir");
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({
+    record: { reviewer: { id: "pi", model: "kimi-k2", modelFamily: "moonshot" } } });
+  const files = (path: string): string[] => statSync(path).isDirectory()
+    ? readdirSync(path).flatMap(name => files(join(path, name))) : [path];
+  for (const file of files(out)) expect(readFileSync(file, "utf8")).not.toContain(canary);
+  expect(result.stdout + result.stderr).not.toContain(canary);
+});
+
+test("arev run --model is refused for a host other than pi and for a malformed id", () => {
+  const { cli, out } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  const other = cli("run", "--host", "codex", "--model", "gpt-5", "--implementer", "claude", "--out", out);
+  expect(other.status).toBe(2);
+  expect(other.stderr).toContain("Pass --host pi to use --model.");
+  const bad = cli("run", "--host", "pi", "--model", "a b", "--implementer", "claude", "--out", out);
+  expect(bad.status).toBe(2);
+  expect(bad.stderr).toContain("--model takes a model id");
+});

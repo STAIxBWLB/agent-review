@@ -195,7 +195,8 @@ the answer. A missing or invalid model or unreadable config yields `unknown`.
 Pi is an opt-in host: `--host pi` and `--hosts pi` accept it, but it is not in
 the default rotation. For Pi, arev reads `defaultModel` from
 `~/.pi/agent/settings.json` (`PI_CODING_AGENT_DIR` overrides the directory) and
-passes it with `--model`.
+passes it with `--model`. `arev run --host pi --model ID` overrides it; other
+hosts refuse `--model`.
 The command reads no repository and writes no ledger.
 
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can

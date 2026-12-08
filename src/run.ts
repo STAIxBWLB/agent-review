@@ -277,26 +277,78 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
  * message names the same provider and model pair. Unparseable lines and other events are skipped; a model or provider
  * that is not a plain id counts as none.
  */
-function piStream(events: string): { text?: string; model?: string; provider?: string } {
+/** Pi's error text as one bounded line, withheld when it is secret-shaped. */
+function piMessage(value: string): string {
+  const line = value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 300);
+  return secretShaped(line) ? "[withheld]" : line;
+}
+
+function piStream(events: string): { text?: string; model?: string; provider?: string; failed?: string } {
   const plain = (value: unknown): value is string => typeof value === "string"
     && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(value) && !secretShaped(value);
   const pairs = new Map<string, { model: string; provider: string }>();
-  let text: string | undefined;
+  let text: string | undefined, failed: string | undefined;
   for (const line of events.split("\n")) {
     if (!line.startsWith("{")) continue;
-    let event: { type?: unknown; message?: { role?: unknown; content?: unknown; model?: unknown; provider?: unknown } };
+    let event: { type?: unknown; message?: { role?: unknown; content?: unknown; model?: unknown; provider?: unknown;
+      stopReason?: unknown; errorMessage?: unknown } };
     try { event = JSON.parse(line); } catch { continue; }
     const message = event?.type === "message_end" ? event.message : undefined;
     if (!message || typeof message !== "object" || message.role !== "assistant") continue;
     const pair = { model: plain(message.model) ? message.model : "", provider: plain(message.provider) ? message.provider : "" };
     pairs.set(JSON.stringify(pair), pair);
+    failed = message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "length"
+      ? `${message.stopReason}${typeof message.errorMessage === "string" ? `: ${piMessage(message.errorMessage)}` : ""}` : undefined;
     text = Array.isArray(message.content)
       ? message.content.flatMap((part: unknown) => part && typeof part === "object" && (part as { type?: unknown }).type === "text"
         && typeof (part as { text?: unknown }).text === "string" ? [(part as { text: string }).text] : []).join("\n")
       : "";
   }
   const { model, provider } = pairs.size === 1 ? [...pairs.values()][0]! : { model: "", provider: "" };
-  return { ...(text === undefined ? {} : { text }), ...(model ? { model } : {}), ...(provider ? { provider } : {}) };
+  return { ...(text === undefined ? {} : { text }), ...(model ? { model } : {}), ...(provider ? { provider } : {}),
+    ...(failed === undefined ? {} : { failed }) };
+}
+
+const PI_KEPT_PREFIX = Buffer.from('{"type":"message_end"');
+
+/**
+ * Split Pi's stdout into lines and pass on only assistant `message_end` events. A line is dropped as soon as its start
+ * shows another event, so a large tool result is never buffered.
+ */
+function piLineFilter(keep: (line: Buffer) => void): { push(chunk: Buffer): void; end(): void } {
+  let parts: Buffer[] = [];
+  let length = 0;
+  let skipping = false;
+  const finish = () => {
+    if (!skipping && length > 0) {
+      const line = Buffer.concat(parts, length);
+      try {
+        const event = JSON.parse(line.toString("utf8")) as { type?: unknown; message?: { role?: unknown } };
+        if (event?.type === "message_end" && event.message?.role === "assistant") keep(Buffer.concat([line, Buffer.from("\n")]));
+      } catch { /* Not one event: nothing arev reads. */ }
+    }
+    parts = []; length = 0; skipping = false;
+  };
+  const add = (piece: Buffer) => {
+    if (skipping || piece.length === 0) return;
+    parts.push(piece); length += piece.length;
+    const head = Buffer.concat(parts, Math.min(length, PI_KEPT_PREFIX.length));
+    if (!PI_KEPT_PREFIX.subarray(0, head.length).equals(head)) skipping = true;
+    else if (length > MAX_OUTPUT) skipping = true;
+    if (skipping) { parts = []; length = 0; }
+  };
+  return {
+    push(chunk) {
+      let start = 0;
+      for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, start)) {
+        add(chunk.subarray(start, index));
+        finish();
+        start = index + 1;
+      }
+      add(chunk.subarray(start));
+    },
+    end: finish,
+  };
 }
 
 function runReviewer(
@@ -331,10 +383,14 @@ function runReviewer(
       total += chunk.length;
       if (total > MAX_OUTPUT) stop("the reviewer output exceeded 4 MiB");
     }
-    child.stdout?.on("data", chunk => capture(stdout, chunk));
+    // Pi's JSON stream repeats every file it reads in its tool events, so only the assistant message_end lines arev
+    // reads are kept as they arrive: the 4 MiB cap, the secret screen and any kept copy apply to those alone (#210).
+    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line)) : undefined;
+    child.stdout?.on("data", chunk => piLines ? piLines.push(chunk) : capture(stdout, chunk));
     child.stderr?.on("data", chunk => capture(stderr, chunk));
     child.on("error", () => stop("the reviewer executable could not be started"));
     child.on("close", code => {
+      piLines?.end();
       clearTimeout(timer);
       closeSync(stdout);
       closeSync(stderr);
@@ -653,6 +709,11 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
     if (streamRefusal !== undefined) throw streamRefusal;
     if (screening.refused.length) {
+      // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect.
+      if (host === "pi" && !options["keep-session"]) {
+        throw new Refusal(`Reviewer output was withheld (Pi's answer held a secret-shaped value)`,
+          "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers");
+      }
       throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
         `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);
     }
@@ -665,13 +726,16 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     const retry = hasStagedReport
       ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
       : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
+    // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
+    // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
+    const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
+    if (stream?.failed !== undefined) {
+      throw new Refusal(`Pi's final answer stopped (${stream.failed})`, "rerun arev run --host pi with a fresh --out directory");
+    }
     if (outcome.reason !== undefined || outcome.code !== 0) {
       throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
     }
-    if (host === "pi") {
-      // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
-      // the model it names becomes the attested model (issue #210).
-      const stream = piStream(piEvents ?? "");
+    if (stream !== undefined) {
       if (stream.text === undefined) {
         throw new Refusal("Pi's output has no final assistant message", "rerun arev run --host pi with a fresh --out directory");
       }

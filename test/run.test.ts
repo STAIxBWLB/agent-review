@@ -107,12 +107,28 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         event({ type: "message_end", message: { role: "user", content: "prompt", model: "user-side-model" } });
         writeSync(1, "not json\\n");
         event({ type: "tool_execution_end", result: { content: [{ type: "text", text: "tool output" }] } });
+        if (requested === "fixture-secret-tool") {
+          const canary = "ghp_" + "t".repeat(36);
+          event({ type: "tool_execution_end", result: { content: [{ type: "text", text: canary }] } });
+          event({ type: "message_end", message: { role: "toolResult", content: [{ type: "text", text: canary }] } });
+        }
+        if (requested === "fixture-big") {
+          const chunk = "x".repeat(1024 * 1024);
+          for (let index = 0; index < 6; index++) event({ type: "tool_execution_end", result: { content: [{ type: "text", text: chunk }] } });
+          event({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: chunk }] } });
+        }
+        if (requested.startsWith("fixture-stop-")) {
+          event({ type: "message_end", message: { role: "assistant", content: [], model: "qwen-coder",
+            stopReason: requested.slice("fixture-stop-".length), errorMessage: "provider said no" } });
+          return;
+        }
         if (requested === "fixture-no-answer") return;
         if (requested === "fixture-two") answer("Looking.", "kimi-k2", "moonshot");
         if (requested === "fixture-two-providers") answer("Looking.", "qwen-coder", "elsewhere");
         const model = requested === "fixture-silent" ? undefined
           : requested === "fixture-two" || requested === "fixture-two-providers" ? "qwen-coder"
-          : requested === "fixture-provider" ? "house-model" : requested;
+          : requested === "fixture-provider" ? "house-model"
+          : requested === "fixture-secret-tool" || requested === "fixture-big" ? "qwen-coder" : requested;
         answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
       });
     }
@@ -1319,4 +1335,37 @@ test("a dirty Pi run retains the checkout but removes the event stream without -
   rmSync(join(checkout, "changed-by-reviewer.txt"));
   git("worktree", "remove", checkout);
   rmSync(dirname(checkout), { recursive: true });
+});
+
+// Issue #210: only assistant message_end lines are kept, so tool output neither trips the screen nor the 4 MiB cap.
+test.each(["fixture-secret-tool", "fixture-big"])("arev run --host pi keeps only Pi's answers from the stream (%s)", (requested) => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", requested, "--keep-session", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "fixture/qwen-coder" } } });
+  const kept = readFileSync(join(out, "reviewer.stdout"), "utf8");
+  expect(kept).not.toContain("ghp_");
+  expect(kept).not.toContain("tool_execution_end");
+  expect(kept.length).toBeLessThan(64 * 1024);
+  const files = (path: string): string[] => statSync(path).isDirectory()
+    ? readdirSync(path).flatMap(name => files(join(path, name))) : [path];
+  for (const file of files(out)) expect(readFileSync(file, "utf8")).not.toContain("ghp_" + "t".repeat(36));
+});
+
+test.each(["error", "aborted", "length"])("arev run --host pi fails a final answer that stopped on %s and records nothing", (reason) => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", `fixture-stop-${reason}`, "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain(`Pi's final answer stopped (${reason}: provider said no)`);
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test("a secret-shaped value in Pi's answer refuses the run without naming a removed file", () => {
+  const { cli, dir, home, out } = reviewer("secret-stdout", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Pi's answer held a secret-shaped value");
+  expect(result.stderr).not.toContain("inspect the redacted output");
+  expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });

@@ -19,7 +19,9 @@
 - `arev run --host pi` reads Pi's `--mode json` stream: the record attests the
   `provider/model` Pi's answers name and its family, or `unknown` when they
   name none or several, and a stream with no final answer fails the run. The
-  stream is removed after the run unless `--keep-session` keeps it. A run attestation
+  stream is filtered to Pi's answers as it arrives and removed after the run
+  unless `--keep-session` keeps it; a final answer that stopped on an error
+  fails the run. A run attestation
   gains an optional `observedFamily`; existing attestations record as before
   (#210).
 

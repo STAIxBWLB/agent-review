@@ -409,10 +409,13 @@ staging at startup. The user's own Pi system prompts (`SYSTEM.md` and
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
 are the guard, as for Kimi. arev reads, writes and passes no Pi credential.
-Pi prints a JSON event stream: arev screens it as reviewer output, records the
-report from the text of the final assistant message, written to
-`reviewer-response.md`, and removes the stream unless `--keep-session` keeps it
-as `reviewer.stdout`. A stream with no final assistant message fails the run.
+Pi prints a JSON event stream. As it arrives, arev keeps only Pi's answers
+(assistant `message_end` events) and drops tool events and results, so the
+4 MiB output cap and the secret screen apply to the answers alone. It records
+the report from the text of the final answer, written to
+`reviewer-response.md`, and removes the kept answers unless `--keep-session`
+keeps them as `reviewer.stdout`. A stream with no final answer, or one whose
+final answer stopped on `error`, `aborted` or `length`, fails the run.
 When every assistant message names the same provider and model, the record's
 `reviewer.model` is `provider/model` and `reviewer.modelFamily` its family
 (from the model id, else from the provider, else that id as given). When they

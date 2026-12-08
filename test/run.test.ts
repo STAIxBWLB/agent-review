@@ -126,6 +126,11 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
             stopReason: requested.slice("fixture-stop-".length), errorMessage: "provider said no" } });
           return;
         }
+        if (requested === "fixture-secret-meta") {
+          // An earlier failed attempt whose error text is secret-shaped, before a clean final answer.
+          event({ type: "message_end", message: { role: "assistant", content: [], model: "qwen-coder", provider: "fixture",
+            stopReason: "error", errorMessage: "ghp_" + "m".repeat(36) } });
+        }
         if (requested === "fixture-no-answer") return;
         if (requested === "fixture-oversized") {
           answer(said.join("\\n"), "qwen-coder", "fixture");
@@ -137,7 +142,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         const model = requested === "fixture-silent" ? undefined
           : requested === "fixture-two" || requested === "fixture-two-providers" ? "qwen-coder"
           : requested === "fixture-provider" ? "house-model"
-          : requested === "fixture-secret-tool" || requested === "fixture-big" || requested === "fixture-secret-thinking" ? "qwen-coder" : requested;
+          : requested === "fixture-secret-tool" || requested === "fixture-big" || requested === "fixture-secret-thinking"
+          || requested === "fixture-secret-meta" ? "qwen-coder" : requested;
         answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
       });
     }
@@ -1433,4 +1439,21 @@ test("a single-slash file: PI_CODING_AGENT_DIR is a relative path, as Pi reads i
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("The PI_CODING_AGENT_DIR directory is inside the source worktree");
   expect(existsSync(argvFile)).toBe(false);
+});
+
+test("a secret-shaped error text in an earlier Pi attempt is withheld, and a clean final answer records", () => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-secret-meta", "--keep-session", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "fixture/qwen-coder" } } });
+  expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain("[withheld]");
+  for (const name of readdirSync(out)) expect(readFileSync(join(out, name), "utf8")).not.toContain("ghp_" + "m".repeat(36));
+});
+
+test("a single-slash file: PI_CODING_AGENT_DIR outside the worktree is forwarded as the path Pi reads", () => {
+  const { cli, dir, out, hostHomesFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "file:/../../arev-pi-agent-fixture" });
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  // Relative to the caller's cwd: <repo>/file:/../../arev-pi-agent-fixture is the repo's sibling.
+  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: join(dirname(dir), "arev-pi-agent-fixture") });
 });

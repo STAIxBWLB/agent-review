@@ -326,9 +326,13 @@ function piAnswerLine(message: Record<string, unknown>): Buffer {
       && typeof (part as { text?: unknown }).text === "string").map((part: unknown) => ({ type: "text", text: (part as { text: string }).text }))
     : [];
   const kept: Record<string, unknown> = { role: "assistant", content };
-  for (const key of ["model", "provider", "stopReason", "errorMessage"]) {
-    if (typeof message[key] === "string") kept[key] = message[key];
+  // Metadata is kept only as plain ids, and Pi's error text only as its withheld-if-secret line, so a secret-shaped
+  // value outside the answer text never reaches the screen or a kept copy.
+  for (const key of ["model", "provider", "stopReason"]) {
+    const value = message[key];
+    if (typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(value) && !secretShaped(value)) kept[key] = value;
   }
+  if (typeof message.errorMessage === "string") kept.errorMessage = piMessage(message.errorMessage);
   return Buffer.from(JSON.stringify({ type: "message_end", message: kept }) + "\n");
 }
 
@@ -729,8 +733,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
       // answer only when a redaction in it is the cause; any other entry is named as the screen reported it (#211).
       if (host === "pi" && !options["keep-session"]) {
-        const failed = /: (removed after screening failed|could not be screened or removed)$/;
-        const answerOnly = screening.refused.every(entry => entry.startsWith(`${STDOUT_FILE}: `) && !failed.test(entry));
+        const answerOnly = screening.refused.every(entry => /^reviewer\.stdout: [0-9]+ redacted line\(s\)$/.test(entry));
         throw new Refusal(`Reviewer output was withheld (${answerOnly ? "Pi's answer held a secret-shaped value" : screening.refused.join(", ")})`,
           "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers");
       }

@@ -102,7 +102,12 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         const event = value => writeSync(1, JSON.stringify(value) + "\\n");
         const requested = process.argv.includes("--model") ? process.argv[process.argv.indexOf("--model") + 1] : "qwen-coder";
         const answer = (text, model, provider) => event({ type: "message_end", message: { role: "assistant",
-          content: [{ type: "thinking", thinking: "fixture" }, { type: "text", text }],
+          content: [
+            { type: "thinking", thinking: requested === "fixture-secret-thinking" ? "ghp_" + "k".repeat(36)
+              : requested === "fixture-big-thinking" ? "z".repeat(6 * 1024 * 1024) : "fixture" },
+            ...(requested === "fixture-secret-thinking" ? [{ type: "toolCall", id: "t1", name: "grep",
+              arguments: { pattern: "ghp_" + "k".repeat(36) } }] : []),
+            { type: "text", text }],
           ...(model === undefined ? {} : { model }), ...(provider === undefined ? {} : { provider }) } });
         event({ type: "message_end", message: { role: "user", content: "prompt", model: "user-side-model" } });
         writeSync(1, "not json\\n");
@@ -118,9 +123,18 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           event({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: chunk }] } });
         }
         if (requested.startsWith("fixture-stop-")) {
+          // The long error text puts a credentialed URL across the 300-character cut, so only the password survives it.
+          const url = "https://user:hunter2secretpass";
+          const long = requested === "fixture-stop-long";
           event({ type: "message_end", message: { role: "assistant", content: [], model: "qwen-coder",
-            stopReason: requested.slice("fixture-stop-".length), errorMessage: "provider said no" } });
+            stopReason: long ? "error" : requested.slice("fixture-stop-".length),
+            errorMessage: long ? "a".repeat(300 - url.length - 1) + " " + url + "@db.example.com/x" : "provider said no" } });
           return;
+        }
+        if (requested === "fixture-secret-meta") {
+          // An earlier failed attempt whose error text is secret-shaped, before a clean final answer.
+          event({ type: "message_end", message: { role: "assistant", content: [], model: "qwen-coder", provider: "fixture",
+            stopReason: "error", errorMessage: "ghp_" + "m".repeat(36) } });
         }
         if (requested === "fixture-no-answer") return;
         if (requested === "fixture-oversized") {
@@ -133,7 +147,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         const model = requested === "fixture-silent" ? undefined
           : requested === "fixture-two" || requested === "fixture-two-providers" ? "qwen-coder"
           : requested === "fixture-provider" ? "house-model"
-          : requested === "fixture-secret-tool" || requested === "fixture-big" ? "qwen-coder" : requested;
+          : requested === "fixture-secret-tool" || requested === "fixture-big" || requested === "fixture-secret-thinking"
+          || requested === "fixture-secret-meta" || requested === "fixture-big-thinking" ? "qwen-coder" : requested;
         answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
       });
     }
@@ -1379,7 +1394,7 @@ test("an oversized final Pi answer fails the run instead of recording an earlier
   const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
   const result = cli("run", "--host", "pi", "--model", "fixture-oversized", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("Pi's answer exceeded 4 MiB");
+  expect(result.stderr).toContain("the reviewer output exceeded 4 MiB");
   expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });
@@ -1392,4 +1407,73 @@ test("a failed Pi exit gives a fresh-output rerun step, not the removed stream",
   expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
   expect(result.stderr).not.toContain("reviewer.stdout");
   expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
+});
+
+// Issue #211.
+test("a secret-shaped value only in Pi's thinking or tool-call arguments is dropped, and the run records", () => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-secret-thinking", "--keep-session", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi" } } });
+  const kept = readFileSync(join(out, "reviewer.stdout"), "utf8");
+  expect(kept).not.toContain("thinking");
+  expect(kept).not.toContain("toolCall");
+  for (const name of readdirSync(out)) expect(readFileSync(join(out, name), "utf8")).not.toContain("ghp_" + "k".repeat(36));
+});
+
+test("a --keep-session Pi run with an unparseable answer names reviewer-response.md, not the event stream", () => {
+  const { cli, out } = reviewer("invalid", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--keep-session", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("reviewer-response.md");
+  expect(result.stderr).not.toContain("reviewer.stdout");
+});
+
+test("a Pi screening failure that is not a redaction names its cause, not a secret in the answer", () => {
+  const { cli, out } = reviewer("unreadable-stderr", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("reviewer.stderr: removed after screening failed");
+  expect(result.stderr).not.toContain("Pi's answer held a secret-shaped value");
+});
+
+test("a single-slash file: PI_CODING_AGENT_DIR is a relative path, as Pi reads it", () => {
+  const { cli, out, argvFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "file:/var/tmp/pi-agent" });
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  // Relative to the caller's cwd, which is the reviewed repository here, so it is refused as inside the worktree.
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("The PI_CODING_AGENT_DIR directory is inside the source worktree");
+  expect(existsSync(argvFile)).toBe(false);
+});
+
+test("a secret-shaped error text in an earlier Pi attempt is withheld, and a clean final answer records", () => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-secret-meta", "--keep-session", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "fixture/qwen-coder" } } });
+  expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain("[withheld]");
+  for (const name of readdirSync(out)) expect(readFileSync(join(out, name), "utf8")).not.toContain("ghp_" + "m".repeat(36));
+});
+
+test("a single-slash file: PI_CODING_AGENT_DIR outside the worktree is forwarded as the path Pi reads", () => {
+  const { cli, dir, out, hostHomesFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "file:/../../arev-pi-agent-fixture" });
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  // Relative to the caller's cwd: <repo>/file:/../../arev-pi-agent-fixture is the repo's sibling.
+  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: join(realpathSync(dirname(dir)), "arev-pi-agent-fixture") });
+});
+
+test("a small Pi answer with more than 4 MiB of thinking records: the cap applies to the reduced answer", () => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-big-thinking", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "fixture/qwen-coder" } } });
+});
+
+test("a Pi error text is screened whole before it is cut, so a credential across the cut is withheld", () => {
+  const { cli, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-stop-long", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Pi's final answer stopped (error: [withheld])");
+  expect(result.stderr).not.toContain("hunter2secretpass");
 });

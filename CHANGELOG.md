@@ -30,6 +30,13 @@
   replay. A known reviewer family against an unknown implementer family still
   passes. Model family names now ignore a version number, so `qwen3-coder` maps
   to `alibaba` and `gpt5` to `openai` (#209).
+- `arev run --host pi` decodes only a literal `file://` `PI_CODING_AGENT_DIR`,
+  as Pi does; `file:/path` is a relative path. The secret screen and a kept
+  copy cover only Pi's answer text, without thinking blocks or tool-call
+  arguments. A Pi refusal names its actual screening cause, and with
+  `--keep-session` a failure points at `reviewer-response.md`, never the
+  event stream. The README notes that Pi may migrate its own profile at
+  startup (#211).
 
 ### Upgrade
 

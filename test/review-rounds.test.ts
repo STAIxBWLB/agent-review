@@ -112,6 +112,9 @@ test("#205 AC2: an unresolved or fixed blocker still counts", () => {
   expect(roundSignal(fixed, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
   const otherPr = [rec("1", ["bugs:a"]), resolve("9", "bugs:a", "accepted", 8), rec("2", ["bugs:c"])];
   expect(roundSignal(otherPr, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
+  // The last resolve of a blocker counts: accepted, then fixed, is not settled.
+  const reopened = [rec("1", ["bugs:a"]), resolve("1", "bugs:a", "accepted"), resolve("1", "bugs:a", "fixed"), rec("2", ["bugs:c"])];
+  expect(roundSignal(reopened, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
   // A resolve scoped to another PR does not settle a blocker on a shared head and id.
   const sharedHead = [rec("1", ["bugs:a"]), resolve("1", "bugs:a", "accepted", 8), rec("2", ["bugs:c"])];
   expect(roundSignal(sharedHead, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });

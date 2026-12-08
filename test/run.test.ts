@@ -1304,6 +1304,8 @@ test("arev run --host pi attests unknown when Pi's answers name no model or seve
     ["fixture-two-providers", "unknown", "pi"],
     ["fixture-provider", "openai/house-model", "openai"],
     ["glm-5", "fixture/glm-5", "fixture/glm-5"],
+    // A namespaced model id reads its family after the last slash.
+    ["anthropic/claude-sonnet-4", "fixture/anthropic/claude-sonnet-4", "anthropic"],
   ] as const) {
     const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
     const result = cli("run", "--host", "pi", "--model", requested, "--implementer", "claude", "--out", out);

@@ -732,8 +732,10 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
     // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
     const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
+    // When arev stopped Pi itself (timeout, output cap), that is the cause, not the answer Pi left unfinished.
+    if (outcome.reason !== undefined) throw new Refusal(outcome.reason, retry);
     if (stream?.failed !== undefined) {
-      throw new Refusal(`Pi's final answer stopped (${stream.failed})`, "rerun arev run --host pi with a fresh --out directory");
+      throw new Refusal(`Pi's final answer stopped (${stream.failed})`, retry);
     }
     if (outcome.reason !== undefined || outcome.code !== 0) {
       throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
@@ -748,7 +750,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
         // A short model id can name different models at different providers, so the attested id carries the provider.
         const id = stream.provider === undefined ? stream.model : `${stream.provider}/${stream.model}`;
         run.model = id;
-        run.observedFamily = modelFamily(stream.model) ?? (stream.provider === undefined ? undefined : modelFamily(stream.provider)) ?? id;
+        // A namespaced id such as anthropic/claude-sonnet-4 names its family after the last slash.
+        const name = stream.model.slice(stream.model.lastIndexOf("/") + 1);
+        run.observedFamily = modelFamily(name) ?? (stream.provider === undefined ? undefined : modelFamily(stream.provider)) ?? id;
       }
     }
     const stat = lstatSync(file);

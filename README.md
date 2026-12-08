@@ -381,6 +381,13 @@ and environment key names used by the shared server.
 
 ## Running a review
 
+With `--pr N`, pass `--expect-base OID` and `--expect-head OID` to pin the
+PR target and head commits. Each flag accepts a full 40-character Git commit
+ID. If either supplied ID differs from the resolved PR metadata, the run
+reports the expected and actual IDs before building a packet or starting a
+reviewer. With both IDs pinned, the packet uses the diff from their merge
+base to the pinned head.
+
 Run `arev run --pr N --implementer ID` to select a reviewer, export the packet
 and contract, and review a detached worktree. The reviewer and its scoped MCP
 server start outside that worktree, and the reviewer gets its path for reading.

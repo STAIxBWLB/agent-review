@@ -8,6 +8,10 @@
   the Claude prompt says why `arev_record` is allowed in plan mode.
   [Issue #219](https://github.com/STAIxBWLB/agent-review/issues/219)
 
+- Add `arev run --expect-base` and `--expect-head` for PR reviews. A mismatch
+  refuses the run before packet creation, ledger writes or reviewer startup.
+  [Issue #217](https://github.com/STAIxBWLB/agent-review/issues/217)
+
 ## 0.23.0
 
 Pi can review as an opt-in host and its record names the model it used, the

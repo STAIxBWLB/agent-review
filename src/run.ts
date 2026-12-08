@@ -4,18 +4,18 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
+import { commands } from "./commands-table.ts";
 import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
-import { buildPacket, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
+import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
 import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
-const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again] [--model ID].";
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const IDENTITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_KEYS = ["HOME", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TMPDIR"] as const;
@@ -31,12 +31,13 @@ function runOptions(args: readonly string[]) {
     parsed = parseArgs({
       args: [...args], tokens: true,
       options: {
-        pr: { type: "string" }, host: { type: "string" }, implementer: { type: "string" },
+        pr: { type: "string" }, "expect-base": { type: "string" }, "expect-head": { type: "string" },
+        host: { type: "string" }, implementer: { type: "string" },
         timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
         model: { type: "string" },
       },
     });
-  } catch { throw new PacketUsageError(RUN_USAGE); }
+  } catch { throw new PacketUsageError(`Run arev ${commands.find(command => command.name === "run")!.syntax}.`); }
   const { values, tokens } = parsed;
   const names = tokens.filter(token => token.kind === "option").map(token => token.name);
   if (new Set(names).size !== names.length) throw new PacketUsageError("Pass each arev run option once.");
@@ -45,6 +46,14 @@ function runOptions(args: readonly string[]) {
   }
   if (values.pr !== undefined && (!PR_NUMBER.test(values.pr) || !Number.isSafeInteger(Number(values.pr)))) {
     throw new PacketUsageError("Pass a positive pull request number to --pr.");
+  }
+  for (const flag of ["expect-base", "expect-head"] as const) {
+    const oid = values[flag];
+    if (oid === undefined) continue;
+    if (values.pr === undefined) throw new PacketUsageError(`Pass --pr N to use --${flag}.`);
+    if (!isPrPin(oid)) {
+      throw new PacketUsageError(`Pass a full 40-character commit ID to --${flag}.`);
+    }
   }
   if (values.host !== undefined && !KNOWN_HOSTS.includes(values.host)) {
     throw new PacketUsageError(`Pass one of ${KNOWN_HOSTS.join(", ")} to --host.`);
@@ -68,8 +77,11 @@ function runOptions(args: readonly string[]) {
   return { ...values, implementer: values.implementer, timeout };
 }
 
-function requestFor(root: string, pr?: string): PacketRequest {
-  if (pr !== undefined) return { kind: "pr", number: pr };
+function requestFor(root: string, options: ReturnType<typeof runOptions>): PacketRequest {
+  if (options.pr !== undefined) {
+    return { kind: "pr", number: options.pr,
+      expectBase: options["expect-base"], expectHead: options["expect-head"] };
+  }
   const base = ["origin/HEAD", "origin/main", "origin/master"].find(ref =>
     reviewGit(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).status === 0);
   if (!base) throw new Refusal("No origin default branch is available for a range review",
@@ -573,7 +585,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   const options = runOptions(args);
   const root = repositoryRoot(cwd);
   let ci: PrCiSnapshot | undefined;
-  const bundle = buildPacket(root, requestFor(root, options.pr), { onPrCi: snapshot => { ci = snapshot; } });
+  const bundle = buildPacket(root, requestFor(root, options), { onPrCi: snapshot => { ci = snapshot; } });
   const { head, pr } = bundle.packet.subject;
   const settings = packetSettings(root, bundle);
   const events = readLedger(root);

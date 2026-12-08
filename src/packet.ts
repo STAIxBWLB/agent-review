@@ -45,7 +45,7 @@ export type PacketRequest =
   | { kind: "commit"; commit: string }
   | { kind: "workspace" }
   | { kind: "files"; paths: readonly string[] }
-  | { kind: "pr"; number: string };
+  | { kind: "pr"; number: string; expectBase?: string; expectHead?: string };
 
 export interface PacketSubject {
   kind: "range" | "commit" | "workspace" | "files" | "file-set";
@@ -201,9 +201,16 @@ export function validPrBaseRef(cwd: string, value: unknown): value is string {
   return result.status === 0 && result.stdout.replace(/\r?\n$/, "") === value;
 }
 
-function prRefs(cwd: string, number: string, onPrCi?: PacketBuildOptions["onPrCi"]): { base: string; head: string; baseRef?: string; contract: ContractArtifact } {
+export function isPrPin(value: string): boolean {
+  return value.length === 40 && /^[a-f0-9]+$/i.test(value);
+}
+
+function prRefs(cwd: string, { number, expectBase, expectHead }: Extract<PacketRequest, { kind: "pr" }>, onPrCi?: PacketBuildOptions["onPrCi"]): { base: string; head: string; baseRef?: string; contract: ContractArtifact } {
   if (!/^[1-9][0-9]*$/.test(number) || !Number.isSafeInteger(Number(number))) {
     throw new Error("Invalid PR number. Pass a positive integer to --pr.");
+  }
+  if ((expectBase !== undefined && !isPrPin(expectBase)) || (expectHead !== undefined && !isPrPin(expectHead))) {
+    throw new Error("PR pins require full 40-character commit IDs.");
   }
   // Both the PR and its local issue references belong to the repository the ledger is keyed to.
   const repository = githubRepository(cwd);
@@ -217,6 +224,13 @@ function prRefs(cwd: string, number: string, onPrCi?: PacketBuildOptions["onPrCi
   if (typeof baseRefOid !== "string" || !FULL_OID.test(baseRefOid) ||
       typeof headRefOid !== "string" || !FULL_OID.test(headRefOid)) {
     throw new Error("PR metadata lacks full commit IDs. Check the PR in gh and retry.");
+  }
+
+  if (expectBase !== undefined && expectBase.toLowerCase() !== baseRefOid) {
+    throw new Error(`PR base mismatch (expected ${expectBase}, got ${baseRefOid}).`);
+  }
+  if (expectHead !== undefined && expectHead.toLowerCase() !== headRefOid) {
+    throw new Error(`PR head mismatch (expected ${expectHead}, got ${headRefOid}).`);
   }
 
   if (baseRefName !== undefined && !validPrBaseRef(cwd, baseRefName)) {
@@ -703,7 +717,7 @@ export function buildPacket(cwd: string, request: PacketRequest, options: Packet
   let subject: PacketSubject;
   if (request.kind === "pr") {
     if (options.contractFile !== undefined) throw new Error("Use --contract FILE without --pr.");
-    const pr = prRefs(root, request.number, options.onPrCi);
+    const pr = prRefs(root, request, options.onPrCi);
     contract = pr.contract;
     subject = resolveSubject(root, { kind: "range", base: pr.base, head: pr.head, pr: Number(request.number), baseRef: pr.baseRef });
   } else {

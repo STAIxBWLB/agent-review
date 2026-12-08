@@ -279,8 +279,9 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
  */
 /** Pi's error text as one bounded line, withheld when it is secret-shaped. */
 function piMessage(value: string): string {
-  const line = value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 300);
-  return secretShaped(line) ? "[withheld]" : line;
+  // Screen the whole value before cutting it: a cut can drop the part that makes a credential recognizable.
+  const clean = value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim();
+  return secretShaped(clean) ? "[withheld]" : clean.slice(0, 300);
 }
 
 function piStream(events: string): { text?: string; model?: string; provider?: string; failed?: string } {

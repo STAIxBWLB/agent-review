@@ -123,8 +123,12 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           event({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: chunk }] } });
         }
         if (requested.startsWith("fixture-stop-")) {
+          // The long error text puts a credentialed URL across the 300-character cut, so only the password survives it.
+          const url = "https://user:hunter2secretpass";
+          const long = requested === "fixture-stop-long";
           event({ type: "message_end", message: { role: "assistant", content: [], model: "qwen-coder",
-            stopReason: requested.slice("fixture-stop-".length), errorMessage: "provider said no" } });
+            stopReason: long ? "error" : requested.slice("fixture-stop-".length),
+            errorMessage: long ? "a".repeat(300 - url.length - 1) + " " + url + "@db.example.com/x" : "provider said no" } });
           return;
         }
         if (requested === "fixture-secret-meta") {
@@ -1464,4 +1468,12 @@ test("a small Pi answer with more than 4 MiB of thinking records: the cap applie
   const result = cli("run", "--host", "pi", "--model", "fixture-big-thinking", "--implementer", "claude", "--out", out);
   expect(result.status, result.stderr).toBe(0);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "fixture/qwen-coder" } } });
+});
+
+test("a Pi error text is screened whole before it is cut, so a credential across the cut is withheld", () => {
+  const { cli, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-stop-long", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Pi's final answer stopped (error: [withheld])");
+  expect(result.stderr).not.toContain("hunter2secretpass");
 });

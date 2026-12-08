@@ -49,8 +49,8 @@ function runOptions(args: readonly string[]) {
   if (values.host !== undefined && !KNOWN_HOSTS.includes(values.host)) {
     throw new PacketUsageError(`Pass one of ${KNOWN_HOSTS.join(", ")} to --host.`);
   }
-  if (values["keep-session"] && values.host !== "kimi") {
-    throw new PacketUsageError("Pass --host kimi to use --keep-session.");
+  if (values["keep-session"] && values.host !== "kimi" && values.host !== "pi") {
+    throw new PacketUsageError("Pass --host kimi or --host pi to use --keep-session.");
   }
   // Issue #207: Pi's model is the caller's to choose; the other hosts keep their config's model.
   if (values.model !== undefined) {
@@ -274,31 +274,28 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
 
 /**
  * Pi's `--mode json` stream: the text of the final assistant message, and the model and provider when every assistant
- * message names the same one. Unparseable lines and other events are skipped; a model or provider that is not a plain
- * id counts as none.
+ * message names the same provider and model pair. Unparseable lines and other events are skipped; a model or provider
+ * that is not a plain id counts as none.
  */
-function piStream(file: string): { text?: string; model?: string; provider?: string } {
-  const stat = lstatSync(file);
-  if (!stat.isFile() || stat.size > MAX_OUTPUT) return {};
+function piStream(events: string): { text?: string; model?: string; provider?: string } {
   const plain = (value: unknown): value is string => typeof value === "string"
     && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(value) && !secretShaped(value);
-  const models = new Set<string>(), providers = new Set<string>();
+  const pairs = new Map<string, { model: string; provider: string }>();
   let text: string | undefined;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of events.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event: { type?: unknown; message?: { role?: unknown; content?: unknown; model?: unknown; provider?: unknown } };
     try { event = JSON.parse(line); } catch { continue; }
     const message = event?.type === "message_end" ? event.message : undefined;
     if (!message || typeof message !== "object" || message.role !== "assistant") continue;
-    models.add(plain(message.model) ? message.model : "");
-    providers.add(plain(message.provider) ? message.provider : "");
+    const pair = { model: plain(message.model) ? message.model : "", provider: plain(message.provider) ? message.provider : "" };
+    pairs.set(JSON.stringify(pair), pair);
     text = Array.isArray(message.content)
       ? message.content.flatMap((part: unknown) => part && typeof part === "object" && (part as { type?: unknown }).type === "text"
         && typeof (part as { text?: unknown }).text === "string" ? [(part as { text: string }).text] : []).join("\n")
       : "";
   }
-  const [model] = models.size === 1 ? [...models] : [""];
-  const [provider] = providers.size === 1 ? [...providers] : [""];
+  const { model, provider } = pairs.size === 1 ? [...pairs.values()][0]! : { model: "", provider: "" };
   return { ...(text === undefined ? {} : { text }), ...(model ? { model } : {}), ...(provider ? { provider } : {}) };
 }
 
@@ -636,6 +633,17 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     // The warning prints before the refusal check because the stderr redaction happened either way, and it names no
     // part of the redacted line: the kept file already holds the marker in its place.
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
+    // Pi's stdout is its whole JSON event stream, tool results included: it is read once, screened, and removed unless
+    // --keep-session asks to keep it (issue #210).
+    let piEvents: string | undefined;
+    if (host === "pi") {
+      const streamFile = join(out, STDOUT_FILE);
+      try {
+        const stat = lstatSync(streamFile);
+        piEvents = stat.isFile() && stat.size <= MAX_OUTPUT ? readFileSync(streamFile, "utf8") : "";
+      } catch { piEvents = ""; }
+      if (!options["keep-session"]) rmSync(streamFile, { force: true });
+    }
     if (screening.refused.length) {
       throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
         `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);
@@ -655,13 +663,17 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     if (host === "pi") {
       // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
       // the model it names becomes the attested model (issue #210).
-      const stream = piStream(stdout);
-      if (stream.text === undefined) throw new Refusal("Pi's output has no final assistant message", retry);
+      const stream = piStream(piEvents ?? "");
+      if (stream.text === undefined) {
+        throw new Refusal("Pi's output has no final assistant message", "rerun arev run --host pi with a fresh --out directory");
+      }
       writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
       file = response;
       if (stream.model !== undefined) {
-        run.model = stream.model;
-        run.observedFamily = modelFamily(stream.model) ?? (stream.provider === undefined ? undefined : modelFamily(stream.provider)) ?? stream.model;
+        // A short model id can name different models at different providers, so the attested id carries the provider.
+        const id = stream.provider === undefined ? stream.model : `${stream.provider}/${stream.model}`;
+        run.model = id;
+        run.observedFamily = modelFamily(stream.model) ?? (stream.provider === undefined ? undefined : modelFamily(stream.provider)) ?? id;
       }
     }
     const stat = lstatSync(file);

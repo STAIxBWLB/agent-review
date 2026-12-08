@@ -19,7 +19,7 @@ bun add -g @staix/agent-review
 - `arev rules`: Read the rules that apply to paths
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
-- `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session
+- `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session or Pi event stream
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
@@ -409,14 +409,15 @@ staging at startup. The user's own Pi system prompts (`SYSTEM.md` and
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
 are the guard, as for Kimi. arev reads, writes and passes no Pi credential.
-Pi prints a JSON event stream: arev screens it as reviewer output, keeps it as
-`reviewer.stdout`, and records the report from the text of the final assistant
-message, written to `reviewer-response.md`. A stream with no final assistant
-message fails the run. When every assistant message names the same model, the
-record's `reviewer.model` is that model and `reviewer.modelFamily` its family
-(from the model id, else from the provider, else the model id as given). When
-they name none or several, the model is `unknown` and the family is `pi`, which
-the gate treats as an unknown family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
+Pi prints a JSON event stream: arev screens it as reviewer output, records the
+report from the text of the final assistant message, written to
+`reviewer-response.md`, and removes the stream unless `--keep-session` keeps it
+as `reviewer.stdout`. A stream with no final assistant message fails the run.
+When every assistant message names the same provider and model, the record's
+`reviewer.model` is `provider/model` and `reviewer.modelFamily` its family
+(from the model id, else from the provider, else that id as given). When they
+name none or several, the model is `unknown` and the family is `pi`, which the
+gate treats as an unknown family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
 reviewed worktree. It may start with `~` or be a `file:` URL, which arev
 expands as Pi does. When it is unset, arev still refuses a run whose default
 `~/.pi/agent` resolves inside the reviewed worktree.

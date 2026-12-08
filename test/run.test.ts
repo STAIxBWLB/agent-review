@@ -109,7 +109,9 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         event({ type: "tool_execution_end", result: { content: [{ type: "text", text: "tool output" }] } });
         if (requested === "fixture-no-answer") return;
         if (requested === "fixture-two") answer("Looking.", "kimi-k2", "moonshot");
-        const model = requested === "fixture-silent" ? undefined : requested === "fixture-two" ? "qwen-coder"
+        if (requested === "fixture-two-providers") answer("Looking.", "qwen-coder", "elsewhere");
+        const model = requested === "fixture-silent" ? undefined
+          : requested === "fixture-two" || requested === "fixture-two-providers" ? "qwen-coder"
           : requested === "fixture-provider" ? "house-model" : requested;
         answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
       });
@@ -780,7 +782,7 @@ test("--keep-session is a usage error without an explicit Kimi host", () => {
   for (const host of [[], ["--host", "codex"]]) {
     const result = cli("run", ...host, "--keep-session", "--implementer", "qwen", "--out", out);
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain("Pass --host kimi to use --keep-session.");
+    expect(result.stderr).toContain("Pass --host kimi or --host pi to use --keep-session.");
   }
   expect(existsSync(out)).toBe(false);
 });
@@ -1168,11 +1170,11 @@ test("arev run --host pi builds the read-only argv, attaches no MCP and records 
   expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
   for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
-    record: { reviewer: { id: "pi", modelFamily: "alibaba", model: "qwen-coder", started: "run", implementer: "claude" } },
+    record: { reviewer: { id: "pi", modelFamily: "alibaba", model: "fixture/qwen-coder", started: "run", implementer: "claude" } },
   });
-  // The report is the final answer's text; the stream with its tool output is kept only as the screened reviewer.stdout.
+  // The report is the final answer's text; the event stream, tool output included, is not kept by default.
   expect(readFileSync(join(out, "reviewer-response.md"), "utf8")).not.toContain("tool output");
-  expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain('"message_end"');
+  expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
 });
 
 test("arev run --host pi attests the model Pi's stream names, never Pi's settings", () => {
@@ -1181,7 +1183,7 @@ test("arev run --host pi attests the model Pi's stream names, never Pi's setting
   writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "coding" }));
   expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
   const piReviewer = (readLedger(dir, { home }).at(-1) as { record: { reviewer: { id: string; model: string; modelFamily: string } } }).record.reviewer;
-  expect(piReviewer).toMatchObject({ id: "pi", model: "qwen-coder", modelFamily: "alibaba" });
+  expect(piReviewer).toMatchObject({ id: "pi", model: "fixture/qwen-coder", modelFamily: "alibaba" });
   // Issue #210: the observed family makes a qwen implementer a same-family pairing for the gate.
   expect(sameFamilyRule(piReviewer, "qwen")).toBe("same-family");
   expect(sameFamilyRule(piReviewer, "claude")).toBeUndefined();
@@ -1201,7 +1203,7 @@ test("arev run --host pi --model overrides Pi's settings, and no run file carrie
   expect(argv.slice(-2)).toEqual(["--model", "kimi-k2"]);
   expect(argv).not.toContain("--agent-dir");
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({
-    record: { reviewer: { id: "pi", model: "kimi-k2", modelFamily: "moonshot" } } });
+    record: { reviewer: { id: "pi", model: "fixture/kimi-k2", modelFamily: "moonshot" } } });
   const files = (path: string): string[] => statSync(path).isDirectory()
     ? readdirSync(path).flatMap(name => files(join(path, name))) : [path];
   for (const file of files(out)) expect(readFileSync(file, "utf8")).not.toContain(canary);
@@ -1277,8 +1279,10 @@ test("arev run --host pi attests unknown when Pi's answers name no model or seve
   for (const [requested, model, modelFamily] of [
     ["fixture-silent", "unknown", "pi"],
     ["fixture-two", "unknown", "pi"],
-    ["fixture-provider", "house-model", "openai"],
-    ["glm-5", "glm-5", "glm-5"],
+    // One short id at two providers is two models, so it attests none.
+    ["fixture-two-providers", "unknown", "pi"],
+    ["fixture-provider", "openai/house-model", "openai"],
+    ["glm-5", "fixture/glm-5", "fixture/glm-5"],
   ] as const) {
     const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
     const result = cli("run", "--host", "pi", "--model", requested, "--implementer", "claude", "--out", out);
@@ -1292,5 +1296,14 @@ test("arev run --host pi fails a stream with no final assistant message and reco
   const result = cli("run", "--host", "pi", "--model", "fixture-no-answer", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Pi's output has no final assistant message");
+  expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
+  expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test("arev run --host pi --keep-session keeps the screened event stream", () => {
+  const { cli, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--keep-session", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain('"message_end"');
 });

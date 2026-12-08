@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1156,7 +1157,11 @@ test("arev run --host pi attests no model from Pi's settings", () => {
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
   writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "coding" }));
   expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
-  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "unknown", modelFamily: "unknown" } } });
+  const piReviewer = (readLedger(dir, { home }).at(-1) as { record: { reviewer: { id: string; model: string; modelFamily: string } } }).record.reviewer;
+  expect(piReviewer).toMatchObject({ id: "pi", model: "unknown", modelFamily: "unknown" });
+  // An unverified Pi family pairs with no implementer under today's gate rule (#207 Q1 goes to its own issue).
+  expect(sameFamilyRule(piReviewer, "qwen")).toBeUndefined();
+  expect(sameFamilyRule(piReviewer, "pi")).toBe("same-id");
 });
 
 test("arev run --host pi --model overrides Pi's settings, and no run file carries Pi's credential", () => {
@@ -1191,7 +1196,7 @@ test("arev run --model is refused for a host other than pi and for a malformed i
   // The literal id unknown is arev's own no-model value, so it would silently start Pi without --model.
   const sentinel = cli("run", "--host", "pi", "--model", "unknown", "--implementer", "claude", "--out", out);
   expect(sentinel.status).toBe(2);
-  expect(sentinel.stderr).toContain("--model takes a model id");
+  expect(sentinel.stderr).toContain("--model unknown is reserved for no model");
 });
 
 test("arev run picks Pi only through --host pi, even when the implementer is pi and no rotation host is on PATH", () => {

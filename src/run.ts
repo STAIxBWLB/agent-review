@@ -54,7 +54,8 @@ function runOptions(args: readonly string[]) {
   // Issue #207: Pi's model is the caller's to choose; the other hosts keep their config's model.
   if (values.model !== undefined) {
     if (values.host !== "pi") throw new PacketUsageError("Pass --host pi to use --model.");
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(values.model) || secretShaped(values.model) || values.model === "unknown") {
+    if (values.model === "unknown") throw new PacketUsageError("--model unknown is reserved for no model: omit --model to use Pi's default.");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(values.model) || secretShaped(values.model)) {
       throw new PacketUsageError("--model takes a model id such as qwen-coder or provider/model: letters, digits, dots, colons, slashes, @, dashes or underscores.");
     }
   }

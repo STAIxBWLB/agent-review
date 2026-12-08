@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.23.0
+
+Pi can review as an opt-in host and its record names the model it used, the
+gate refuses a reviewer whose model family arev cannot name, and the review
+stop no longer counts heads whose blockers a person already settled.
+
 - The review stop no longer counts a head whose open blocking findings were
   each resolved `accepted` or `false_positive` before the next record for the
   PR. A host that records a person's approval of a new blocker writes it open
@@ -13,9 +19,8 @@
   accepts it. arev reads no Pi config; `--model ID` picks Pi's model, and
   `PI_CODING_AGENT_DIR` may start with `~`. Pi starts with `--offline`, so
   its grep and find need `rg` and `fd` installed. The default rotation stays
-  `claude, codex, kimi`. A Pi record's model is `unknown`, since Pi does
-  not report the model it used, and its family is `pi`, which the gate treats
-  as an unknown family (#207).
+  `claude, codex, kimi`. The record's model and family come from Pi's
+  answers (#210 below) (#207).
 - `arev run --host pi` reads Pi's `--mode json` stream: the record attests the
   `provider/model` Pi's answers name and its family, or `unknown` when they
   name none or several, and a stream with no final answer fails the run. The
@@ -33,12 +38,17 @@
 - `arev run --host pi` decodes only a literal `file://` `PI_CODING_AGENT_DIR`,
   as Pi does; `file:/path` is a relative path. The secret screen and a kept
   copy cover only Pi's answer text, without thinking blocks or tool-call
-  arguments. A Pi refusal names its actual screening cause, and with
+  arguments, and the 4 MiB cap counts only that text; Pi's error text is
+  screened whole and withheld when secret-shaped. A Pi refusal names its
+  actual screening cause, and with
   `--keep-session` a failure points at `reviewer-response.md`, never the
   event stream. The README notes that Pi may migrate its own profile at
   startup (#211).
 
 ### Upgrade
+
+Update with `asuite update arev`, or `bun add -g @staix/agent-review@0.23.0`.
+Bun 1.4.4 or newer is required.
 
 `CORE_CONTRACT` is now 2.0.0: `roundSignal` returns a lower
 `changesRequested`, and can return `stop: false`, for a ledger in which a
@@ -52,9 +62,8 @@ The other core calls return what 1.3.0 returned. A range consumer that checks
 the contract major adds 2 to the majors it supports once it reads the round
 signal this way.
 
-The #209 changes fall in the same unreleased 2.0.0 major, so the contract
-stays 2.0.0 and the snapshot is unchanged (its fixture reviewer family is
-known).
+agent-hub pins 0.22.0, which reads contract 1.3.0; raise it to 0.23.0 so the
+hub's gate and `arev gate` apply the same rules.
 
 ## 0.22.0
 

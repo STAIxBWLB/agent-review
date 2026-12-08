@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The review stop no longer counts a head whose open blocking findings were
+  each resolved `accepted` or `false_positive` before the next record for the
+  PR. A host that records a person's approval of a new blocker writes it open
+  and then accepts it; that head no longer brings the PR closer to a stop.
+  A resolve after the next record changes nothing, and a fired stop stays.
+  [Issue #205](https://github.com/STAIxBWLB/agent-review/issues/205)
+
+### Upgrade
+
+`CORE_CONTRACT` is now 2.0.0: `roundSignal` returns a lower
+`changesRequested`, and can return `stop: false`, for a ledger in which a
+head's blockers were all accepted or false_positive before the next record.
+The other core calls return what 1.3.0 returned. A range consumer that checks
+the contract major adds 2 to the majors it supports once it reads the round
+signal this way.
+
 ## 0.22.0
 
 A finding can be deferred to an issue, a record's verdict must match its

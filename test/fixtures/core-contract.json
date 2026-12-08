@@ -1,5 +1,5 @@
 {
-  "contract": "1.3.0",
+  "contract": "2.0.0",
   "recordReview": {
     "returned": {
       "id": "<recordId>",
@@ -143,6 +143,14 @@
       "stop": true,
       "latched": true,
       "blockingIds": 3,
+      "paths": []
+    },
+    "settled": {
+      "round": 2,
+      "changesRequested": 1,
+      "stop": false,
+      "latched": false,
+      "blockingIds": 2,
       "paths": []
     }
   }

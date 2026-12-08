@@ -96,7 +96,10 @@ function observe() {
       recordReview: { returned: recorded, event: recordEvent },
       resolveFinding: { returned: resolved, event: resolveEvent },
       gateReport: { before: gateBefore, after: gateAfter },
-      roundSignal: { below: core.roundSignal(rounds, 7, 5), stopped: core.roundSignal(rounds, 7, 3) },
+      roundSignal: { below: core.roundSignal(rounds, 7, 5), stopped: core.roundSignal(rounds, 7, 3),
+        // #205: a head whose blocker was accepted before the next record is not a round.
+        settled: core.roundSignal([rounds[0]!, { v: 1, type: "resolve", at: "2026-01-01T00:00:00Z", head: "1".repeat(40),
+          finding: "bugs:n1", as: "accepted", pr: 7 }, rounds[1]!], 7, 2) },
     }, identities) as Record<string, unknown> & { contract: string };
   } finally {
     for (const [key, value] of [["AGENTHUB_HOME", previous.home], ["GIT_AUTHOR_DATE", previous.author], ["GIT_COMMITTER_DATE", previous.committer]] as const) {

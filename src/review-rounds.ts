@@ -59,6 +59,8 @@ export interface RoundSignal {
  * A head is new-blocking by its last record; it is compared against every id, at any severity, from every record of
  * earlier heads, so a re-review that drops an id or raises an advisory to blocking does not count as new.
  * #188: replay each record in ledger order after the last decision so later records cannot clear the stop.
+ * #205: a head stops counting once each of its open blocking findings is resolved accepted or false_positive before
+ * the next record for the PR, unless the stop has already fired.
  */
 function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: number) {
   const decision = events.findLastIndex(event => event.type === "decision" && event.pr === pr);
@@ -68,8 +70,18 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   const blocking = new Set<string>(), paths = new Set<string>();
   let changesRequested = 0, stop = false;
   let stoppedAfter: number | undefined;
+  // #205: the open blocking ids of the latest record, settled until the next record for the PR.
+  let pending: { index: number; head: string; open: Set<string> } | undefined;
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
+    if (event.type === "resolve" && pending !== undefined && stoppedAfter === undefined && (event.pr === pr || event.head === pending.head)
+      && (event.as === "accepted" || event.as === "false_positive") && pending.open.delete(event.finding)
+      && pending.open.size === 0) {
+      // Every blocker the person settled before the next record: the head is not a requested round. A fired stop stays.
+      changesRequested -= 1;
+      latest[pending.index]!.requested = false;
+      pending = undefined;
+    }
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
     // #197: a record that reviewed no path is not a round, so a reviewer that read nothing cannot latch a PR.
     if (recordIncomplete(event.record)) continue;
@@ -91,6 +103,8 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
       if (path !== undefined && !deniedReportPath(path) && !secretShaped(path)) paths.add(path);
     }
     latest[index] = { requested, blocking: headBlocking };
+    pending = requested ? { index, head, open: new Set(findings
+      .filter(finding => finding.severity === "blocking" && finding.disposition === "open").map(finding => finding.id)) } : undefined;
     // The convergence window stays fixed at the two most recently introduced heads. A re-review can
     // change either head's verdict or name an id earlier in head order, but cannot undo a fired stop.
     stop = changesRequested >= stopAfter && latest.length >= 2 &&

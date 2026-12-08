@@ -252,7 +252,8 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
   // Pi has no sandbox flag: read-only tools, no MCP and nothing loaded from the user or the launch directory. The
   // detached worktree and the clean-checkout check are the guard, as for Kimi. The prompt arrives on stdin.
   if (host === "pi") {
-    return ["-p", "--no-session", "--mode", "text", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
+    // --offline stops Pi's startup from installing a missing configured package before --no-extensions applies.
+    return ["-p", "--no-session", "--mode", "text", "--offline", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
       "--no-skills", "--no-prompt-templates", "--no-context-files", ...(model === "unknown" ? [] : ["--model", model])];
   }
   return ["-p", ...(model === "unknown" ? [] : ["--model", model]), "--permission-mode", "plan", "--setting-sources", "", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}', "--add-dir", checkout, "--add-dir", out, ...mcp];

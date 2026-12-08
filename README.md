@@ -396,9 +396,12 @@ report, the prompt gives an exact JSON example with string paths in
 `coverage.reviewed`. The runner also accepts the opening-fence bullet that
 Kimi's text renderer may add.
 
-Pi starts as `pi -p --no-session --mode text --no-mcp --tools read,grep,find,ls
---no-extensions --no-skills --no-prompt-templates --no-context-files`, with the
-prompt on stdin and its own agent directory. Pi has no sandbox flag and reads
+Pi starts as `pi -p --no-session --mode text --offline --no-mcp --tools
+read,grep,find,ls --no-extensions --no-skills --no-prompt-templates
+--no-context-files`, with the prompt on stdin and its own agent directory.
+`--offline` keeps Pi from installing missing configured packages at startup.
+The user's own Pi system prompts (`SYSTEM.md` and `APPEND_SYSTEM.md` in Pi's
+agent directory) stay active, since `--no-context-files` does not cover them. Pi has no sandbox flag and reads
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
 are the guard, as for Kimi. arev reads, writes and passes no Pi credential. Pi's

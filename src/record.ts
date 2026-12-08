@@ -293,8 +293,9 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
     if (options.run.packetId !== options.packet.id) {
       refuse("The reviewer reported a different packet from the one given to this run", "use the packet issued for this review");
     }
-    // Pi's family is that of the model it runs, not of the host (issue #207).
-    reviewer = { id: host, modelFamily: storedFamily(host === "pi" ? model : host), model, implementer, sameFamilyFallback, started: "run" };
+    // A Pi run attests no model, so its family is unknown rather than the host id (issue #207). Every other
+    // attestation, including a core caller's host pi with a named model, keeps the host's family as before.
+    reviewer = { id: host, modelFamily: storedFamily(host === "pi" && model === "unknown" ? "unknown" : host), model, implementer, sameFamilyFallback, started: "run" };
   } else {
     const declaredImplementer = optionalText(reviewerRow, "implementer", MAX_NAME, "reviewer.implementer");
     const flaggedImplementer = options.implementer === undefined ? undefined : cliText(options.implementer, MAX_NAME, "--implementer");

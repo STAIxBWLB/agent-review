@@ -156,6 +156,17 @@ const reportFor = (subject: Subject, changes: Record<string, unknown> = {}) => (
 const recordFor = (subject: Subject, changes: Record<string, unknown> = {}, options: { light?: boolean } = {}): ReviewRecordV1 =>
   parseReviewRecord(reportFor(subject, changes), { packet: packetFor(subject), ...(options.light ? { light: true } : {}) });
 
+// Issue #207: only the run's no-model Pi attestation stores family unknown; a core caller's host pi with a named
+// model keeps the host's family, as under the same CORE_CONTRACT before.
+test("a run attestation for host pi stores unknown only when it names no model", () => {
+  const subject: Subject = { kind: "range", base: "a".repeat(40), head: "b".repeat(40), mergeBase: "a".repeat(40) };
+  const packet = packetFor(subject);
+  const run = (model: string) => parseReviewRecord(reportFor(subject), { packet, run: {
+    packetId: packet.id, host: "pi", model, implementer: "claude", sameFamilyFallback: false } }).reviewer;
+  expect(run("qwen-coder")).toMatchObject({ id: "pi", model: "qwen-coder", modelFamily: "pi" });
+  expect(run("unknown")).toMatchObject({ id: "pi", model: "unknown", modelFamily: "unknown" });
+});
+
 const blocking = (changes: Record<string, unknown> = {}) => ({
   id: "bugs:open-one", term: "bugs", severity: "blocking", disposition: "open", origin: "introduced",
   text: "the review did not read src/a.ts", ...changes,

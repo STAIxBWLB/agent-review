@@ -1143,7 +1143,7 @@ test("arev run --host pi builds the read-only argv, attaches no MCP and records 
   writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
   const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
   expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual(["-p", "--no-session", "--mode", "text", "--no-mcp",
+  expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual(["-p", "--no-session", "--mode", "text", "--offline", "--no-mcp",
     "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files"]);
   expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
   for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);

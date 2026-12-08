@@ -549,6 +549,9 @@ test("issue #209: an unknown reviewer family fails the gate unless [gate] same_f
     .toEqual(['the reviewer codex is the implementer; a self-review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
   expect(gated(denying, { ...pi, modelFamily: "openai" }).open)
     .toEqual(['the reviewer pi is the implementer\'s family (openai); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
+  // A versioned id naming another family does not hide a recorded family that matches the implementer's.
+  expect(gated(denying, { ...pi, id: "qwen3-coder", modelFamily: "openai" }).open)
+    .toEqual(['the reviewer qwen3-coder is the implementer\'s family (openai); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
 });
 
 test("issue #209: a version number on a model name still maps its family", () => {

@@ -42,7 +42,8 @@ export function reviewerFamilyKnown(reviewer: { id: string; modelFamily: string 
  */
 export function sameFamilyRule(reviewer: { id: string; modelFamily: string }, implementer: string): "same-id" | "same-family" | undefined {
   if (reviewer.id === implementer) return "same-id";
-  const mine = modelFamily(reviewer.id) ?? modelFamily(reviewer.modelFamily);
+  // Either name matching is enough: a versioned id such as qwen3-coder must not hide a recorded family that matches.
   const theirs = modelFamily(implementer);
-  return mine !== undefined && mine === theirs ? "same-family" : undefined;
+  if (theirs === undefined) return undefined;
+  return modelFamily(reviewer.id) === theirs || modelFamily(reviewer.modelFamily) === theirs ? "same-family" : undefined;
 }

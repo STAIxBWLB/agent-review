@@ -37,17 +37,17 @@
 `changesRequested`, and can return `stop: false`, for a ledger in which a
 head's blockers were all accepted or false_positive before the next record,
 and `gateReport` then leaves out the review-stop item it built from that
-count. The other core calls return what 1.3.0 returned. A range consumer that checks
+count. `gateReport` also returns `ok: false` with an unknown-family item for a
+record whose reviewer family arev cannot name, unless `REVIEW.md` sets
+`[gate] same_family = "allow"` (#209), and `recordReview` stores the
+canonical family for a versioned name such as `qwen3-coder` or `gpt5` (#209).
+The other core calls return what 1.3.0 returned. A range consumer that checks
 the contract major adds 2 to the majors it supports once it reads the round
 signal this way.
 
-The 2.0.0 major also covers #209, which changes consumer-visible core output
-in the same unreleased cycle, so the contract stays 2.0.0 and the snapshot is
-unchanged (its fixture reviewer family is known). `gateReport` now returns
-`ok: false` with an unknown-family item for a record whose reviewer family is
-unknown, unless `REVIEW.md` sets `[gate] same_family = "allow"`. `recordReview`
-stores `alibaba` or `openai` for a versioned family such as `qwen3-coder` or
-`gpt5`, where 1.3.0 stored the name as given.
+The #209 changes fall in the same unreleased 2.0.0 major, so the contract
+stays 2.0.0 and the snapshot is unchanged (its fixture reviewer family is
+known).
 
 ## 0.22.0
 

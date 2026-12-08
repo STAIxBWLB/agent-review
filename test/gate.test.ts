@@ -156,6 +156,16 @@ const reportFor = (subject: Subject, changes: Record<string, unknown> = {}) => (
 const recordFor = (subject: Subject, changes: Record<string, unknown> = {}, options: { light?: boolean } = {}): ReviewRecordV1 =>
   parseReviewRecord(reportFor(subject, changes), { packet: packetFor(subject), ...(options.light ? { light: true } : {}) });
 
+// Issue #207: a Pi run attestation stores the host's family, as every run attestation did at 0.22.0.
+test("a run attestation for host pi stores family pi whatever model it names", () => {
+  const subject: Subject = { kind: "range", base: "a".repeat(40), head: "b".repeat(40), mergeBase: "a".repeat(40) };
+  const packet = packetFor(subject);
+  const run = (model: string) => parseReviewRecord(reportFor(subject), { packet, run: {
+    packetId: packet.id, host: "pi", model, implementer: "claude", sameFamilyFallback: false } }).reviewer;
+  expect(run("qwen-coder")).toMatchObject({ id: "pi", model: "qwen-coder", modelFamily: "pi" });
+  expect(run("unknown")).toMatchObject({ id: "pi", model: "unknown", modelFamily: "pi" });
+});
+
 const blocking = (changes: Record<string, unknown> = {}) => ({
   id: "bugs:open-one", term: "bugs", severity: "blocking", disposition: "open", origin: "introduced",
   text: "the review did not read src/a.ts", ...changes,

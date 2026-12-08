@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
-import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, modelOf } from "./host.ts";
+import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
@@ -14,7 +14,7 @@ import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
-const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again].";
+const RUN_USAGE = "Run arev run [--pr N] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again] [--model ID].";
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const IDENTITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_KEYS = ["HOME", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TMPDIR"] as const;
@@ -32,6 +32,7 @@ function runOptions(args: readonly string[]) {
       options: {
         pr: { type: "string" }, host: { type: "string" }, implementer: { type: "string" },
         timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
+        model: { type: "string" },
       },
     });
   } catch { throw new PacketUsageError(RUN_USAGE); }
@@ -44,11 +45,19 @@ function runOptions(args: readonly string[]) {
   if (values.pr !== undefined && (!PR_NUMBER.test(values.pr) || !Number.isSafeInteger(Number(values.pr)))) {
     throw new PacketUsageError("Pass a positive pull request number to --pr.");
   }
-  if (values.host !== undefined && !HOST_ORDER.includes(values.host)) {
-    throw new PacketUsageError(`Pass one of ${HOST_ORDER.join(", ")} to --host.`);
+  if (values.host !== undefined && !KNOWN_HOSTS.includes(values.host)) {
+    throw new PacketUsageError(`Pass one of ${KNOWN_HOSTS.join(", ")} to --host.`);
   }
   if (values["keep-session"] && values.host !== "kimi") {
     throw new PacketUsageError("Pass --host kimi to use --keep-session.");
+  }
+  // Issue #207: Pi's model is the caller's to choose; the other hosts keep their config's model.
+  if (values.model !== undefined) {
+    if (values.host !== "pi") throw new PacketUsageError("Pass --host pi to use --model.");
+    if (values.model === "unknown") throw new PacketUsageError("--model unknown is reserved for no model: omit --model to use Pi's default.");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(values.model) || secretShaped(values.model)) {
+      throw new PacketUsageError("--model takes a model id such as qwen-coder or provider/model: letters, digits, dots, colons, slashes, @, dashes or underscores.");
+    }
   }
   const timeout = Number(values.timeout ?? "30") * 60_000;
   if (!(timeout >= 1 && timeout <= 2_147_483_647)) {
@@ -160,8 +169,20 @@ function hostConfigHomes(cwd: string, root: string, host: string): NodeJS.Proces
   const key = hostConfigVariable(host);
   if (key === undefined) return {};
   const value = process.env[key];
-  if (value === undefined || value === "") return {};
-  const path = resolve(cwd, value);
+  if (value === undefined || value === "") {
+    // Pi starts from its default agent directory, and arev passes nothing; that directory is still not allowed to sit
+    // inside the reviewed worktree (issue #207). The other hosts' defaults are left as they were.
+    if (host === "pi" && insideWorktree(root, join(homedir(), PI_DEFAULT_AGENT_DIRECTORY))) {
+      throw new Refusal(`The default ${key} directory is inside the source worktree`,
+        `point ${key} outside the reviewed worktree`);
+    }
+    return {};
+  }
+  const expanded = hostConfigPath(host, value, homedir());
+  if (expanded === undefined) {
+    throw new Refusal(`The ${key} value is not a valid file: URL`, `set ${key} to a directory path, or unset it`);
+  }
+  const path = resolve(cwd, expanded);
   if (insideWorktree(root, path)) {
     throw new Refusal(`The ${key} directory is inside the source worktree`,
       `point ${key} outside the reviewed worktree, or unset it`);
@@ -240,6 +261,13 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
   // Kimi refuses --plan together with the -p this run always passes (`error: Cannot combine --prompt with --plan`), and
   // the OCR flow this replaces ran it without one: the detached worktree and the clean-checkout check are the guard.
   if (host === "kimi") return [...(model === "unknown" ? [] : ["-m", model]), "--skills-dir", launch, "--add-dir", checkout, "--add-dir", out, "--output-format", "text", ...mcp, "-p", prompt];
+  // Pi has no sandbox flag: read-only tools, no MCP and nothing loaded from the user or the launch directory. The
+  // detached worktree and the clean-checkout check are the guard, as for Kimi. The prompt arrives on stdin.
+  if (host === "pi") {
+    // --offline stops Pi's startup from installing a missing configured package before --no-extensions applies.
+    return ["-p", "--no-session", "--mode", "text", "--offline", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
+      "--no-skills", "--no-prompt-templates", "--no-context-files", ...(model === "unknown" ? [] : ["--model", model])];
+  }
   return ["-p", ...(model === "unknown" ? [] : ["--model", model]), "--permission-mode", "plan", "--setting-sources", "", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}', "--add-dir", checkout, "--add-dir", out, ...mcp];
 }
 
@@ -441,17 +469,19 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   const pathEnv = (process.env.PATH ?? "").split(delimiter).filter(Boolean)
     .map(path => resolve(cwd, path)).filter(path => !insideWorktree(root, path)).join(delimiter);
   const executables = new Map<string, string>();
-  for (const host of HOST_ORDER) {
+  for (const host of KNOWN_HOSTS) {
     const executable = hostExecutable(host, pathEnv, path => !insideWorktree(root, path));
     if (executable !== undefined) executables.set(host, executable);
   }
   const choice = options.host === undefined
-    ? chooseHost(Number(options.pr ?? 0), options.implementer, new Set(executables.keys()), HOST_ORDER)
+    ? chooseHost(Number(options.pr ?? 0), options.implementer,
+      // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
+      new Set([...executables.keys()].filter(host => HOST_ORDER.includes(host))), HOST_ORDER)
     : { host: options.host };
   const host = choice.host;
   const executable = host === undefined ? undefined : executables.get(host);
   if (host === undefined || executable === undefined) {
-    throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host");
+    throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi");
   }
   const homes = hostConfigHomes(cwd, root, host);
 
@@ -488,14 +518,20 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     try { kimiFlag = kimiMcpFlag(executable, probe, pathEnv, homes); }
     finally { rmSync(probe, { recursive: true, force: true }); }
   }
-  const attachMcp = host !== "kimi" || kimiFlag !== undefined;
+  // Pi reads MCP servers only from its agent directory, which also holds its provider credentials, so it runs with
+  // --no-mcp and prints the report for arev to record (issue #207).
+  const attachMcp = host !== "pi" && (host !== "kimi" || kimiFlag !== undefined);
   const arev = attachMcp ? hostExecutable("arev", pathEnv, path => !insideWorktree(root, path)) : undefined;
   if (attachMcp && arev === undefined) {
     throw new Refusal("The arev executable is unavailable for reviewer MCP", "put the installed arev command on PATH outside the source worktree");
   }
 
   const callerHome = process.env.HOME ?? homedir();
-  const model = modelOf(host, callerHome, homes);
+  // Pi's settings pair defaultModel with defaultProvider, so a bare --model of the discovered default could pick another
+  // provider: Pi gets --model only when the caller passed one. Pi may also fall back to another model and its text mode
+  // does not say which it used, so a Pi record attests no model and its family stays unknown (issue #207).
+  const launchModel = host === "pi" ? options.model ?? "unknown" : modelOf(host, callerHome, homes);
+  const model = host === "pi" ? "unknown" : launchModel;
   const run: RunAttestation = {
     packetId: bundle.packet.id, host, model, implementer: options.implementer,
     sameFamilyFallback: host === options.implementer,
@@ -541,7 +577,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
-      outcome = await runReviewer(executable, host, hostArgs(host, model, checkout, launch, out, prompt, mcp), launch, out, prompt,
+      outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp), launch, out, prompt,
         options.timeout, pathEnv, reviewerHomes);
     } finally {
       try {

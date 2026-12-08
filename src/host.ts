@@ -14,6 +14,7 @@
 import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
 import { secretShaped } from "./ledger.ts";
@@ -22,6 +23,8 @@ import { PR_NUMBER } from "./record.ts";
 
 /** The default rotation order and the only ids `--hosts`, `--unavailable` and a host config accept. */
 export const HOST_ORDER: readonly string[] = ["claude", "codex", "kimi"];
+/** Every id `--host`, `--hosts` and `--unavailable` accept: the rotation plus opt-in hosts such as Pi (issue #207). */
+export const KNOWN_HOSTS: readonly string[] = [...HOST_ORDER, "pi"];
 
 /** A chosen host with what it skipped to reach and, when nothing could run, no host at all. */
 export interface HostChoice {
@@ -40,6 +43,7 @@ const BLOCKED = "blocked: no review host can run";
  */
 const CONFIG_HOME_VARIABLES: Record<string, string | undefined> = {
   claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", kimi: "KIMI_CODE_HOME",
+  pi: "PI_CODING_AGENT_DIR",
 };
 const HOST_CONFIG: Record<string, { directory: string; file: string; key: string } | undefined> = {
   claude: { directory: ".claude", file: "settings.json", key: "model" },
@@ -53,6 +57,25 @@ export const KIMI_CONFIG_DIRECTORY = HOST_CONFIG.kimi!.directory;
 export function hostConfigVariable(host: string): string | undefined {
   return CONFIG_HOME_VARIABLES[host];
 }
+
+/**
+ * A config home value as the host reads it. Pi 1.8.0 expands a leading `~` or `~/` in PI_CODING_AGENT_DIR to the home
+ * directory (issue #207); every other host's value is a path as given. arev reads no Pi config: this only decides which
+ * directory is passed to Pi and checked against the reviewed worktree.
+ */
+export function hostConfigPath(host: string, value: string, home: string): string | undefined {
+  if (host !== "pi") return value;
+  if (value === "~") return home;
+  if (value.startsWith("~/")) return join(home, value.slice(2));
+  // Pi also reads a file: URL as the path it names; a malformed one names no directory.
+  if (value.startsWith("file:")) {
+    try { return fileURLToPath(value); } catch { return undefined; }
+  }
+  return value;
+}
+
+/** Pi's agent directory when PI_CODING_AGENT_DIR is unset or empty. */
+export const PI_DEFAULT_AGENT_DIRECTORY = join(".pi", "agent");
 /**
  * The only flag value a refusal echoes: an identity in that charset that also matches no secret pattern. A flag value is
  * the caller's untrusted text and stderr is output, so anything else is named as withheld - and composing both screens
@@ -211,9 +234,9 @@ export function hostCommand(_cwd: string, args: readonly string[]): number {
   const given = ids(values.hosts);
   const order = given.length === 0 ? HOST_ORDER : given;
   const unavailable = new Set(ids(values.unavailable));
-  const unknown = [...order, ...unavailable].find(host => !HOST_ORDER.includes(host));
+  const unknown = [...order, ...unavailable].find(host => !KNOWN_HOSTS.includes(host));
   if (unknown !== undefined) {
-    throw new PacketUsageError(`arev does not know the host ${echoIdentity(unknown)}: --hosts and --unavailable take ${HOST_ORDER.join(", ")}.`);
+    throw new PacketUsageError(`arev does not know the host ${echoIdentity(unknown)}: --hosts and --unavailable take ${KNOWN_HOSTS.join(", ")}.`);
   }
 
   const available = availableHosts(unavailable, process.env.PATH ?? "", order);

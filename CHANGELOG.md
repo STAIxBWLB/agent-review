@@ -8,6 +8,14 @@
   and then accepts it; that head no longer brings the PR closer to a stop.
   A resolve after the next record changes nothing, and a fired stop stays.
   [Issue #205](https://github.com/STAIxBWLB/agent-review/issues/205)
+- Add Pi as an opt-in reviewer host: `arev run --host pi` starts Pi read-only
+  without MCP and records the report it prints, and `arev host --hosts pi`
+  accepts it. arev reads no Pi config; `--model ID` picks Pi's model, and
+  `PI_CODING_AGENT_DIR` may start with `~`. Pi starts with `--offline`, so
+  its grep and find need `rg` and `fd` installed. The default rotation stays
+  `claude, codex, kimi`. A Pi record's model is `unknown`, since Pi does
+  not report the model it used, and its family is `pi`, which the gate treats
+  as an unknown family (#207).
 
 ### Upgrade
 

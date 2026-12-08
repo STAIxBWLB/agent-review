@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +49,7 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   // case pins them empty, so what this machine exports cannot decide a case.
   symlinkSync(hostGit(), join(bin, "git"));
   const repo = fixture({ HOME: userHome, PATH: `${bin}:/usr/bin:/bin`, OPENAI_API_KEY: "fixture-not-for-reviewer",
-    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", ...env });
+    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "", ...env });
   const { git, write } = repo;
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
   write("REVIEW.md", review);
@@ -88,11 +89,14 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       writeFileSync(${JSON.stringify(probeCwdFile)}, process.cwd());
       // The probe is its own invocation, so what it received is written here rather than at the reviewer's later step.
       writeFileSync(${JSON.stringify(probeHomesFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
-        .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"].includes(key)))));
+        .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
       console.log("fixture help: --plan");
       process.exit(0);
     }
-    const checkout = process.argv[process.argv.indexOf("--add-dir") + 1];
+    // Pi takes no --add-dir: it finds the checkout in the prompt it reads on stdin.
+    const checkout = host === "pi"
+      ? JSON.parse(/^Read the detached checkout at ("(?:[^"\\\\]|\\\\.)*")/m.exec(readFileSync(0, "utf8"))?.[1] ?? '""')
+      : process.argv[process.argv.indexOf("--add-dir") + 1];
     if (!checkout || checkout === process.cwd() || !process.cwd().endsWith("/launch") ||
         process.env.AREV_FIXTURE_CHECKOUT_ENV || !readFileSync(checkout + "/bunfig.toml", "utf8").includes("Reviewed configuration")) process.exit(18);
     const packet = JSON.parse(readFileSync(out + "/packet.json", "utf8"));
@@ -102,7 +106,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       .filter(([key]) => key.startsWith("GIT_")).sort())));
     // The host config homes this process received, so a case can read them without asserting on the rest of the env.
     writeFileSync(${JSON.stringify(hostHomesFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"].includes(key)))));
+      .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
     writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
     writeFileSync(${JSON.stringify(runCwdFile)}, process.cwd());
     if (host === "claude") {
@@ -128,6 +132,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       symlinkSync(${JSON.stringify(probeHomesFile)}, sessions + "/external-file");
       symlinkSync(${JSON.stringify(userHome)}, sessions + "/external-dir");
       if (mode === "removal-fails" || mode === "removal-and-review-fail") chmodSync(sessions + "/nested", 0o500);
+    } else if (host === "pi") {
+      if (!process.argv.includes("--no-mcp") || process.argv.includes("--agent-dir")) process.exit(9);
     } else if (!process.argv.includes("read-only")) process.exit(9);
     // What a reviewer does first: a stat change makes git rewrite the index entry, which is what fires post-index-change.
     if (mode === "hook") {
@@ -1128,4 +1134,117 @@ test("#196 AC1: arev run refuses an approved report with an open blocking findin
   expect(result.stderr).toContain("the verdict is approved while blocking finding bugs:run-new is open");
   expect(result.stderr).toContain("change the verdict or the finding's severity");
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+// Issue #207: Pi runs read-only with --no-mcp in its own agent directory, reads the prompt on stdin and prints the report.
+test("arev run --host pi builds the read-only argv, attaches no MCP and records the printed report", () => {
+  const { cli, dir, home, out, argvFile, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual(["-p", "--no-session", "--mode", "text", "--offline", "--no-mcp",
+    "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files"]);
+  expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
+  for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
+    record: { reviewer: { id: "pi", modelFamily: "pi", model: "unknown", started: "run", implementer: "claude" } },
+  });
+});
+
+test("arev run --host pi attests no model from Pi's settings", () => {
+  const { cli, dir, home, out, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "coding" }));
+  expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
+  const piReviewer = (readLedger(dir, { home }).at(-1) as { record: { reviewer: { id: string; model: string; modelFamily: string } } }).record.reviewer;
+  expect(piReviewer).toMatchObject({ id: "pi", model: "unknown", modelFamily: "pi" });
+  // An unverified Pi family pairs with no implementer under today's gate rule (#207 Q1 goes to its own issue).
+  expect(sameFamilyRule(piReviewer, "qwen")).toBeUndefined();
+  expect(sameFamilyRule(piReviewer, "pi")).toBe("same-id");
+});
+
+test("arev run --host pi --model overrides Pi's settings, and no run file carries Pi's credential", () => {
+  const { cli, dir, home, out, argvFile, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  const agent = join(userHome, ".pi", "agent");
+  mkdirSync(agent, { recursive: true });
+  const canary = "pi-fixture-credential-" + "z".repeat(24);
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
+  writeFileSync(join(agent, "auth.json"), JSON.stringify({ local: { apiKey: canary } }));
+  writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { local: { apiKey: canary } } }));
+  const result = cli("run", "--host", "pi", "--model", "kimi-k2", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  expect(argv.slice(-2)).toEqual(["--model", "kimi-k2"]);
+  expect(argv).not.toContain("--agent-dir");
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({
+    record: { reviewer: { id: "pi", model: "unknown", modelFamily: "pi" } } });
+  const files = (path: string): string[] => statSync(path).isDirectory()
+    ? readdirSync(path).flatMap(name => files(join(path, name))) : [path];
+  for (const file of files(out)) expect(readFileSync(file, "utf8")).not.toContain(canary);
+  expect(result.stdout + result.stderr).not.toContain(canary);
+});
+
+test("arev run --model is refused for a host other than pi and for a malformed id", () => {
+  const { cli, out } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  const other = cli("run", "--host", "codex", "--model", "gpt-5", "--implementer", "claude", "--out", out);
+  expect(other.status).toBe(2);
+  expect(other.stderr).toContain("Pass --host pi to use --model.");
+  const bad = cli("run", "--host", "pi", "--model", "a b", "--implementer", "claude", "--out", out);
+  expect(bad.status).toBe(2);
+  expect(bad.stderr).toContain("--model takes a model id");
+  // The literal id unknown is arev's own no-model value, so it would silently start Pi without --model.
+  const sentinel = cli("run", "--host", "pi", "--model", "unknown", "--implementer", "claude", "--out", out);
+  expect(sentinel.status).toBe(2);
+  expect(sentinel.stderr).toContain("--model unknown is reserved for no model");
+});
+
+test("arev run picks Pi only through --host pi, even when the implementer is pi and no rotation host is on PATH", () => {
+  const { cli, out, argvFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  const result = cli("run", "--implementer", "pi", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("No selected reviewer executable is available");
+  expect(existsSync(argvFile)).toBe(false);
+});
+
+test("arev run --host pi expands a ~ PI_CODING_AGENT_DIR as Pi does instead of refusing it as in-worktree", () => {
+  const { cli, dir, home, out, hostHomesFile, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "~/.pi/agent" });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi" } } });
+  // The expanded directory is what Pi receives.
+  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent") });
+});
+
+test("arev run --host pi refuses a PI_CODING_AGENT_DIR inside the worktree or a malformed file: URL before starting Pi", () => {
+  for (const [value, message] of [
+    [".pi-agent", "The PI_CODING_AGENT_DIR directory is inside the source worktree"],
+    ["file://remote-host/agent", "The PI_CODING_AGENT_DIR value is not a valid file: URL"],
+  ] as const) {
+    const { cli, out, argvFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: value });
+    const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(message);
+    expect(existsSync(argvFile)).toBe(false);
+  }
+});
+
+test("arev run --host pi forwards a file: URL PI_CODING_AGENT_DIR as the path it names", () => {
+  const agent = mkdtempSync(join(tmpdir(), "arev-run-pi-agent-"));
+  scratch.push(agent);
+  const { cli, out, hostHomesFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "file://" + agent });
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: agent });
+});
+
+test("arev run --host pi refuses Pi's default agent directory when it resolves inside the worktree", () => {
+  const { cli, dir, out, argvFile, userHome } = reviewer("json", "# Review\n", "pi");
+  mkdirSync(join(dir, "pi-home"));
+  symlinkSync(join(dir, "pi-home"), join(userHome, ".pi"));
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("The default PI_CODING_AGENT_DIR directory is inside the source worktree");
+  expect(existsSync(argvFile)).toBe(false);
 });

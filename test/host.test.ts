@@ -313,6 +313,9 @@ test("pi is accepted by --hosts and modelOf, and the default rotation is unchang
     const relocated = mkdtempSync(join(tmpdir(), "arev-host-pi-dir-"));
     writeFileSync(join(relocated, "settings.json"), JSON.stringify({ defaultModel: "glm-5" }));
     expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: relocated })).toBe("glm-5");
+    // A settings file over the bound is refused from its size, before it is read.
+    writeFileSync(join(relocated, "settings.json"), JSON.stringify({ defaultModel: "glm-5", pad: "x".repeat(70 * 1024) }));
+    expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: relocated })).toBe("unknown");
     rmSync(relocated, { recursive: true, force: true });
     const bin = join(home, "bin");
     mkdirSync(bin);

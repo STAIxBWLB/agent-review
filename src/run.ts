@@ -54,7 +54,7 @@ function runOptions(args: readonly string[]) {
   // Issue #207: Pi's model is the caller's to choose; the other hosts keep their config's model.
   if (values.model !== undefined) {
     if (values.host !== "pi") throw new PacketUsageError("Pass --host pi to use --model.");
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(values.model) || secretShaped(values.model)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(values.model) || secretShaped(values.model) || values.model === "unknown") {
       throw new PacketUsageError("--model takes a model id such as qwen-coder or provider/model: letters, digits, dots, colons, slashes, @, dashes or underscores.");
     }
   }
@@ -513,10 +513,11 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   }
 
   const callerHome = process.env.HOME ?? homedir();
-  const model = options.model ?? modelOf(host, callerHome, homes);
   // Pi's settings pair defaultModel with defaultProvider, so a bare --model of the discovered default could pick another
-  // provider: Pi gets --model only when the caller passed one (issue #207).
-  const launchModel = host === "pi" && options.model === undefined ? "unknown" : model;
+  // provider: Pi gets --model only when the caller passed one. Pi may also fall back to another model and its text mode
+  // does not say which it used, so a Pi record attests no model and its family stays unknown (issue #207).
+  const launchModel = host === "pi" ? options.model ?? "unknown" : modelOf(host, callerHome, homes);
+  const model = host === "pi" ? "unknown" : launchModel;
   const run: RunAttestation = {
     packetId: bundle.packet.id, host, model, implementer: options.implementer,
     sameFamilyFallback: host === options.implementer,

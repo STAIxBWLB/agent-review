@@ -1147,16 +1147,16 @@ test("arev run --host pi builds the read-only argv, attaches no MCP and records 
   expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
   for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
-    record: { reviewer: { id: "pi", modelFamily: "alibaba", model: "qwen-coder", started: "run", implementer: "claude" } },
+    record: { reviewer: { id: "pi", modelFamily: "unknown", model: "unknown", started: "run", implementer: "claude" } },
   });
 });
 
-test("arev run --host pi with an unknown model family records the model id as given", () => {
+test("arev run --host pi attests no model from Pi's settings", () => {
   const { cli, dir, home, out, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
   writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "coding" }));
   expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
-  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", modelFamily: "coding" } } });
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "unknown", modelFamily: "unknown" } } });
 });
 
 test("arev run --host pi --model overrides Pi's settings, and no run file carries Pi's credential", () => {
@@ -1173,7 +1173,7 @@ test("arev run --host pi --model overrides Pi's settings, and no run file carrie
   expect(argv.slice(-2)).toEqual(["--model", "kimi-k2"]);
   expect(argv).not.toContain("--agent-dir");
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({
-    record: { reviewer: { id: "pi", model: "kimi-k2", modelFamily: "moonshot" } } });
+    record: { reviewer: { id: "pi", model: "unknown", modelFamily: "unknown" } } });
   const files = (path: string): string[] => statSync(path).isDirectory()
     ? readdirSync(path).flatMap(name => files(join(path, name))) : [path];
   for (const file of files(out)) expect(readFileSync(file, "utf8")).not.toContain(canary);
@@ -1188,6 +1188,10 @@ test("arev run --model is refused for a host other than pi and for a malformed i
   const bad = cli("run", "--host", "pi", "--model", "a b", "--implementer", "claude", "--out", out);
   expect(bad.status).toBe(2);
   expect(bad.stderr).toContain("--model takes a model id");
+  // The literal id unknown is arev's own no-model value, so it would silently start Pi without --model.
+  const sentinel = cli("run", "--host", "pi", "--model", "unknown", "--implementer", "claude", "--out", out);
+  expect(sentinel.status).toBe(2);
+  expect(sentinel.stderr).toContain("--model takes a model id");
 });
 
 test("arev run picks Pi only through --host pi, even when the implementer is pi and no rotation host is on PATH", () => {

@@ -195,9 +195,9 @@ the answer. A missing or invalid model or unreadable config yields `unknown`.
 Pi is an opt-in host: `--host pi` and `--hosts pi` accept it, but it is not in
 the default rotation. For Pi, arev reads `defaultModel` from
 `~/.pi/agent/settings.json` (`PI_CODING_AGENT_DIR` overrides the directory)
-for the record only, so Pi keeps its own default provider. `arev run --host pi
---model ID` passes `--model ID` to Pi and records that model. Other hosts
-refuse `--model`, and arev never picks Pi without `--host pi`.
+for `arev host` only. `arev run` passes no model to Pi, so Pi keeps its own
+default provider, unless the caller gives `arev run --host pi --model ID`.
+Other hosts refuse `--model`, and arev never picks Pi without `--host pi`.
 The command reads no repository and writes no ledger.
 
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can
@@ -401,9 +401,10 @@ Pi starts as `pi -p --no-session --mode text --no-mcp --tools read,grep,find,ls
 prompt on stdin and its own agent directory. Pi has no sandbox flag and reads
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
-are the guard, as for Kimi. arev reads, writes and passes no Pi credential. The
-record's `reviewer.modelFamily` is the family of Pi's model, or the model id
-when arev does not know its family.
+are the guard, as for Kimi. arev reads, writes and passes no Pi credential. Pi's
+text output does not say which model it used, and Pi can fall back to another
+one, so a Pi record's `reviewer.model` and `reviewer.modelFamily` are
+`unknown`.
 
 The PR brief includes earlier rounds, and a successful run reports the number
 of distinct reviewed heads. It also tells the implementer to stop patching and

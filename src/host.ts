@@ -120,21 +120,21 @@ export function availableHosts(unavailable: ReadonlySet<string>, pathEnv: string
 }
 
 /** Read Claude settings from a real config directory and a bounded regular file. */
-function readClaudeSettings(directory: string, file: string): Record<string, unknown> | undefined {
+function readJsonSettings(directory: string, file: string, limit = MAX_CLAUDE_CONFIG_BYTES): Record<string, unknown> | undefined {
   const configHome = resolve(directory);
   if (!lstatSync(configHome).isDirectory()) return undefined;
   const fd = openSync(join(configHome, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_CLAUDE_CONFIG_BYTES) return undefined;
-    const buffer = Buffer.alloc(MAX_CLAUDE_CONFIG_BYTES + 1);
+    if (!stat.isFile() || stat.size > limit) return undefined;
+    const buffer = Buffer.alloc(limit + 1);
     let bytes = 0;
     while (bytes < buffer.length) {
       const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
       if (count === 0) break;
       bytes += count;
     }
-    if (bytes > MAX_CLAUDE_CONFIG_BYTES) return undefined;
+    if (bytes > limit) return undefined;
     const document: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytes)));
     if (document === null || typeof document !== "object" || Array.isArray(document)) return undefined;
     return document as Record<string, unknown>;
@@ -157,12 +157,10 @@ export function modelOf(host: string, home: string, env: Readonly<Record<string,
   let document: Record<string, unknown> | undefined;
   try {
     if (host === "claude") {
-      document = readClaudeSettings(directory, config.file);
+      document = readJsonSettings(directory, config.file);
     } else if (config.file.endsWith(".json")) {
-      const text = readFileSync(join(directory, config.file), "utf8");
-      if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) return "unknown";
-      const parsed: unknown = JSON.parse(text);
-      document = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+      // Opened without following links or blocking, and size-checked before reading, as for Claude's settings.
+      document = readJsonSettings(directory, config.file, MAX_CONFIG_BYTES);
     } else {
       const text = readFileSync(join(directory, config.file), "utf8");
       if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) return "unknown";

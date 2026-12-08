@@ -164,6 +164,10 @@ test("a run attestation for host pi stores family pi whatever model it names", (
     packetId: packet.id, host: "pi", model, implementer: "claude", sameFamilyFallback: false } }).reviewer;
   expect(run("qwen-coder")).toMatchObject({ id: "pi", model: "qwen-coder", modelFamily: "pi" });
   expect(run("unknown")).toMatchObject({ id: "pi", model: "unknown", modelFamily: "pi" });
+  // Issue #210: only the additive observedFamily, which arev run sets from Pi's stream, changes the stored family.
+  expect(parseReviewRecord(reportFor(subject), { packet, run: { packetId: packet.id, host: "pi", model: "qwen-coder",
+    implementer: "claude", sameFamilyFallback: false, observedFamily: "qwen" } }).reviewer)
+    .toMatchObject({ id: "pi", model: "qwen-coder", modelFamily: "alibaba" });
 });
 
 const blocking = (changes: Record<string, unknown> = {}) => ({

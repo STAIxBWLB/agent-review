@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
+import { modelFamily } from "./family.ts";
 import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
@@ -48,8 +49,8 @@ function runOptions(args: readonly string[]) {
   if (values.host !== undefined && !KNOWN_HOSTS.includes(values.host)) {
     throw new PacketUsageError(`Pass one of ${KNOWN_HOSTS.join(", ")} to --host.`);
   }
-  if (values["keep-session"] && values.host !== "kimi") {
-    throw new PacketUsageError("Pass --host kimi to use --keep-session.");
+  if (values["keep-session"] && values.host !== "kimi" && values.host !== "pi") {
+    throw new PacketUsageError("Pass --host kimi or --host pi to use --keep-session.");
   }
   // Issue #207: Pi's model is the caller's to choose; the other hosts keep their config's model.
   if (values.model !== undefined) {
@@ -265,10 +266,90 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
   // detached worktree and the clean-checkout check are the guard, as for Kimi. The prompt arrives on stdin.
   if (host === "pi") {
     // --offline stops Pi's startup from installing a missing configured package before --no-extensions applies.
-    return ["-p", "--no-session", "--mode", "text", "--offline", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
+    return ["-p", "--no-session", "--mode", "json", "--offline", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
       "--no-skills", "--no-prompt-templates", "--no-context-files", ...(model === "unknown" ? [] : ["--model", model])];
   }
   return ["-p", ...(model === "unknown" ? [] : ["--model", model]), "--permission-mode", "plan", "--setting-sources", "", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}', "--add-dir", checkout, "--add-dir", out, ...mcp];
+}
+
+/**
+ * Pi's `--mode json` stream: the text of the final assistant message, and the model and provider when every assistant
+ * message names the same provider and model pair. Unparseable lines and other events are skipped; a model or provider
+ * that is not a plain id counts as none.
+ */
+/** Pi's error text as one bounded line, withheld when it is secret-shaped. */
+function piMessage(value: string): string {
+  const line = value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 300);
+  return secretShaped(line) ? "[withheld]" : line;
+}
+
+function piStream(events: string): { text?: string; model?: string; provider?: string; failed?: string } {
+  const plain = (value: unknown): value is string => typeof value === "string"
+    && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(value) && !secretShaped(value);
+  const pairs = new Map<string, { model: string; provider: string }>();
+  let text: string | undefined, failed: string | undefined;
+  for (const line of events.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event: { type?: unknown; message?: { role?: unknown; content?: unknown; model?: unknown; provider?: unknown;
+      stopReason?: unknown; errorMessage?: unknown } };
+    try { event = JSON.parse(line); } catch { continue; }
+    const message = event?.type === "message_end" ? event.message : undefined;
+    if (!message || typeof message !== "object" || message.role !== "assistant") continue;
+    const pair = { model: plain(message.model) ? message.model : "", provider: plain(message.provider) ? message.provider : "" };
+    pairs.set(JSON.stringify(pair), pair);
+    failed = message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "length"
+      ? `${message.stopReason}${typeof message.errorMessage === "string" ? `: ${piMessage(message.errorMessage)}` : ""}` : undefined;
+    text = Array.isArray(message.content)
+      ? message.content.flatMap((part: unknown) => part && typeof part === "object" && (part as { type?: unknown }).type === "text"
+        && typeof (part as { text?: unknown }).text === "string" ? [(part as { text: string }).text] : []).join("\n")
+      : "";
+  }
+  const { model, provider } = pairs.size === 1 ? [...pairs.values()][0]! : { model: "", provider: "" };
+  return { ...(text === undefined ? {} : { text }), ...(model ? { model } : {}), ...(provider ? { provider } : {}),
+    ...(failed === undefined ? {} : { failed }) };
+}
+
+const PI_KEPT_PREFIX = Buffer.from('{"type":"message_end","message":{"role":"assistant"');
+
+/**
+ * Split Pi's stdout into lines and pass on only assistant `message_end` events. A line is dropped as soon as its start
+ * shows another event, so a large tool result is never buffered. An assistant answer over the output cap is not
+ * dropped but reported through `overflow`, so an earlier answer can never stand in for it.
+ */
+function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { push(chunk: Buffer): void; end(): void } {
+  let parts: Buffer[] = [];
+  let length = 0;
+  let skipping = false;
+  const finish = () => {
+    if (!skipping && length > 0) {
+      const line = Buffer.concat(parts, length);
+      try {
+        const event = JSON.parse(line.toString("utf8")) as { type?: unknown; message?: { role?: unknown } };
+        if (event?.type === "message_end" && event.message?.role === "assistant") keep(Buffer.concat([line, Buffer.from("\n")]));
+      } catch { /* Not one event: nothing arev reads. */ }
+    }
+    parts = []; length = 0; skipping = false;
+  };
+  const add = (piece: Buffer) => {
+    if (skipping || piece.length === 0) return;
+    parts.push(piece); length += piece.length;
+    const head = Buffer.concat(parts, Math.min(length, PI_KEPT_PREFIX.length));
+    if (!PI_KEPT_PREFIX.subarray(0, head.length).equals(head)) skipping = true;
+    else if (length > MAX_OUTPUT) { skipping = true; overflow(); }
+    if (skipping) { parts = []; length = 0; }
+  };
+  return {
+    push(chunk) {
+      let start = 0;
+      for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, start)) {
+        add(chunk.subarray(start, index));
+        finish();
+        start = index + 1;
+      }
+      add(chunk.subarray(start));
+    },
+    end: finish,
+  };
 }
 
 function runReviewer(
@@ -303,10 +384,14 @@ function runReviewer(
       total += chunk.length;
       if (total > MAX_OUTPUT) stop("the reviewer output exceeded 4 MiB");
     }
-    child.stdout?.on("data", chunk => capture(stdout, chunk));
+    // Pi's JSON stream repeats every file it reads in its tool events, so only the assistant message_end lines arev
+    // reads are kept as they arrive: the 4 MiB cap, the secret screen and any kept copy apply to those alone (#210).
+    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line), () => stop("Pi's answer exceeded 4 MiB")) : undefined;
+    child.stdout?.on("data", chunk => piLines ? piLines.push(chunk) : capture(stdout, chunk));
     child.stderr?.on("data", chunk => capture(stderr, chunk));
     child.on("error", () => stop("the reviewer executable could not be started"));
     child.on("close", code => {
+      piLines?.end();
       clearTimeout(timer);
       closeSync(stdout);
       closeSync(stderr);
@@ -528,8 +613,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   const callerHome = process.env.HOME ?? homedir();
   // Pi's settings pair defaultModel with defaultProvider, so a bare --model of the discovered default could pick another
-  // provider: Pi gets --model only when the caller passed one. Pi may also fall back to another model and its text mode
-  // does not say which it used, so a Pi record attests no model and its family stays unknown (issue #207).
+  // provider: Pi gets --model only when the caller passed one. Pi may also fall back to another model, so the attested
+  // model comes from Pi's JSON stream after the run (issue #210), never from the launch, and stays unknown until then.
   const launchModel = host === "pi" ? options.model ?? "unknown" : modelOf(host, callerHome, homes);
   const model = host === "pi" ? "unknown" : launchModel;
   const run: RunAttestation = {
@@ -551,6 +636,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   let removalRefusal: Refusal | undefined;
   let screening: Screening = { refused: [], warned: [] };
+  let piEvents: string | undefined;
+  let streamRefusal: Refusal | undefined;
   const retained = () => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
@@ -583,6 +670,22 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       try {
         try { screening = screenReviewerFiles(out); }
         finally {
+          // Pi's stdout is its whole JSON event stream, tool results included: it is read once, after screening, and
+          // removed unless --keep-session keeps it - here, so a dirty checkout or a failed cleanup removes it too (#210).
+          if (host === "pi") {
+            const streamFile = join(out, STDOUT_FILE);
+            try {
+              const stat = lstatSync(streamFile);
+              piEvents = stat.isFile() && stat.size <= MAX_OUTPUT ? readFileSync(streamFile, "utf8") : "";
+            } catch { piEvents = ""; }
+            if (!options["keep-session"]) {
+              try { rmSync(streamFile, { force: true }); }
+              catch {
+                streamRefusal = new Refusal(`Cannot remove Pi's event stream ${shown(streamFile)}`,
+                  `check its permissions and remove ${shown(streamFile)}`);
+              }
+            }
+          }
           // Remove the links even if a dirty checkout has to be retained for inspection.
           if (kimiHome !== undefined) {
             if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
@@ -605,7 +708,13 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     // The warning prints before the refusal check because the stderr redaction happened either way, and it names no
     // part of the redacted line: the kept file already holds the marker in its place.
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
+    if (streamRefusal !== undefined) throw streamRefusal;
     if (screening.refused.length) {
+      // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect.
+      if (host === "pi" && !options["keep-session"]) {
+        throw new Refusal(`Reviewer output was withheld (Pi's answer held a secret-shaped value)`,
+          "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers");
+      }
       throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
         `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);
     }
@@ -614,12 +723,37 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     const response = join(out, RESPONSE_FILE);
     const staged = join(out, RUN_REPORT_FILE);
     const hasStagedReport = existsSync(staged);
-    const file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
-    const retry = hasStagedReport
+    let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
+    const retry = host === "pi" && !options["keep-session"]
+      ? "rerun arev run --host pi with a fresh --out directory"
+      : hasStagedReport
       ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
       : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
+    // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
+    // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
+    const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
+    // When arev stopped Pi itself (timeout, output cap), that is the cause, not the answer Pi left unfinished.
+    if (outcome.reason !== undefined) throw new Refusal(outcome.reason, retry);
+    if (stream?.failed !== undefined) {
+      throw new Refusal(`Pi's final answer stopped (${stream.failed})`, retry);
+    }
     if (outcome.reason !== undefined || outcome.code !== 0) {
       throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
+    }
+    if (stream !== undefined) {
+      if (stream.text === undefined) {
+        throw new Refusal("Pi's output has no final assistant message", "rerun arev run --host pi with a fresh --out directory");
+      }
+      writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
+      file = response;
+      if (stream.model !== undefined) {
+        // A short model id can name different models at different providers, so the attested id carries the provider.
+        const id = stream.provider === undefined ? stream.model : `${stream.provider}/${stream.model}`;
+        run.model = id;
+        // A namespaced id such as anthropic/claude-sonnet-4 names its family after the last slash.
+        const name = stream.model.slice(stream.model.lastIndexOf("/") + 1);
+        run.observedFamily = modelFamily(name) ?? (stream.provider === undefined ? undefined : modelFamily(stream.provider)) ?? id;
+      }
     }
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.size > MAX_OUTPUT) throw new Refusal("The reviewer report is not a bounded regular file", retry);

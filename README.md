@@ -19,7 +19,7 @@ bun add -g @staix/agent-review
 - `arev rules`: Read the rules that apply to paths
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
-- `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session
+- `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session or Pi event stream
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
@@ -397,7 +397,7 @@ report, the prompt gives an exact JSON example with string paths in
 `coverage.reviewed`. The runner also accepts the opening-fence bullet that
 Kimi's text renderer may add.
 
-Pi starts as `pi -p --no-session --mode text --offline --no-mcp --tools
+Pi starts as `pi -p --no-session --mode json --offline --no-mcp --tools
 read,grep,find,ls --no-extensions --no-skills --no-prompt-templates
 --no-context-files`, with the prompt on stdin and its own agent directory.
 `--offline` keeps Pi from installing missing configured packages at startup.
@@ -408,11 +408,20 @@ staging at startup. The user's own Pi system prompts (`SYSTEM.md` and
 `--no-context-files` does not cover them. Pi has no sandbox flag and reads
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
-are the guard, as for Kimi. arev reads, writes and passes no Pi credential. Pi's
-text output does not say which model it used, and Pi can fall back to another
-one, so a Pi record's `reviewer.model` is `unknown`. Its `reviewer.modelFamily`
-is `pi`, as for any run the host id names, and the gate treats it as an unknown
-family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
+are the guard, as for Kimi. arev reads, writes and passes no Pi credential.
+Pi prints a JSON event stream. As it arrives, arev keeps only Pi's answers
+(assistant `message_end` events) and drops tool events and results, so the
+4 MiB output cap and the secret screen apply to the answers alone; an answer
+over the cap fails the run. It records
+the report from the text of the final answer, written to
+`reviewer-response.md`, and removes the kept answers unless `--keep-session`
+keeps them as `reviewer.stdout`. A stream with no final answer, or one whose
+final answer stopped on `error`, `aborted` or `length`, fails the run.
+When every assistant message names the same provider and model, the record's
+`reviewer.model` is `provider/model` and `reviewer.modelFamily` its family
+(from the model id, else from the provider, else that id as given). When they
+name none or several, the model is `unknown` and the family is `pi`, which the
+gate treats as an unknown family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
 reviewed worktree. It may start with `~` or be a `file:` URL, which arev
 expands as Pi does. When it is unset, arev still refuses a run whose default
 `~/.pi/agent` resolves inside the reviewed worktree.

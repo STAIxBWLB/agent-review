@@ -190,6 +190,11 @@ export interface RunAttestation {
   model: string;
   implementer: string;
   sameFamilyFallback: boolean;
+  /**
+   * The family of a model the run observed the reviewer answer with (Pi's JSON stream, issue #210). Only `arev run`
+   * sets it; without it a run record stores the host's family, as every existing attestation does.
+   */
+  observedFamily?: string;
 }
 
 export interface RecordOptions {
@@ -289,11 +294,11 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
   if (!reviewerRow) refuse("reviewer must be a plain object with id, modelFamily, started and sameFamilyFallback", "add the reviewer block to the report");
   let reviewer: ReviewRecordV1["reviewer"];
   if (options.run) {
-    const { host, model, implementer, sameFamilyFallback } = options.run;
+    const { host, model, implementer, sameFamilyFallback, observedFamily } = options.run;
     if (options.run.packetId !== options.packet.id) {
       refuse("The reviewer reported a different packet from the one given to this run", "use the packet issued for this review");
     }
-    reviewer = { id: host, modelFamily: storedFamily(host), model, implementer, sameFamilyFallback, started: "run" };
+    reviewer = { id: host, modelFamily: storedFamily(observedFamily ?? host), model, implementer, sameFamilyFallback, started: "run" };
   } else {
     const declaredImplementer = optionalText(reviewerRow, "implementer", MAX_NAME, "reviewer.implementer");
     const flaggedImplementer = options.implementer === undefined ? undefined : cliText(options.implementer, MAX_NAME, "--implementer");

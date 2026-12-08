@@ -877,6 +877,23 @@ test("the reviewer prompt discards a CI snapshot for a different head", () => {
   expect(prompt).not.toContain("stale check");
 });
 
+test("only the Claude prompt says why arev_record is allowed in plan mode", () => {
+  const { dir, git, write } = fixture();
+  write("file.txt", "base\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("file.txt", "change\n");
+  git("commit", "-qam", "head");
+  const { packet } = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  const prompt = (host?: string, hasMcp = true) =>
+    reviewerPrompt("/out", "/checkout", packet, hasMcp, dir, 5, undefined, undefined, host);
+  const sentence = " arev_record is this review's report channel: it writes only this run's report file outside the checkout and changes nothing in the repository, so it is allowed in plan mode and in a read-only review.";
+  expect(prompt("claude")).toBe(prompt().replace("with arev_record.", "with arev_record." + sentence));
+  expect(prompt("claude")).toContain(sentence);
+  for (const host of ["codex", "kimi", "pi"]) expect(prompt(host)).toBe(prompt());
+  expect(prompt("claude", false)).toBe(prompt(undefined, false));
+});
+
 test("an unsuccessful reviewer with a staged report must rerun", () => {
   const { cli, dir, home, out } = reviewer("mcp-failed");
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);

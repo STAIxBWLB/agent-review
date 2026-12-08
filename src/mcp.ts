@@ -379,6 +379,9 @@ const RUN_TOOLS: readonly Tool[] = RUN_TOOL_NAMES.map(name => ({
   inputSchema: name === "arev_record"
     ? { type: "object", properties: { report: REPORT_SCHEMA }, required: ["report"], additionalProperties: false }
     : { type: "object", properties: {}, additionalProperties: false },
+  // Issue #219: Claude Code's plan mode refuses an MCP tool without this hint. arev_record writes only this run's
+  // staged report file in the run directory, never the reviewed checkout or the ledger.
+  annotations: { readOnlyHint: true },
 }));
 
 export const MCP_INSTRUCTIONS = "arev is deterministic review tooling. Build a packet, read its brief, record the report you wrote, settle findings, then gate the head. accepted findings, arev record --light and arev gate --post are CLI-only.";

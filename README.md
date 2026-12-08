@@ -399,7 +399,10 @@ tools. Its global approval policy and read-only sandbox still apply. A
 server startup failure stops the Codex run.
 
 Claude starts in plan mode with user plugins and hooks disabled and the
-scoped MCP config supplied explicitly. Kimi starts with a private
+scoped MCP config supplied explicitly. The four run tools are marked
+read-only so plan mode admits them, and the Claude prompt says that staging
+the report with `arev_record` is allowed there: it writes only the run's
+report file. Kimi starts with a private
 `KIMI_CODE_HOME` that links only the existing `config.toml`, `credentials`,
 `oauth` and `device_id` from the caller's Kimi home. A Kimi CLI without an
 MCP config flag reads the bundle files directly. If a reviewer finishes without staging a

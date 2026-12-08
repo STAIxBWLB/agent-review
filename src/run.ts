@@ -103,7 +103,7 @@ function reviewerCiLine(head: string, ci: PrCiSnapshot): string {
 }
 
 export function reviewerPrompt(out: string, checkout: string, packet: ReviewPacket, hasMcp: boolean,
-  source: string, advisoryCap: number, instructions?: { sha256: string; text: string }, ci?: PrCiSnapshot): string {
+  source: string, advisoryCap: number, instructions?: { sha256: string; text: string }, ci?: PrCiSnapshot, host?: string): string {
   return [
     "Perform a read-only code review. Read the packet brief, rules and their referenced contract in this bundle:",
     // Issues #103 and #106: the merge-base root AGENTS.md is the one repository file the reviewer takes as instructions.
@@ -124,7 +124,10 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     "Check the acceptance criteria the change claims, then look for defects they do not name. For each changed branch, option and early return, check how it combines with the other options and states (two options together, a value above or below the expected one, every item filtered out), and whether the output shape and exit status stay the same across those paths.",
     ...(ci === undefined ? [] : [reviewerCiLine(packet.subject.head, ci)]),
     "Do not quote a secret-shaped value (a token, key, password or credential pattern), even from a fixture or a test; describe it and name its file and line.",
+    // Issue #219: in plan mode the Claude reviewer skips arev_record unless told why the call is allowed. Other hosts
+    // keep their prompt unchanged.
     hasMcp ? "Call arev_packet, then stage the report once with arev_record."
+        + (host === "claude" ? " arev_record is this review's report channel: it writes only this run's report file outside the checkout and changes nothing in the repository, so it is allowed in plan mode and in a read-only review." : "")
       : "MCP is unavailable. Read the bundle files directly.",
     "If you do not stage a report over MCP, end the answer with exactly one fenced json block and no trailing text.",
     // Issue #136: arev records the call outcome it observed; a reviewer read call as "every command I tried ran".
@@ -688,7 +691,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
           packetId: bundle.packet.id, advisoryCap: settings.advisoryCap,
         }) + "\n", { flag: "wx", mode: 0o600 });
       }
-      const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, sourceRoot, settings.advisoryCap, bundle.instructions, ci);
+      const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, sourceRoot, settings.advisoryCap, bundle.instructions, ci, host);
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };

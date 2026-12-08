@@ -387,6 +387,9 @@ test.each([
   const listed = replies[1].result.tools.map((tool: { name: string }) => tool.name);
   expect(listed).toEqual(names);
   expect(listed.some((name: string) => name.includes("decide"))).toBe(false);
+  // Issue #219: plan mode admits only tools marked read-only; the plain server's tools carry no annotations.
+  expect(replies[1].result.tools.map((tool: { annotations?: unknown }) => tool.annotations))
+    .toEqual(names.map(() => mode === "run" ? { readOnlyHint: true } : undefined));
   expect(replies[2].error).toBeUndefined();
   expect(replies[2].result).toMatchObject({
     isError: true, content: [{ type: "text", text: expect.stringContaining("report") }],

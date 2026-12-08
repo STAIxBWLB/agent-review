@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `arev run --host claude` stages its report over the run-scoped MCP server
+  again. Claude Code's plan mode refused the run tools, so the report came
+  through the answer fallback. The run tools now declare `readOnlyHint`, and
+  the Claude prompt says why `arev_record` is allowed in plan mode.
+  [Issue #219](https://github.com/STAIxBWLB/agent-review/issues/219)
+
 ## 0.23.0
 
 Pi can review as an opt-in host and its record names the model it used, the

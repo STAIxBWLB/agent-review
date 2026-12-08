@@ -1296,22 +1296,20 @@ test("arev run --host pi refuses Pi's default agent directory when it resolves i
 });
 
 // Issue #210: one distinct model attests it; none or several attest unknown with the host's family, as before.
-test("arev run --host pi attests unknown when Pi's answers name no model or several, and reads a family from the provider", () => {
-  for (const [requested, model, modelFamily] of [
-    ["fixture-silent", "unknown", "pi"],
-    ["fixture-two", "unknown", "pi"],
-    // One short id at two providers is two models, so it attests none.
-    ["fixture-two-providers", "unknown", "pi"],
-    ["fixture-provider", "openai/house-model", "openai"],
-    ["glm-5", "fixture/glm-5", "fixture/glm-5"],
-    // A namespaced model id reads its family after the last slash.
-    ["anthropic/claude-sonnet-4", "fixture/anthropic/claude-sonnet-4", "anthropic"],
-  ] as const) {
-    const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
-    const result = cli("run", "--host", "pi", "--model", requested, "--implementer", "claude", "--out", out);
-    expect(result.status, result.stderr).toBe(0);
-    expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model, modelFamily } } });
-  }
+test.each([
+  ["fixture-silent", "unknown", "pi"],
+  ["fixture-two", "unknown", "pi"],
+  // One short id at two providers is two models, so it attests none.
+  ["fixture-two-providers", "unknown", "pi"],
+  ["fixture-provider", "openai/house-model", "openai"],
+  ["glm-5", "fixture/glm-5", "fixture/glm-5"],
+  // A namespaced model id reads its family after the last slash.
+  ["anthropic/claude-sonnet-4", "fixture/anthropic/claude-sonnet-4", "anthropic"],
+] as const)("arev run --host pi with Pi answering %s attests model %s and family %s", (requested, model, modelFamily) => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", requested, "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model, modelFamily } } });
 });
 
 test("arev run --host pi fails a stream with no final assistant message and records nothing", () => {

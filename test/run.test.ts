@@ -103,7 +103,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         const requested = process.argv.includes("--model") ? process.argv[process.argv.indexOf("--model") + 1] : "qwen-coder";
         const answer = (text, model, provider) => event({ type: "message_end", message: { role: "assistant",
           content: [
-            { type: "thinking", thinking: requested === "fixture-secret-thinking" ? "ghp_" + "k".repeat(36) : "fixture" },
+            { type: "thinking", thinking: requested === "fixture-secret-thinking" ? "ghp_" + "k".repeat(36)
+              : requested === "fixture-big-thinking" ? "z".repeat(6 * 1024 * 1024) : "fixture" },
             ...(requested === "fixture-secret-thinking" ? [{ type: "toolCall", id: "t1", name: "grep",
               arguments: { pattern: "ghp_" + "k".repeat(36) } }] : []),
             { type: "text", text }],
@@ -143,7 +144,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           : requested === "fixture-two" || requested === "fixture-two-providers" ? "qwen-coder"
           : requested === "fixture-provider" ? "house-model"
           : requested === "fixture-secret-tool" || requested === "fixture-big" || requested === "fixture-secret-thinking"
-          || requested === "fixture-secret-meta" ? "qwen-coder" : requested;
+          || requested === "fixture-secret-meta" || requested === "fixture-big-thinking" ? "qwen-coder" : requested;
         answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
       });
     }
@@ -1389,7 +1390,7 @@ test("an oversized final Pi answer fails the run instead of recording an earlier
   const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
   const result = cli("run", "--host", "pi", "--model", "fixture-oversized", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("Pi's answer exceeded 4 MiB");
+  expect(result.stderr).toContain("the reviewer output exceeded 4 MiB");
   expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });
@@ -1456,4 +1457,11 @@ test("a single-slash file: PI_CODING_AGENT_DIR outside the worktree is forwarded
   expect(result.status, result.stderr).toBe(0);
   // Relative to the caller's cwd: <repo>/file:/../../arev-pi-agent-fixture is the repo's sibling.
   expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: join(realpathSync(dirname(dir)), "arev-pi-agent-fixture") });
+});
+
+test("a small Pi answer with more than 4 MiB of thinking records: the cap applies to the reduced answer", () => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-big-thinking", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model: "fixture/qwen-coder" } } });
 });

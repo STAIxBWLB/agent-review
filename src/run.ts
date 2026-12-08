@@ -309,6 +309,13 @@ function piStream(events: string): { text?: string; model?: string; provider?: s
     ...(failed === undefined ? {} : { failed }) };
 }
 
+/**
+ * The largest raw assistant event arev buffers. The 4 MiB output cap applies to the reduced answer line, so thinking
+ * blocks and tool-call arguments beyond it do not stop a run whose answer is small (#211); this bound keeps the
+ * buffer finite, and an event over it still fails the run rather than letting an earlier answer stand in.
+ */
+const MAX_PI_EVENT = 32 * 1024 * 1024;
+
 const PI_KEPT_PREFIX = Buffer.from('{"type":"message_end","message":{"role":"assistant"');
 
 /**
@@ -355,7 +362,7 @@ function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { pus
     parts.push(piece); length += piece.length;
     const head = Buffer.concat(parts, Math.min(length, PI_KEPT_PREFIX.length));
     if (!PI_KEPT_PREFIX.subarray(0, head.length).equals(head)) skipping = true;
-    else if (length > MAX_OUTPUT) { skipping = true; overflow(); }
+    else if (length > MAX_PI_EVENT) { skipping = true; overflow(); }
     if (skipping) { parts = []; length = 0; }
   };
   return {
@@ -406,7 +413,7 @@ function runReviewer(
     }
     // Pi's JSON stream repeats every file it reads in its tool events, so only the assistant message_end lines arev
     // reads are kept as they arrive: the 4 MiB cap, the secret screen and any kept copy apply to those alone (#210).
-    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line), () => stop("Pi's answer exceeded 4 MiB")) : undefined;
+    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line), () => stop("Pi's answer event exceeded 32 MiB")) : undefined;
     child.stdout?.on("data", chunk => piLines ? piLines.push(chunk) : capture(stdout, chunk));
     child.stderr?.on("data", chunk => capture(stderr, chunk));
     child.on("error", () => stop("the reviewer executable could not be started"));

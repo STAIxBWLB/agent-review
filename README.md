@@ -411,7 +411,8 @@ report for arev to record. The detached worktree and the clean-checkout check
 are the guard, as for Kimi. arev reads, writes and passes no Pi credential.
 Pi prints a JSON event stream. As it arrives, arev keeps only Pi's answers
 (assistant `message_end` events) and drops tool events and results, so the
-4 MiB output cap and the secret screen apply to the answers alone. It records
+4 MiB output cap and the secret screen apply to the answers alone; an answer
+over the cap fails the run. It records
 the report from the text of the final answer, written to
 `reviewer-response.md`, and removes the kept answers unless `--keep-session`
 keeps them as `reviewer.stdout`. A stream with no final answer, or one whose

@@ -123,6 +123,11 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           return;
         }
         if (requested === "fixture-no-answer") return;
+        if (requested === "fixture-oversized") {
+          answer(said.join("\\n"), "qwen-coder", "fixture");
+          answer("y".repeat(5 * 1024 * 1024), "kimi-k2", "fixture");
+          return;
+        }
         if (requested === "fixture-two") answer("Looking.", "kimi-k2", "moonshot");
         if (requested === "fixture-two-providers") answer("Looking.", "qwen-coder", "elsewhere");
         const model = requested === "fixture-silent" ? undefined
@@ -1368,4 +1373,23 @@ test("a secret-shaped value in Pi's answer refuses the run without naming a remo
   expect(result.stderr).not.toContain("inspect the redacted output");
   expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test("an oversized final Pi answer fails the run instead of recording an earlier answer", () => {
+  const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-oversized", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Pi's answer exceeded 4 MiB");
+  expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test("a failed Pi exit gives a fresh-output rerun step, not the removed stream", () => {
+  const { cli, out } = reviewer("failed", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("The reviewer exited unsuccessfully");
+  expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
+  expect(result.stderr).not.toContain("reviewer.stdout");
+  expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
 });

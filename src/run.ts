@@ -309,13 +309,14 @@ function piStream(events: string): { text?: string; model?: string; provider?: s
     ...(failed === undefined ? {} : { failed }) };
 }
 
-const PI_KEPT_PREFIX = Buffer.from('{"type":"message_end"');
+const PI_KEPT_PREFIX = Buffer.from('{"type":"message_end","message":{"role":"assistant"');
 
 /**
  * Split Pi's stdout into lines and pass on only assistant `message_end` events. A line is dropped as soon as its start
- * shows another event, so a large tool result is never buffered.
+ * shows another event, so a large tool result is never buffered. An assistant answer over the output cap is not
+ * dropped but reported through `overflow`, so an earlier answer can never stand in for it.
  */
-function piLineFilter(keep: (line: Buffer) => void): { push(chunk: Buffer): void; end(): void } {
+function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { push(chunk: Buffer): void; end(): void } {
   let parts: Buffer[] = [];
   let length = 0;
   let skipping = false;
@@ -334,7 +335,7 @@ function piLineFilter(keep: (line: Buffer) => void): { push(chunk: Buffer): void
     parts.push(piece); length += piece.length;
     const head = Buffer.concat(parts, Math.min(length, PI_KEPT_PREFIX.length));
     if (!PI_KEPT_PREFIX.subarray(0, head.length).equals(head)) skipping = true;
-    else if (length > MAX_OUTPUT) skipping = true;
+    else if (length > MAX_OUTPUT) { skipping = true; overflow(); }
     if (skipping) { parts = []; length = 0; }
   };
   return {
@@ -385,7 +386,7 @@ function runReviewer(
     }
     // Pi's JSON stream repeats every file it reads in its tool events, so only the assistant message_end lines arev
     // reads are kept as they arrive: the 4 MiB cap, the secret screen and any kept copy apply to those alone (#210).
-    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line)) : undefined;
+    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line), () => stop("Pi's answer exceeded 4 MiB")) : undefined;
     child.stdout?.on("data", chunk => piLines ? piLines.push(chunk) : capture(stdout, chunk));
     child.stderr?.on("data", chunk => capture(stderr, chunk));
     child.on("error", () => stop("the reviewer executable could not be started"));
@@ -723,7 +724,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     const staged = join(out, RUN_REPORT_FILE);
     const hasStagedReport = existsSync(staged);
     let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
-    const retry = hasStagedReport
+    const retry = host === "pi" && !options["keep-session"]
+      ? "rerun arev run --host pi with a fresh --out directory"
+      : hasStagedReport
       ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
       : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
     // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and

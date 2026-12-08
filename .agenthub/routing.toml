@@ -35,7 +35,7 @@ peers = ["claude", "codex"]
 local_allowed = false
 
 [classes.implement]
-peers = ["pi", "local", "codex", "kimi"]
+peers = ["pi", "local", "codex", "kimi", "jcode"]
 route = "hub/stage"
 pi_backend = "dgx"
 escalate_to = ["codex", "kimi", "claude"]

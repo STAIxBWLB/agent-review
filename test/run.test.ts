@@ -1455,5 +1455,5 @@ test("a single-slash file: PI_CODING_AGENT_DIR outside the worktree is forwarded
   const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
   expect(result.status, result.stderr).toBe(0);
   // Relative to the caller's cwd: <repo>/file:/../../arev-pi-agent-fixture is the repo's sibling.
-  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: join(dirname(dir), "arev-pi-agent-fixture") });
+  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: join(realpathSync(dirname(dir)), "arev-pi-agent-fixture") });
 });

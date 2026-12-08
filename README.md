@@ -413,8 +413,9 @@ text output does not say which model it used, and Pi can fall back to another
 one, so a Pi record's `reviewer.model` is `unknown`. Its `reviewer.modelFamily`
 is `pi`, as for any run the host id names, and the gate treats it as an unknown
 family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
-reviewed worktree. It may start with `~`, which arev expands to your home
-directory as Pi does.
+reviewed worktree. It may start with `~` or be a `file:` URL, which arev
+expands as Pi does. When it is unset, arev still refuses a run whose default
+`~/.pi/agent` resolves inside the reviewed worktree.
 
 The PR brief includes earlier rounds, and a successful run reports the number
 of distinct reviewed heads. It also tells the implementer to stop patching and

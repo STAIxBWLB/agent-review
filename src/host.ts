@@ -14,6 +14,7 @@
 import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
 import { secretShaped } from "./ledger.ts";
@@ -62,11 +63,19 @@ export function hostConfigVariable(host: string): string | undefined {
  * directory (issue #207); every other host's value is a path as given. arev reads no Pi config: this only decides which
  * directory is passed to Pi and checked against the reviewed worktree.
  */
-export function hostConfigPath(host: string, value: string, home: string): string {
+export function hostConfigPath(host: string, value: string, home: string): string | undefined {
   if (host !== "pi") return value;
   if (value === "~") return home;
-  return value.startsWith("~/") ? join(home, value.slice(2)) : value;
+  if (value.startsWith("~/")) return join(home, value.slice(2));
+  // Pi also reads a file: URL as the path it names; a malformed one names no directory.
+  if (value.startsWith("file:")) {
+    try { return fileURLToPath(value); } catch { return undefined; }
+  }
+  return value;
 }
+
+/** Pi's agent directory when PI_CODING_AGENT_DIR is unset or empty. */
+export const PI_DEFAULT_AGENT_DIRECTORY = join(".pi", "agent");
 /**
  * The only flag value a refusal echoes: an identity in that charset that also matches no secret pattern. A flag value is
  * the caller's untrusted text and stderr is output, so anything else is named as withheld - and composing both screens

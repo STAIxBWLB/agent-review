@@ -49,7 +49,7 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   // case pins them empty, so what this machine exports cannot decide a case.
   symlinkSync(hostGit(), join(bin, "git"));
   const repo = fixture({ HOME: userHome, PATH: `${bin}:/usr/bin:/bin`, OPENAI_API_KEY: "fixture-not-for-reviewer",
-    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", ...env });
+    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "", ...env });
   const { git, write } = repo;
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
   write("REVIEW.md", review);
@@ -89,7 +89,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       writeFileSync(${JSON.stringify(probeCwdFile)}, process.cwd());
       // The probe is its own invocation, so what it received is written here rather than at the reviewer's later step.
       writeFileSync(${JSON.stringify(probeHomesFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
-        .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"].includes(key)))));
+        .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
       console.log("fixture help: --plan");
       process.exit(0);
     }
@@ -106,7 +106,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       .filter(([key]) => key.startsWith("GIT_")).sort())));
     // The host config homes this process received, so a case can read them without asserting on the rest of the env.
     writeFileSync(${JSON.stringify(hostHomesFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"].includes(key)))));
+      .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
     writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
     writeFileSync(${JSON.stringify(runCwdFile)}, process.cwd());
     if (host === "claude") {
@@ -1213,5 +1213,38 @@ test("arev run --host pi expands a ~ PI_CODING_AGENT_DIR as Pi does instead of r
   const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
   expect(result.status, result.stderr).toBe(0);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi" } } });
-  expect(existsSync(hostHomesFile)).toBe(true);
+  // The expanded directory is what Pi receives.
+  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent") });
+});
+
+test("arev run --host pi refuses a PI_CODING_AGENT_DIR inside the worktree or a malformed file: URL before starting Pi", () => {
+  for (const [value, message] of [
+    [".pi-agent", "The PI_CODING_AGENT_DIR directory is inside the source worktree"],
+    ["file://remote-host/agent", "The PI_CODING_AGENT_DIR value is not a valid file: URL"],
+  ] as const) {
+    const { cli, out, argvFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: value });
+    const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(message);
+    expect(existsSync(argvFile)).toBe(false);
+  }
+});
+
+test("arev run --host pi forwards a file: URL PI_CODING_AGENT_DIR as the path it names", () => {
+  const agent = mkdtempSync(join(tmpdir(), "arev-run-pi-agent-"));
+  scratch.push(agent);
+  const { cli, out, hostHomesFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "file://" + agent });
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(hostHomesFile, "utf8"))).toEqual({ PI_CODING_AGENT_DIR: agent });
+});
+
+test("arev run --host pi refuses Pi's default agent directory when it resolves inside the worktree", () => {
+  const { cli, dir, out, argvFile, userHome } = reviewer("json", "# Review\n", "pi");
+  mkdirSync(join(dir, "pi-home"));
+  symlinkSync(join(dir, "pi-home"), join(userHome, ".pi"));
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("The default PI_CODING_AGENT_DIR directory is inside the source worktree");
+  expect(existsSync(argvFile)).toBe(false);
 });

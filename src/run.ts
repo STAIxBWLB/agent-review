@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
-import { chooseHost, hostConfigPath, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
+import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
@@ -169,8 +169,20 @@ function hostConfigHomes(cwd: string, root: string, host: string): NodeJS.Proces
   const key = hostConfigVariable(host);
   if (key === undefined) return {};
   const value = process.env[key];
-  if (value === undefined || value === "") return {};
-  const path = resolve(cwd, hostConfigPath(host, value, homedir()));
+  if (value === undefined || value === "") {
+    // Pi starts from its default agent directory, and arev passes nothing; that directory is still not allowed to sit
+    // inside the reviewed worktree (issue #207). The other hosts' defaults are left as they were.
+    if (host === "pi" && insideWorktree(root, join(homedir(), PI_DEFAULT_AGENT_DIRECTORY))) {
+      throw new Refusal(`The default ${key} directory is inside the source worktree`,
+        `point ${key} outside the reviewed worktree`);
+    }
+    return {};
+  }
+  const expanded = hostConfigPath(host, value, homedir());
+  if (expanded === undefined) {
+    throw new Refusal(`The ${key} value is not a valid file: URL`, `set ${key} to a directory path, or unset it`);
+  }
+  const path = resolve(cwd, expanded);
   if (insideWorktree(root, path)) {
     throw new Refusal(`The ${key} directory is inside the source worktree`,
       `point ${key} outside the reviewed worktree, or unset it`);

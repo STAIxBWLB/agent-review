@@ -301,32 +301,26 @@ test("arev host answers with the model from CODEX_HOME", () => {
 });
 
 // Issue #207: Pi is a known host that --hosts accepts, but it stays out of the default rotation.
-test("pi is accepted by --hosts and modelOf, and the default rotation is unchanged", () => {
+test("pi is accepted by --hosts, arev reads no Pi config, and the default rotation is unchanged", () => {
   expect(HOST_ORDER).toEqual(["claude", "codex", "kimi"]);
   expect(KNOWN_HOSTS).toEqual(["claude", "codex", "kimi", "pi"]);
   expect(chooseHost(448, "claude", new Set([...KNOWN_HOSTS]), HOST_ORDER).host).not.toBe("pi");
   const home = mkdtempSync(join(tmpdir(), "arev-host-pi-"));
   try {
+    // Issue #207, narrowed: a Pi settings file is never read for a model.
     mkdirSync(join(home, ".pi", "agent"), { recursive: true });
-    writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
-    expect(modelOf("pi", home)).toBe("qwen-coder");
-    const relocated = mkdtempSync(join(tmpdir(), "arev-host-pi-dir-"));
-    writeFileSync(join(relocated, "settings.json"), JSON.stringify({ defaultModel: "glm-5" }));
-    expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: relocated })).toBe("glm-5");
-    // Pi expands a leading ~ in its agent directory, so arev reads the same settings Pi does.
-    expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: "~/.pi/agent" })).toBe("qwen-coder");
+    writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "qwen-coder" }));
+    expect(modelOf("pi", home)).toBe("unknown");
     expect(hostConfigPath("pi", "~", home)).toBe(home);
+    expect(hostConfigPath("pi", "~/agent", home)).toBe(join(home, "agent"));
+    expect(hostConfigPath("pi", "~other/agent", home)).toBe("~other/agent");
     expect(hostConfigPath("codex", "~/x", home)).toBe("~/x");
-    // A settings file over the bound is refused from its size, before it is read.
-    writeFileSync(join(relocated, "settings.json"), JSON.stringify({ defaultModel: "glm-5", pad: "x".repeat(70 * 1024) }));
-    expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: relocated })).toBe("unknown");
-    rmSync(relocated, { recursive: true, force: true });
     const bin = join(home, "bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "pi"), "#!/bin/sh\n", { mode: 0o755 });
     const result = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "--pr", "1", "--implementer", "claude", "--hosts", "pi", "--json"],
       { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home } });
     expect(result.exitCode, result.stderr.toString()).toBe(0);
-    expect(JSON.parse(result.stdout.toString())).toMatchObject({ host: "pi", model: "qwen-coder" });
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({ host: "pi", model: "unknown" });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

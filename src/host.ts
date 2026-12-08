@@ -48,7 +48,6 @@ const HOST_CONFIG: Record<string, { directory: string; file: string; key: string
   claude: { directory: ".claude", file: "settings.json", key: "model" },
   codex: { directory: ".codex", file: "config.toml", key: "model" },
   kimi: { directory: ".kimi-code", file: "config.toml", key: "default_model" },
-  pi: { directory: ".pi/agent", file: "settings.json", key: "defaultModel" },
 };
 
 export const KIMI_CONFIG_DIRECTORY = HOST_CONFIG.kimi!.directory;
@@ -60,7 +59,8 @@ export function hostConfigVariable(host: string): string | undefined {
 
 /**
  * A config home value as the host reads it. Pi 1.8.0 expands a leading `~` or `~/` in PI_CODING_AGENT_DIR to the home
- * directory (issue #207); every other host's value is a path as given.
+ * directory (issue #207); every other host's value is a path as given. arev reads no Pi config: this only decides which
+ * directory is passed to Pi and checked against the reviewed worktree.
  */
 export function hostConfigPath(host: string, value: string, home: string): string {
   if (host !== "pi") return value;
@@ -130,21 +130,21 @@ export function availableHosts(unavailable: ReadonlySet<string>, pathEnv: string
 }
 
 /** Read Claude settings from a real config directory and a bounded regular file. */
-function readJsonSettings(directory: string, file: string, limit = MAX_CLAUDE_CONFIG_BYTES): Record<string, unknown> | undefined {
+function readClaudeSettings(directory: string, file: string): Record<string, unknown> | undefined {
   const configHome = resolve(directory);
   if (!lstatSync(configHome).isDirectory()) return undefined;
   const fd = openSync(join(configHome, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit) return undefined;
-    const buffer = Buffer.alloc(limit + 1);
+    if (!stat.isFile() || stat.size > MAX_CLAUDE_CONFIG_BYTES) return undefined;
+    const buffer = Buffer.alloc(MAX_CLAUDE_CONFIG_BYTES + 1);
     let bytes = 0;
     while (bytes < buffer.length) {
       const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
       if (count === 0) break;
       bytes += count;
     }
-    if (bytes > limit) return undefined;
+    if (bytes > MAX_CLAUDE_CONFIG_BYTES) return undefined;
     const document: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytes)));
     if (document === null || typeof document !== "object" || Array.isArray(document)) return undefined;
     return document as Record<string, unknown>;
@@ -163,14 +163,11 @@ export function modelOf(host: string, home: string, env: Readonly<Record<string,
   if (!config) return "unknown";
   const variable = hostConfigVariable(host);
   const relocated = variable === undefined ? undefined : env[variable];
-  const directory = relocated === undefined || relocated === "" ? join(home, config.directory) : hostConfigPath(host, relocated, home);
+  const directory = relocated === undefined || relocated === "" ? join(home, config.directory) : relocated;
   let document: Record<string, unknown> | undefined;
   try {
     if (host === "claude") {
-      document = readJsonSettings(directory, config.file);
-    } else if (config.file.endsWith(".json")) {
-      // Opened without following links or blocking, and size-checked before reading, as for Claude's settings.
-      document = readJsonSettings(directory, config.file, MAX_CONFIG_BYTES);
+      document = readClaudeSettings(directory, config.file);
     } else {
       const text = readFileSync(join(directory, config.file), "utf8");
       if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) return "unknown";

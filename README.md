@@ -193,11 +193,12 @@ the answer. A missing or invalid model or unreadable config yields `unknown`.
 `arev run` passes a known model explicitly using `--model` for Claude and
 `-m` for Codex and Kimi.
 Pi is an opt-in host: `--host pi` and `--hosts pi` accept it, but it is not in
-the default rotation. For Pi, arev reads `defaultModel` from
-`~/.pi/agent/settings.json` (`PI_CODING_AGENT_DIR` overrides the directory)
-for `arev host` only. `arev run` passes no model to Pi, so Pi keeps its own
-default provider, unless the caller gives `arev run --host pi --model ID`.
-Other hosts refuse `--model`, and arev never picks Pi without `--host pi`.
+the default rotation. arev reads no Pi config, so `arev host` reports Pi's
+model as `unknown`. `arev run` passes no model to Pi, so Pi keeps its own
+default model and provider, unless the caller gives
+`arev run --host pi --model ID`; the ID takes letters, digits, dots, colons,
+slashes, `@`, dashes and underscores, with no spaces. Other hosts refuse
+`--model`, and arev never picks Pi without `--host pi`.
 The command reads no repository and writes no ledger.
 
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can
@@ -400,16 +401,20 @@ Pi starts as `pi -p --no-session --mode text --offline --no-mcp --tools
 read,grep,find,ls --no-extensions --no-skills --no-prompt-templates
 --no-context-files`, with the prompt on stdin and its own agent directory.
 `--offline` keeps Pi from installing missing configured packages at startup.
-The user's own Pi system prompts (`SYSTEM.md` and `APPEND_SYSTEM.md` in Pi's
-agent directory) stay active, since `--no-context-files` does not cover them. Pi has no sandbox flag and reads
+Under `--offline` Pi does not download `rg` or `fd`, so its grep and find
+tools need them installed. A managed Pi install may still clean its own update
+staging at startup. The user's own Pi system prompts (`SYSTEM.md` and
+`APPEND_SYSTEM.md` in Pi's agent directory) stay active, since
+`--no-context-files` does not cover them. Pi has no sandbox flag and reads
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
 are the guard, as for Kimi. arev reads, writes and passes no Pi credential. Pi's
 text output does not say which model it used, and Pi can fall back to another
 one, so a Pi record's `reviewer.model` is `unknown`. Its `reviewer.modelFamily`
 is `pi`, as for any run the host id names, and the gate treats it as an unknown
-family. `PI_CODING_AGENT_DIR` may start with `~`, which arev expands to your
-home directory as Pi does.
+family. arev passes `PI_CODING_AGENT_DIR` on to Pi and refuses one inside the
+reviewed worktree. It may start with `~`, which arev expands to your home
+directory as Pi does.
 
 The PR brief includes earlier rounds, and a successful run reports the number
 of distinct reviewed heads. It also tells the implementer to stop patching and

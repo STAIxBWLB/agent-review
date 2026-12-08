@@ -579,6 +579,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   let removalRefusal: Refusal | undefined;
   let screening: Screening = { refused: [], warned: [] };
+  let piEvents: string | undefined;
+  let streamRefusal: Refusal | undefined;
   const retained = () => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
@@ -611,6 +613,22 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       try {
         try { screening = screenReviewerFiles(out); }
         finally {
+          // Pi's stdout is its whole JSON event stream, tool results included: it is read once, after screening, and
+          // removed unless --keep-session keeps it - here, so a dirty checkout or a failed cleanup removes it too (#210).
+          if (host === "pi") {
+            const streamFile = join(out, STDOUT_FILE);
+            try {
+              const stat = lstatSync(streamFile);
+              piEvents = stat.isFile() && stat.size <= MAX_OUTPUT ? readFileSync(streamFile, "utf8") : "";
+            } catch { piEvents = ""; }
+            if (!options["keep-session"]) {
+              try { rmSync(streamFile, { force: true }); }
+              catch {
+                streamRefusal = new Refusal(`Cannot remove Pi's event stream ${shown(streamFile)}`,
+                  `check its permissions and remove ${shown(streamFile)}`);
+              }
+            }
+          }
           // Remove the links even if a dirty checkout has to be retained for inspection.
           if (kimiHome !== undefined) {
             if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
@@ -633,17 +651,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     // The warning prints before the refusal check because the stderr redaction happened either way, and it names no
     // part of the redacted line: the kept file already holds the marker in its place.
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
-    // Pi's stdout is its whole JSON event stream, tool results included: it is read once, screened, and removed unless
-    // --keep-session asks to keep it (issue #210).
-    let piEvents: string | undefined;
-    if (host === "pi") {
-      const streamFile = join(out, STDOUT_FILE);
-      try {
-        const stat = lstatSync(streamFile);
-        piEvents = stat.isFile() && stat.size <= MAX_OUTPUT ? readFileSync(streamFile, "utf8") : "";
-      } catch { piEvents = ""; }
-      if (!options["keep-session"]) rmSync(streamFile, { force: true });
-    }
+    if (streamRefusal !== undefined) throw streamRefusal;
     if (screening.refused.length) {
       throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
         `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);

@@ -1307,3 +1307,16 @@ test("arev run --host pi --keep-session keeps the screened event stream", () => 
   expect(result.status, result.stderr).toBe(0);
   expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain('"message_end"');
 });
+
+test("a dirty Pi run retains the checkout but removes the event stream without --keep-session", () => {
+  const { cli, git, out, runCwdFile } = reviewer("dirty", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("this review is void");
+  const checkout = join(dirname(readFileSync(runCwdFile, "utf8")), "checkout");
+  expect(existsSync(join(checkout, "changed-by-reviewer.txt"))).toBe(true);
+  expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
+  rmSync(join(checkout, "changed-by-reviewer.txt"));
+  git("worktree", "remove", checkout);
+  rmSync(dirname(checkout), { recursive: true });
+});

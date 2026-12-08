@@ -59,6 +59,8 @@ export interface RoundSignal {
  * A head is new-blocking by its last record; it is compared against every id, at any severity, from every record of
  * earlier heads, so a re-review that drops an id or raises an advisory to blocking does not count as new.
  * #188: replay each record in ledger order after the last decision so later records cannot clear the stop.
+ * #205: a head stops counting once each of its open blocking findings is resolved accepted or false_positive before
+ * the next record for the PR, unless the stop has already fired.
  */
 function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: number) {
   const decision = events.findLastIndex(event => event.type === "decision" && event.pr === pr);
@@ -68,9 +70,25 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   const blocking = new Set<string>(), paths = new Set<string>();
   let changesRequested = 0, stop = false;
   let stoppedAfter: number | undefined;
+  // #205: the open blocking ids of the latest record and whether each one's last resolve settles it, judged at the next
+  // record for the PR or the end of the replay. A fired stop stays.
+  let pending: { index: number; head: string; settled: Map<string, boolean> } | undefined;
+  const settle = () => {
+    if (pending !== undefined && stoppedAfter === undefined && [...pending.settled.values()].every(Boolean)) {
+      changesRequested -= 1;
+      latest[pending.index]!.requested = false;
+    }
+    pending = undefined;
+  };
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
+    if (event.type === "resolve" && pending !== undefined && event.head === pending.head
+      && (event.pr === undefined || event.pr === pr) && pending.settled.has(event.finding)) {
+      pending.settled.set(event.finding, event.as === "accepted" || event.as === "false_positive");
+    }
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
+    // #205: any next record for the PR, incomplete included, closes the settling window.
+    settle();
     // #197: a record that reviewed no path is not a round, so a reviewer that read nothing cannot latch a PR.
     if (recordIncomplete(event.record)) continue;
     const { packet, findings } = event.record;
@@ -91,6 +109,8 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
       if (path !== undefined && !deniedReportPath(path) && !secretShaped(path)) paths.add(path);
     }
     latest[index] = { requested, blocking: headBlocking };
+    if (requested) pending = { index, head, settled: new Map(findings
+      .filter(finding => finding.severity === "blocking" && finding.disposition === "open").map(finding => [finding.id, false])) };
     // The convergence window stays fixed at the two most recently introduced heads. A re-review can
     // change either head's verdict or name an id earlier in head order, but cannot undo a fired stop.
     stop = changesRequested >= stopAfter && latest.length >= 2 &&
@@ -98,6 +118,7 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
         entry.blocking.some(id => firstNamed.get(id) === latest.length - 2 + offset));
     if (stop) stoppedAfter ??= changesRequested;
   }
+  settle();
   const signal: RoundSignal = { round: heads.size, changesRequested, stop, latched: stoppedAfter !== undefined,
     blockingIds: blocking.size, paths: [...paths].sort() };
   return { signal, stoppedAfter };

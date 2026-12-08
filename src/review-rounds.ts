@@ -84,6 +84,8 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
       pending = undefined;
     }
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
+    // #205: any next record for the PR, incomplete included, closes the settling window.
+    pending = undefined;
     // #197: a record that reviewed no path is not a round, so a reviewer that read nothing cannot latch a PR.
     if (recordIncomplete(event.record)) continue;
     const { packet, findings } = event.record;

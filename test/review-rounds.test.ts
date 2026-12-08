@@ -123,6 +123,11 @@ test("#205 AC3: a resolve after the next record changes nothing, and a fired sto
   // Below the threshold, a late resolve naming the earlier head does not settle the same id recurring on the pending head.
   const recurring = [rec("1", ["bugs:a"]), rec("2", ["bugs:a"]), resolve("1", "bugs:a", "accepted")];
   expect(roundSignal(recurring, 7, 3)).toMatchObject({ changesRequested: 2, stop: false, latched: false });
+  // An incomplete record is not a round but still ends the settling window.
+  const blind = rec("2", ["bugs:b"]);
+  if (blind.type === "record") blind.record.incomplete = "no coverage";
+  const afterBlind = [rec("1", ["bugs:a"]), blind, resolve("1", "bugs:a", "accepted"), rec("3", ["bugs:c"])];
+  expect(roundSignal(afterBlind, 7, 2)).toMatchObject({ changesRequested: 2, stop: true, latched: true });
   const fired = [rec("1", ["bugs:a"]), rec("2", ["bugs:c"]), resolve("2", "bugs:c", "accepted")];
   expect(roundSignal(fired, 7, 2)).toMatchObject({ changesRequested: 2, stop: true, latched: true });
 });

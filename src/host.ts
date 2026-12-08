@@ -57,6 +57,16 @@ export const KIMI_CONFIG_DIRECTORY = HOST_CONFIG.kimi!.directory;
 export function hostConfigVariable(host: string): string | undefined {
   return CONFIG_HOME_VARIABLES[host];
 }
+
+/**
+ * A config home value as the host reads it. Pi 1.8.0 expands a leading `~` or `~/` in PI_CODING_AGENT_DIR to the home
+ * directory (issue #207); every other host's value is a path as given.
+ */
+export function hostConfigPath(host: string, value: string, home: string): string {
+  if (host !== "pi") return value;
+  if (value === "~") return home;
+  return value.startsWith("~/") ? join(home, value.slice(2)) : value;
+}
 /**
  * The only flag value a refusal echoes: an identity in that charset that also matches no secret pattern. A flag value is
  * the caller's untrusted text and stderr is output, so anything else is named as withheld - and composing both screens
@@ -153,7 +163,7 @@ export function modelOf(host: string, home: string, env: Readonly<Record<string,
   if (!config) return "unknown";
   const variable = hostConfigVariable(host);
   const relocated = variable === undefined ? undefined : env[variable];
-  const directory = relocated === undefined || relocated === "" ? join(home, config.directory) : relocated;
+  const directory = relocated === undefined || relocated === "" ? join(home, config.directory) : hostConfigPath(host, relocated, home);
   let document: Record<string, unknown> | undefined;
   try {
     if (host === "claude") {

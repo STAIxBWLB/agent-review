@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HOST_ORDER, KNOWN_HOSTS, availableHosts, chooseHost, modelOf, onPath } from "../src/host.ts";
+import { HOST_ORDER, KNOWN_HOSTS, availableHosts, hostConfigPath, chooseHost, modelOf, onPath } from "../src/host.ts";
 
 const temp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 const BLOCKED = "blocked: no review host can run";
@@ -313,6 +313,10 @@ test("pi is accepted by --hosts and modelOf, and the default rotation is unchang
     const relocated = mkdtempSync(join(tmpdir(), "arev-host-pi-dir-"));
     writeFileSync(join(relocated, "settings.json"), JSON.stringify({ defaultModel: "glm-5" }));
     expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: relocated })).toBe("glm-5");
+    // Pi expands a leading ~ in its agent directory, so arev reads the same settings Pi does.
+    expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: "~/.pi/agent" })).toBe("qwen-coder");
+    expect(hostConfigPath("pi", "~", home)).toBe(home);
+    expect(hostConfigPath("codex", "~/x", home)).toBe("~/x");
     // A settings file over the bound is refused from its size, before it is read.
     writeFileSync(join(relocated, "settings.json"), JSON.stringify({ defaultModel: "glm-5", pad: "x".repeat(70 * 1024) }));
     expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: relocated })).toBe("unknown");

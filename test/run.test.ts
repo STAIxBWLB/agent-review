@@ -1148,7 +1148,7 @@ test("arev run --host pi builds the read-only argv, attaches no MCP and records 
   expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
   for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
-    record: { reviewer: { id: "pi", modelFamily: "unknown", model: "unknown", started: "run", implementer: "claude" } },
+    record: { reviewer: { id: "pi", modelFamily: "pi", model: "unknown", started: "run", implementer: "claude" } },
   });
 });
 
@@ -1158,7 +1158,7 @@ test("arev run --host pi attests no model from Pi's settings", () => {
   writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "coding" }));
   expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
   const piReviewer = (readLedger(dir, { home }).at(-1) as { record: { reviewer: { id: string; model: string; modelFamily: string } } }).record.reviewer;
-  expect(piReviewer).toMatchObject({ id: "pi", model: "unknown", modelFamily: "unknown" });
+  expect(piReviewer).toMatchObject({ id: "pi", model: "unknown", modelFamily: "pi" });
   // An unverified Pi family pairs with no implementer under today's gate rule (#207 Q1 goes to its own issue).
   expect(sameFamilyRule(piReviewer, "qwen")).toBeUndefined();
   expect(sameFamilyRule(piReviewer, "pi")).toBe("same-id");
@@ -1178,7 +1178,7 @@ test("arev run --host pi --model overrides Pi's settings, and no run file carrie
   expect(argv.slice(-2)).toEqual(["--model", "kimi-k2"]);
   expect(argv).not.toContain("--agent-dir");
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({
-    record: { reviewer: { id: "pi", model: "unknown", modelFamily: "unknown" } } });
+    record: { reviewer: { id: "pi", model: "unknown", modelFamily: "pi" } } });
   const files = (path: string): string[] => statSync(path).isDirectory()
     ? readdirSync(path).flatMap(name => files(join(path, name))) : [path];
   for (const file of files(out)) expect(readFileSync(file, "utf8")).not.toContain(canary);
@@ -1205,4 +1205,13 @@ test("arev run picks Pi only through --host pi, even when the implementer is pi 
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("No selected reviewer executable is available");
   expect(existsSync(argvFile)).toBe(false);
+});
+
+test("arev run --host pi expands a ~ PI_CODING_AGENT_DIR as Pi does instead of refusing it as in-worktree", () => {
+  const { cli, dir, home, out, hostHomesFile, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "~/.pi/agent" });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi" } } });
+  expect(existsSync(hostHomesFile)).toBe(true);
 });

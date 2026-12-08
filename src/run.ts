@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
-import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
+import { chooseHost, hostConfigPath, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
@@ -170,7 +170,7 @@ function hostConfigHomes(cwd: string, root: string, host: string): NodeJS.Proces
   if (key === undefined) return {};
   const value = process.env[key];
   if (value === undefined || value === "") return {};
-  const path = resolve(cwd, value);
+  const path = resolve(cwd, hostConfigPath(host, value, homedir()));
   if (insideWorktree(root, path)) {
     throw new Refusal(`The ${key} directory is inside the source worktree`,
       `point ${key} outside the reviewed worktree, or unset it`);

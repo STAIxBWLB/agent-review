@@ -11,8 +11,9 @@
 - Add Pi as an opt-in reviewer host: `arev run --host pi` starts Pi read-only
   without MCP and records the report it prints, and `arev host --hosts pi`
   accepts it. `--model ID` picks Pi's model. The default rotation stays
-  `claude, codex, kimi`. A Pi record's model and family are `unknown`, since
-  Pi does not report the model it used (#207).
+  `claude, codex, kimi`. A Pi record's model is `unknown`, since Pi does
+  not report the model it used, and its family is `pi`, which the gate treats
+  as an unknown family (#207).
 
 ### Upgrade
 

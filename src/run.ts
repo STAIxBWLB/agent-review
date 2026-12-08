@@ -316,6 +316,22 @@ const PI_KEPT_PREFIX = Buffer.from('{"type":"message_end","message":{"role":"ass
  * shows another event, so a large tool result is never buffered. An assistant answer over the output cap is not
  * dropped but reported through `overflow`, so an earlier answer can never stand in for it.
  */
+/**
+ * An assistant message reduced to what arev reads: its text parts, model, provider and stop reason. Thinking blocks
+ * and tool-call arguments are dropped here, so the secret screen and any kept copy cover only the answer (#211).
+ */
+function piAnswerLine(message: Record<string, unknown>): Buffer {
+  const content = Array.isArray(message.content)
+    ? message.content.filter((part: unknown) => part && typeof part === "object" && (part as { type?: unknown }).type === "text"
+      && typeof (part as { text?: unknown }).text === "string").map((part: unknown) => ({ type: "text", text: (part as { text: string }).text }))
+    : [];
+  const kept: Record<string, unknown> = { role: "assistant", content };
+  for (const key of ["model", "provider", "stopReason", "errorMessage"]) {
+    if (typeof message[key] === "string") kept[key] = message[key];
+  }
+  return Buffer.from(JSON.stringify({ type: "message_end", message: kept }) + "\n");
+}
+
 function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { push(chunk: Buffer): void; end(): void } {
   let parts: Buffer[] = [];
   let length = 0;
@@ -324,8 +340,8 @@ function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { pus
     if (!skipping && length > 0) {
       const line = Buffer.concat(parts, length);
       try {
-        const event = JSON.parse(line.toString("utf8")) as { type?: unknown; message?: { role?: unknown } };
-        if (event?.type === "message_end" && event.message?.role === "assistant") keep(Buffer.concat([line, Buffer.from("\n")]));
+        const event = JSON.parse(line.toString("utf8")) as { type?: unknown; message?: Record<string, unknown> };
+        if (event?.type === "message_end" && event.message?.role === "assistant") keep(piAnswerLine(event.message));
       } catch { /* Not one event: nothing arev reads. */ }
     }
     parts = []; length = 0; skipping = false;
@@ -710,9 +726,12 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
     if (streamRefusal !== undefined) throw streamRefusal;
     if (screening.refused.length) {
-      // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect.
+      // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
+      // answer only when a redaction in it is the cause; any other entry is named as the screen reported it (#211).
       if (host === "pi" && !options["keep-session"]) {
-        throw new Refusal(`Reviewer output was withheld (Pi's answer held a secret-shaped value)`,
+        const failed = /: (removed after screening failed|could not be screened or removed)$/;
+        const answerOnly = screening.refused.every(entry => entry.startsWith(`${STDOUT_FILE}: `) && !failed.test(entry));
+        throw new Refusal(`Reviewer output was withheld (${answerOnly ? "Pi's answer held a secret-shaped value" : screening.refused.join(", ")})`,
           "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers");
       }
       throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
@@ -724,7 +743,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     const staged = join(out, RUN_REPORT_FILE);
     const hasStagedReport = existsSync(staged);
     let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
-    const retry = host === "pi" && !options["keep-session"]
+    // Pi's kept stdout is its event stream, never a report to import, so a Pi failure names the decoded answer once it
+    // exists and otherwise a fresh rerun (#211).
+    let retry = host === "pi"
       ? "rerun arev run --host pi with a fresh --out directory"
       : hasStagedReport
       ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
@@ -746,6 +767,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       }
       writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
       file = response;
+      if (options["keep-session"]) {
+        retry = `inspect ${shown(response)} and use arev record or arev import --from brief with a corrected report`;
+      }
       if (stream.model !== undefined) {
         // A short model id can name different models at different providers, so the attested id carries the provider.
         const id = stream.provider === undefined ? stream.model : `${stream.provider}/${stream.model}`;

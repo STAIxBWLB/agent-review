@@ -413,14 +413,19 @@ read,grep,find,ls --no-extensions --no-skills --no-prompt-templates
 `--offline` keeps Pi from installing missing configured packages at startup.
 Under `--offline` Pi does not download `rg` or `fd`, so its grep and find
 tools need them installed. A managed Pi install may still clean its own update
-staging at startup. The user's own Pi system prompts (`SYSTEM.md` and
+staging at startup, and Pi may migrate its own profile at startup even with
+`--offline` and `--no-session`: with legacy OAuth or key settings and no
+`auth.json`, it can rename the legacy OAuth file, rewrite `settings.json` and
+create `auth.json` in its agent directory. arev still reads, writes and passes
+no Pi config. The user's own Pi system prompts (`SYSTEM.md` and
 `APPEND_SYSTEM.md` in Pi's agent directory) stay active, since
 `--no-context-files` does not cover them. Pi has no sandbox flag and reads
 MCP servers only from that directory, so it runs without MCP and prints the
 report for arev to record. The detached worktree and the clean-checkout check
 are the guard, as for Kimi. arev reads, writes and passes no Pi credential.
 Pi prints a JSON event stream. As it arrives, arev keeps only Pi's answers
-(assistant `message_end` events) and drops tool events and results, so the
+(assistant `message_end` events, reduced to their text parts) and drops tool
+events, tool results, thinking blocks and tool-call arguments, so the
 4 MiB output cap and the secret screen apply to the answers alone; an answer
 over the cap fails the run. It records
 the report from the text of the final answer, written to

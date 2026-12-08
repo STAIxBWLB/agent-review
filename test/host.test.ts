@@ -315,6 +315,9 @@ test("pi is accepted by --hosts, arev reads no Pi config, and the default rotati
     expect(hostConfigPath("pi", "~/agent", home)).toBe(join(home, "agent"));
     expect(hostConfigPath("pi", "~other/agent", home)).toBe("~other/agent");
     expect(hostConfigPath("codex", "~/x", home)).toBe("~/x");
+    // Issue #211: only a literal file:// URL is decoded, as Pi's normalizePath does.
+    expect(hostConfigPath("pi", "file:/var/tmp/pi-agent", home)).toBe("file:/var/tmp/pi-agent");
+    expect(hostConfigPath("pi", "file:///var/tmp/pi-agent", home)).toBe("/var/tmp/pi-agent");
     const bin = join(home, "bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "pi"), "#!/bin/sh\n", { mode: 0o755 });

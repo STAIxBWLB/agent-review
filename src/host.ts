@@ -67,8 +67,9 @@ export function hostConfigPath(host: string, value: string, home: string): strin
   if (host !== "pi") return value;
   if (value === "~") return home;
   if (value.startsWith("~/")) return join(home, value.slice(2));
-  // Pi also reads a file: URL as the path it names; a malformed one names no directory.
-  if (value.startsWith("file:")) {
+  // Pi decodes only a literal file:// URL (normalizePath); any other file: spelling is a path to it, so to arev too
+  // (issue #211). A malformed file:// URL names no directory.
+  if (value.startsWith("file://")) {
     try { return fileURLToPath(value); } catch { return undefined; }
   }
   return value;

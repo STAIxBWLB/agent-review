@@ -74,7 +74,8 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   let pending: { index: number; head: string; open: Set<string> } | undefined;
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
-    if (event.type === "resolve" && pending !== undefined && stoppedAfter === undefined && (event.pr === pr || event.head === pending.head)
+    if (event.type === "resolve" && pending !== undefined && stoppedAfter === undefined && event.head === pending.head
+      && (event.pr === undefined || event.pr === pr)
       && (event.as === "accepted" || event.as === "false_positive") && pending.open.delete(event.finding)
       && pending.open.size === 0) {
       // Every blocker the person settled before the next record: the head is not a requested round. A fired stop stays.

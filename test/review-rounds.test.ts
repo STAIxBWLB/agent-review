@@ -92,13 +92,16 @@ test("#197 AC2: a record that reviewed no path on a packet with units is not a r
   expect(roundSignal([...events, flagged], 7, 3)).toMatchObject({ round: 2, changesRequested: 2 });
 });
 
-function resolve(head: string, finding: string, as: "accepted" | "false_positive" | "fixed", pr: number | undefined = 7): LedgerEvent {
-  return { v: 1, type: "resolve", at, head: head.repeat(40), finding, as, ...(pr === undefined ? {} : { pr }) };
+function resolve(head: string, finding: string, as: "accepted" | "false_positive" | "fixed", pr: number | null = 7): LedgerEvent {
+  return { v: 1, type: "resolve", at, head: head.repeat(40), finding, as, ...(pr === null ? {} : { pr }) };
 }
 
 test("#205 AC1: a head whose blockers were all accepted before the next record is not a round", () => {
-  const events = [rec("1", ["bugs:a", "bugs:b"]), resolve("1", "bugs:a", "accepted"), resolve("1", "bugs:b", "false_positive", undefined),
+  const events = [rec("1", ["bugs:a", "bugs:b"]), resolve("1", "bugs:a", "accepted"), resolve("1", "bugs:b", "false_positive", null),
     rec("2", ["bugs:c"])];
+  const pr = events[2]!;
+  expect(pr.type === "resolve" && !("pr" in pr)).toBe(true);
+  // A resolve without a PR settles by its head.
   expect(roundSignal(events, 7, 2)).toMatchObject({ round: 2, changesRequested: 1, stop: false, latched: false });
 });
 
@@ -109,11 +112,17 @@ test("#205 AC2: an unresolved or fixed blocker still counts", () => {
   expect(roundSignal(fixed, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
   const otherPr = [rec("1", ["bugs:a"]), resolve("9", "bugs:a", "accepted", 8), rec("2", ["bugs:c"])];
   expect(roundSignal(otherPr, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
+  // A resolve scoped to another PR does not settle a blocker on a shared head and id.
+  const sharedHead = [rec("1", ["bugs:a"]), resolve("1", "bugs:a", "accepted", 8), rec("2", ["bugs:c"])];
+  expect(roundSignal(sharedHead, 7, 2)).toMatchObject({ changesRequested: 2, stop: true });
 });
 
 test("#205 AC3: a resolve after the next record changes nothing, and a fired stop stays latched", () => {
   const late = [rec("1", ["bugs:a"]), rec("2", ["bugs:c"]), resolve("1", "bugs:a", "accepted")];
   expect(roundSignal(late, 7, 2)).toMatchObject({ changesRequested: 2, stop: true, latched: true });
+  // Below the threshold, a late resolve naming the earlier head does not settle the same id recurring on the pending head.
+  const recurring = [rec("1", ["bugs:a"]), rec("2", ["bugs:a"]), resolve("1", "bugs:a", "accepted")];
+  expect(roundSignal(recurring, 7, 3)).toMatchObject({ changesRequested: 2, stop: false, latched: false });
   const fired = [rec("1", ["bugs:a"]), rec("2", ["bugs:c"]), resolve("2", "bugs:c", "accepted")];
   expect(roundSignal(fired, 7, 2)).toMatchObject({ changesRequested: 2, stop: true, latched: true });
 });

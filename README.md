@@ -138,6 +138,16 @@ GitHub lists open pull requests for this endpoint only while the commit is
 outside the default branch, so a head already on `main` has no open pull
 request for a status to leak onto.
 
+The gate also checks that the reviewer is independent of the implementer the
+record names. A reviewer with the implementer's id or model family passes only
+with `sameFamilyFallback` and `[gate] same_family = "allow"` in `REVIEW.md` at
+the merge base. A reviewer whose model family arev cannot name from its id or
+its recorded `modelFamily`, such as a Pi run on a local model, is no proof of
+independence: it passes only with `[gate] same_family = "allow"`. Older records
+are judged by the same rule. A known reviewer family against an implementer
+whose family arev cannot name still passes. A version number on a model name is
+ignored when naming its family, so `qwen3-coder` is Alibaba's.
+
 ### Evidence for unsupported claims
 
 ```sh

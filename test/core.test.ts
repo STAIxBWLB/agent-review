@@ -44,7 +44,7 @@ test("core records a blocking finding and gates the head after resolution", () =
     // #196 AC1: the core refuses a verdict that contradicts the blocking findings, as agent-hub's path calls it.
     const mismatch = {
       v: 1, packet: { id: bundle.packet.id, subject: { head } },
-      reviewer: { id: "fixture-reviewer", modelFamily: "fixture-reviewer", started: "self", implementer: "fixture-author", sameFamilyFallback: false },
+      reviewer: { id: "fixture-reviewer", modelFamily: "anthropic", started: "self", implementer: "fixture-author", sameFamilyFallback: false },
       coverage: { reviewed: ["feature.ts"], skipped: [] }, findings: [], verdict: "changes_requested", call: { ok: true },
     };
     expect(() => core.recordReview(dir, mismatch, { label: "fixture" })).toThrow("the verdict is changes_requested but no finding is blocking");
@@ -55,7 +55,7 @@ test("core records a blocking finding and gates the head after resolution", () =
     core.recordReview(dir, {
       v: 1,
       packet: { id: bundle.packet.id, subject: { head } },
-      reviewer: { id: "fixture-reviewer", modelFamily: "fixture-reviewer", started: "self",
+      reviewer: { id: "fixture-reviewer", modelFamily: "anthropic", started: "self",
         implementer: "fixture-author", sameFamilyFallback: false },
       coverage: { reviewed: ["feature.ts"], skipped: [] },
       findings: [{ id: finding, term: "bugs", severity: "blocking", disposition: "open", origin: "introduced",

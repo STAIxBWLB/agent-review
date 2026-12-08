@@ -23,7 +23,7 @@ function reviewFixture(twoClaims = false) {
     disposition: "open", origin: "introduced", path: "draft.md", text: "This result lacks a citation.\nVerify it against primary evidence." };
   f.write("report.json", JSON.stringify({
     v: 1, packet,
-    reviewer: { id: "fixture-reviewer", modelFamily: "fixture-reviewer", started: "manual",
+    reviewer: { id: "fixture-reviewer", modelFamily: "anthropic", started: "manual",
       implementer: "fixture-author", sameFamilyFallback: false },
     coverage: { reviewed: ["draft.md"], skipped: [] },
     findings: [finding, ...(twoClaims ? [{ ...finding, id: secondaryId, text: "Verify the method." }] : [])],

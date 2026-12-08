@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { mcpHandlers } from "../src/mcp.ts";
+import { modelFamily, reviewerFamilyKnown } from "../src/family.ts";
 import { gateReport } from "../src/gate.ts";
 import { appendEvent, ledgerPath, recordId, Refusal, secretShaped, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 import { parseReviewRecord, resolveCommand, resolveFinding } from "../src/record.ts";
@@ -525,6 +526,44 @@ test("issue #190: a suffixed peer id of the implementer's family is a same-famil
   // AC4: legacy cross reviews in either direction, with free-text families as old ledgers hold them.
   expect(gated(denying, { id: "codex", modelFamily: "gpt", started: "self", implementer: "claude", sameFamilyFallback: false }).ok).toBe(true);
   expect(gated(denying, { id: "claude", modelFamily: "claude", started: "self", implementer: "codex", sameFamilyFallback: false }).ok).toBe(true);
+});
+
+test("issue #209: an unknown reviewer family fails the gate unless [gate] same_family = allow", () => {
+  const denying = fixture();
+  const allowing = fixture('# Review\n[gate]\nsame_family = "allow"\n');
+  const gated = (f: { repo: string; base: string; head: string }, reviewer: Record<string, unknown>) => {
+    const home = temp("arev-hub-"), subject: Subject = { kind: "range", base: f.base, head: f.head, mergeBase: f.base };
+    seed({ repo: f.repo, home, subject, record: recordFor(subject, { reviewer }) });
+    return gateReport(f.repo, { head: f.head, home });
+  };
+  // AC1: a Pi run on a local model, as an old record replays it too.
+  const pi = { id: "pi", modelFamily: "local-model", started: "self", implementer: "codex", sameFamilyFallback: false };
+  const refused = gated(denying, pi);
+  expect(refused.ok).toBe(false);
+  expect(refused.open).toEqual(["the reviewer pi's model family (local-model) is unknown, so independence cannot be checked; it passes only with [gate] same_family = \"allow\""]);
+  expect(gated(allowing, pi).ok).toBe(true);
+  // AC2: a known family different from the implementer's still passes, a Pi record with an observed family included.
+  expect(gated(denying, { ...pi, modelFamily: "anthropic" }).ok).toBe(true);
+  // Same-id and same-family keep their messages.
+  expect(gated(denying, { ...pi, id: "codex", modelFamily: "local-model" }).open)
+    .toEqual(['the reviewer codex is the implementer; a self-review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
+  expect(gated(denying, { ...pi, modelFamily: "openai" }).open)
+    .toEqual(['the reviewer pi is the implementer\'s family (openai); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
+  // A versioned id naming another family does not hide a recorded family that matches the implementer's.
+  expect(gated(denying, { ...pi, id: "qwen3-coder", modelFamily: "openai" }).open)
+    .toEqual(['the reviewer qwen3-coder is the implementer\'s family (openai); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
+});
+
+test("issue #209: a version number on a model name still maps its family", () => {
+  expect(modelFamily("qwen3-coder")).toBe("alibaba");
+  expect(modelFamily("qwen3")).toBe("alibaba");
+  expect(modelFamily("gpt5")).toBe("openai");
+  expect(modelFamily("gpt-5.1")).toBe("openai");
+  expect(modelFamily("kimi-k2")).toBe("moonshot");
+  expect(modelFamily("glm-5")).toBeUndefined();
+  expect(modelFamily("3")).toBeUndefined();
+  expect(reviewerFamilyKnown({ id: "pi", modelFamily: "qwen3-coder" })).toBe(true);
+  expect(reviewerFamilyKnown({ id: "pi", modelFamily: "local-model" })).toBe(false);
 });
 
 test("a failed reviewer call fails the gate", () => {

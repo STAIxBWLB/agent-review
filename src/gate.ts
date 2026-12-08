@@ -7,7 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { Refusal, appendEvent, recordIncomplete, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
-import { modelFamily, sameFamilyRule } from "./family.ts";
+import { modelFamily, reviewerFamilyKnown, sameFamilyRule } from "./family.ts";
 import { validPrBaseRef } from "./packet.ts";
 import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
 import { reviewStopItem } from "./review-rounds.ts";
@@ -232,6 +232,11 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
       open.push(familyRule === "same-id"
         ? `the reviewer ${reviewer.id} is the implementer; a self-review passes only with sameFamilyFallback and [gate] same_family = "allow"`
         : `the reviewer ${reviewer.id} is the implementer's family (${modelFamily(implementer ?? "") ?? ""}); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"`);
+    }
+    // Issue #209: a reviewer family arev cannot name is no proof of independence, so it passes only where REVIEW.md
+    // allows same-family reviews. An unknown implementer family against a known reviewer family keeps passing.
+    if (implementer !== undefined && !selfReview && !reviewerFamilyKnown(reviewer) && !allowed) {
+      open.push(`the reviewer ${reviewer.id}'s model family (${reviewer.modelFamily}) is unknown, so independence cannot be checked; it passes only with [gate] same_family = "allow"`);
     }
     // A declared fallback on someone else's review needs the same setting; on a self-review the condition above names it.
     if (reviewer.sameFamilyFallback && !allowed && !selfReview) {

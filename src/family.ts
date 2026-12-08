@@ -11,19 +11,29 @@ const ALIASES: Readonly<Record<string, string>> = {
   qwen: "alibaba", alibaba: "alibaba",
 };
 
-/** The canonical family of a family name or peer id, or undefined when unknown. A suffixed id maps by its prefix. */
+/**
+ * The canonical family of a family name or peer id, or undefined when unknown. A suffixed id maps by its prefix, and a
+ * version number on the name or prefix is ignored, so `qwen3-coder` and `gpt5` map like `qwen` and `gpt` (issue #209).
+ */
 export function modelFamily(value: string): string | undefined {
   const lower = value.trim().toLowerCase();
-  if (Object.hasOwn(ALIASES, lower)) return ALIASES[lower];
   const dash = lower.indexOf("-");
-  if (dash <= 0) return undefined;
-  const prefix = lower.slice(0, dash);
-  return Object.hasOwn(ALIASES, prefix) ? ALIASES[prefix] : undefined;
+  for (const name of dash > 0 ? [lower, lower.slice(0, dash)] : [lower]) {
+    for (const candidate of [name, name.replace(/(?<=[a-z])[0-9][0-9.]*$/, "")]) {
+      if (Object.hasOwn(ALIASES, candidate)) return ALIASES[candidate];
+    }
+  }
+  return undefined;
 }
 
 /** What a write stores: the canonical family when known, else the value as given. */
 export function storedFamily(value: string): string {
   return modelFamily(value) ?? value;
+}
+
+/** Whether arev can name the reviewer's family from its id or its recorded model family (issue #209). */
+export function reviewerFamilyKnown(reviewer: { id: string; modelFamily: string }): boolean {
+  return modelFamily(reviewer.id) !== undefined || modelFamily(reviewer.modelFamily) !== undefined;
 }
 
 /**
@@ -32,7 +42,8 @@ export function storedFamily(value: string): string {
  */
 export function sameFamilyRule(reviewer: { id: string; modelFamily: string }, implementer: string): "same-id" | "same-family" | undefined {
   if (reviewer.id === implementer) return "same-id";
-  const mine = modelFamily(reviewer.id) ?? modelFamily(reviewer.modelFamily);
+  // Either name matching is enough: a versioned id such as qwen3-coder must not hide a recorded family that matches.
   const theirs = modelFamily(implementer);
-  return mine !== undefined && mine === theirs ? "same-family" : undefined;
+  if (theirs === undefined) return undefined;
+  return modelFamily(reviewer.id) === theirs || modelFamily(reviewer.modelFamily) === theirs ? "same-family" : undefined;
 }

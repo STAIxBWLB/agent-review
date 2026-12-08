@@ -24,6 +24,12 @@
   fails the run. A run attestation
   gains an optional `observedFamily`; existing attestations record as before
   (#210).
+- `arev gate` fails a record whose reviewer model family arev cannot name,
+  since it cannot show the review is independent, unless `REVIEW.md` sets
+  `[gate] same_family = "allow"`. Old records are judged by the same rule on
+  replay. A known reviewer family against an unknown implementer family still
+  passes. Model family names now ignore a version number, so `qwen3-coder` maps
+  to `alibaba` and `gpt5` to `openai` (#209).
 
 ### Upgrade
 
@@ -34,6 +40,14 @@ and `gateReport` then leaves out the review-stop item it built from that
 count. The other core calls return what 1.3.0 returned. A range consumer that checks
 the contract major adds 2 to the majors it supports once it reads the round
 signal this way.
+
+The 2.0.0 major also covers #209, which changes consumer-visible core output
+in the same unreleased cycle, so the contract stays 2.0.0 and the snapshot is
+unchanged (its fixture reviewer family is known). `gateReport` now returns
+`ok: false` with an unknown-family item for a record whose reviewer family is
+unknown, unless `REVIEW.md` sets `[gate] same_family = "allow"`. `recordReview`
+stores `alibaba` or `openai` for a versioned family such as `qwen3-coder` or
+`gpt5`, where 1.3.0 stored the name as given.
 
 ## 0.22.0
 

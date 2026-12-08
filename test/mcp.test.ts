@@ -398,7 +398,7 @@ test("stdio packet, record and gate complete over actual JSON-RPC", () => {
   const { packet } = buildPacket(dir, { kind: "range", base, head: "HEAD" });
   const report = {
     v: 1, packet,
-    reviewer: { id: "reviewer-fixture", modelFamily: "fixture-family", started: "manual",
+    reviewer: { id: "reviewer-fixture", modelFamily: "anthropic", started: "manual",
       implementer: "implementer-fixture", sameFamilyFallback: false },
     coverage: { reviewed: packet.units.map(unit => unit.path), skipped: [] },
     findings: [], verdict: "approved", call: { ok: true },
@@ -439,7 +439,7 @@ test("MCP selects and resolves findings only in the requested PR thread", () => 
     appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet });
     handlers.arev_record({ report: {
       v: 1, packet,
-      reviewer: { id: "reviewer-fixture", modelFamily: "fixture-family", started: "manual",
+      reviewer: { id: "reviewer-fixture", modelFamily: "anthropic", started: "manual",
         implementer: "implementer-fixture", sameFamilyFallback: false },
       coverage: { reviewed: packet.units.map(unit => unit.path), skipped: [] },
       findings: [{ id: "bugs:fixture", term: "bugs", severity: "blocking",
@@ -467,7 +467,7 @@ test("MCP records a contract-bearing packet without rereading the original contr
   rmSync(contract);
   const report = {
     v: 1, packet,
-    reviewer: { id: "fixture-reviewer", modelFamily: "fixture-family", started: "manual", sameFamilyFallback: false },
+    reviewer: { id: "fixture-reviewer", modelFamily: "anthropic", started: "manual", sameFamilyFallback: false },
     coverage: { reviewed: ["src/a.ts"], skipped: [] },
     findings: [], verdict: "approved", call: { ok: true },
   };

@@ -194,9 +194,10 @@ the answer. A missing or invalid model or unreadable config yields `unknown`.
 `-m` for Codex and Kimi.
 Pi is an opt-in host: `--host pi` and `--hosts pi` accept it, but it is not in
 the default rotation. For Pi, arev reads `defaultModel` from
-`~/.pi/agent/settings.json` (`PI_CODING_AGENT_DIR` overrides the directory) and
-passes it with `--model`. `arev run --host pi --model ID` overrides it; other
-hosts refuse `--model`.
+`~/.pi/agent/settings.json` (`PI_CODING_AGENT_DIR` overrides the directory)
+for the record only, so Pi keeps its own default provider. `arev run --host pi
+--model ID` passes `--model ID` to Pi and records that model. Other hosts
+refuse `--model`, and arev never picks Pi without `--host pi`.
 The command reads no repository and writes no ledger.
 
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can

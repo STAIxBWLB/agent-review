@@ -460,7 +460,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     if (executable !== undefined) executables.set(host, executable);
   }
   const choice = options.host === undefined
-    ? chooseHost(Number(options.pr ?? 0), options.implementer, new Set(executables.keys()), HOST_ORDER)
+    ? chooseHost(Number(options.pr ?? 0), options.implementer,
+      // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
+      new Set([...executables.keys()].filter(host => HOST_ORDER.includes(host))), HOST_ORDER)
     : { host: options.host };
   const host = choice.host;
   const executable = host === undefined ? undefined : executables.get(host);
@@ -512,6 +514,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   const callerHome = process.env.HOME ?? homedir();
   const model = options.model ?? modelOf(host, callerHome, homes);
+  // Pi's settings pair defaultModel with defaultProvider, so a bare --model of the discovered default could pick another
+  // provider: Pi gets --model only when the caller passed one (issue #207).
+  const launchModel = host === "pi" && options.model === undefined ? "unknown" : model;
   const run: RunAttestation = {
     packetId: bundle.packet.id, host, model, implementer: options.implementer,
     sameFamilyFallback: host === options.implementer,
@@ -557,7 +562,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
-      outcome = await runReviewer(executable, host, hostArgs(host, model, checkout, launch, out, prompt, mcp), launch, out, prompt,
+      outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp), launch, out, prompt,
         options.timeout, pathEnv, reviewerHomes);
     } finally {
       try {

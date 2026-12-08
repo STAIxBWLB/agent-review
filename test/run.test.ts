@@ -1143,8 +1143,7 @@ test("arev run --host pi builds the read-only argv, attaches no MCP and records 
   const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual(["-p", "--no-session", "--mode", "text", "--no-mcp",
-    "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files",
-    "--model", "qwen-coder"]);
+    "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files"]);
   expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
   for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
@@ -1189,4 +1188,12 @@ test("arev run --model is refused for a host other than pi and for a malformed i
   const bad = cli("run", "--host", "pi", "--model", "a b", "--implementer", "claude", "--out", out);
   expect(bad.status).toBe(2);
   expect(bad.stderr).toContain("--model takes a model id");
+});
+
+test("arev run picks Pi only through --host pi, even when the implementer is pi and no rotation host is on PATH", () => {
+  const { cli, out, argvFile } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  const result = cli("run", "--implementer", "pi", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("No selected reviewer executable is available");
+  expect(existsSync(argvFile)).toBe(false);
 });

@@ -2,15 +2,29 @@
 
 ## Unreleased
 
+## 0.24.0
+
+`arev run` can pin the PR range its caller already checked, and the Claude
+reviewer stages its report over MCP again.
+
+- Add `arev run --expect-base` and `--expect-head` for PR reviews. A mismatch
+  refuses the run before packet creation, ledger writes or reviewer startup.
+  [Issue #217](https://github.com/STAIxBWLB/agent-review/issues/217)
 - `arev run --host claude` stages its report over the run-scoped MCP server
   again. Claude Code's plan mode refused the run tools, so the report came
   through the answer fallback. The run tools now declare `readOnlyHint`, and
   the Claude prompt says why `arev_record` is allowed in plan mode.
   [Issue #219](https://github.com/STAIxBWLB/agent-review/issues/219)
 
-- Add `arev run --expect-base` and `--expect-head` for PR reviews. A mismatch
-  refuses the run before packet creation, ledger writes or reviewer startup.
-  [Issue #217](https://github.com/STAIxBWLB/agent-review/issues/217)
+### Upgrade
+
+Update with `asuite update arev`, or `bun add -g @staix/agent-review@0.24.0`.
+
+`CORE_CONTRACT` stays 2.0.0: every core call returns what 0.23.0 returned. The
+core `PacketRequest` for a PR accepts optional `expectBase` and `expectHead`.
+
+agent-hub pins 0.23.0, whose `arev run` rejects the two flags as a usage
+error. Raise the pin to 0.24.0 in the change that passes them.
 
 ## 0.23.0
 

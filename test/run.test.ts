@@ -92,7 +92,10 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       console.log("fixture help: --plan");
       process.exit(0);
     }
-    const checkout = process.argv[process.argv.indexOf("--add-dir") + 1];
+    // Pi takes no --add-dir: it finds the checkout in the prompt it reads on stdin.
+    const checkout = host === "pi"
+      ? JSON.parse(/^Read the detached checkout at ("(?:[^"\\\\]|\\\\.)*")/m.exec(readFileSync(0, "utf8"))?.[1] ?? '""')
+      : process.argv[process.argv.indexOf("--add-dir") + 1];
     if (!checkout || checkout === process.cwd() || !process.cwd().endsWith("/launch") ||
         process.env.AREV_FIXTURE_CHECKOUT_ENV || !readFileSync(checkout + "/bunfig.toml", "utf8").includes("Reviewed configuration")) process.exit(18);
     const packet = JSON.parse(readFileSync(out + "/packet.json", "utf8"));
@@ -128,6 +131,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       symlinkSync(${JSON.stringify(probeHomesFile)}, sessions + "/external-file");
       symlinkSync(${JSON.stringify(userHome)}, sessions + "/external-dir");
       if (mode === "removal-fails" || mode === "removal-and-review-fail") chmodSync(sessions + "/nested", 0o500);
+    } else if (host === "pi") {
+      if (!process.argv.includes("--no-mcp") || process.argv.includes("--agent-dir")) process.exit(9);
     } else if (!process.argv.includes("read-only")) process.exit(9);
     // What a reviewer does first: a stat change makes git rewrite the index entry, which is what fires post-index-change.
     if (mode === "hook") {
@@ -1128,4 +1133,29 @@ test("#196 AC1: arev run refuses an approved report with an open blocking findin
   expect(result.stderr).toContain("the verdict is approved while blocking finding bugs:run-new is open");
   expect(result.stderr).toContain("change the verdict or the finding's severity");
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+// Issue #207: Pi runs read-only with --no-mcp in its own agent directory, reads the prompt on stdin and prints the report.
+test("arev run --host pi builds the read-only argv, attaches no MCP and records the printed report", () => {
+  const { cli, dir, home, out, argvFile, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
+  const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(argvFile, "utf8"))).toEqual(["-p", "--no-session", "--mode", "text", "--no-mcp",
+    "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files",
+    "--model", "qwen-coder"]);
+  expect(existsSync(join(out, ".arev-run.json"))).toBe(false);
+  for (const name of readdirSync(out)) expect(name).not.toMatch(/mcp/);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record",
+    record: { reviewer: { id: "pi", modelFamily: "alibaba", model: "qwen-coder", started: "run", implementer: "claude" } },
+  });
+});
+
+test("arev run --host pi with an unknown model family records the model id as given", () => {
+  const { cli, dir, home, out, userHome } = reviewer("json", "# Review\n", "pi", "", { PI_CODING_AGENT_DIR: "" });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(join(userHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultModel: "coding" }));
+  expect(cli("run", "--host", "pi", "--implementer", "claude", "--out", out).status).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", modelFamily: "coding" } } });
 });

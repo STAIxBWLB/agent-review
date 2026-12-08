@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HOST_ORDER, availableHosts, chooseHost, modelOf, onPath } from "../src/host.ts";
+import { HOST_ORDER, KNOWN_HOSTS, availableHosts, chooseHost, modelOf, onPath } from "../src/host.ts";
 
 const temp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 const BLOCKED = "blocked: no review host can run";
@@ -177,7 +177,7 @@ test("arev host without --implementer or --pr is refused, and an unknown host id
       expect(result.stderr).toContain("→ arev host --help");
     }
     expect(run({ PATH: bin }, "host", "--pr", "448", "--implementer", "claude", "--hosts", "qwen").stderr)
-      .toContain("claude, codex, kimi");
+      .toContain("claude, codex, kimi, pi");
     // An unknown id is caller text, so it is echoed only when it is an identity that is not secret-shaped.
     const echoed = run({ PATH: bin }, "host", "--pr", "448", "--implementer", "claude", "--hosts", "sk-abcdefghijklmnopqrstuvwx");
     expect(echoed.code).toBe(2);
@@ -298,4 +298,28 @@ test("arev host answers with the model from CODEX_HOME", () => {
   } finally {
     for (const directory of [home, relocated, bin]) rmSync(directory, { recursive: true, force: true });
   }
+});
+
+// Issue #207: Pi is a known host that --hosts accepts, but it stays out of the default rotation.
+test("pi is accepted by --hosts and modelOf, and the default rotation is unchanged", () => {
+  expect(HOST_ORDER).toEqual(["claude", "codex", "kimi"]);
+  expect(KNOWN_HOSTS).toEqual(["claude", "codex", "kimi", "pi"]);
+  expect(chooseHost(448, "claude", new Set([...KNOWN_HOSTS]), HOST_ORDER).host).not.toBe("pi");
+  const home = mkdtempSync(join(tmpdir(), "arev-host-pi-"));
+  try {
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "local", defaultModel: "qwen-coder" }));
+    expect(modelOf("pi", home)).toBe("qwen-coder");
+    const relocated = mkdtempSync(join(tmpdir(), "arev-host-pi-dir-"));
+    writeFileSync(join(relocated, "settings.json"), JSON.stringify({ defaultModel: "glm-5" }));
+    expect(modelOf("pi", home, { PI_CODING_AGENT_DIR: relocated })).toBe("glm-5");
+    rmSync(relocated, { recursive: true, force: true });
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pi"), "#!/bin/sh\n", { mode: 0o755 });
+    const result = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "--pr", "1", "--implementer", "claude", "--hosts", "pi", "--json"],
+      { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home } });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({ host: "pi", model: "qwen-coder" });
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

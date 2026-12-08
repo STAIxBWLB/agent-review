@@ -22,6 +22,8 @@ import { PR_NUMBER } from "./record.ts";
 
 /** The default rotation order and the only ids `--hosts`, `--unavailable` and a host config accept. */
 export const HOST_ORDER: readonly string[] = ["claude", "codex", "kimi"];
+/** Every id `--host`, `--hosts` and `--unavailable` accept: the rotation plus opt-in hosts such as Pi (issue #207). */
+export const KNOWN_HOSTS: readonly string[] = [...HOST_ORDER, "pi"];
 
 /** A chosen host with what it skipped to reach and, when nothing could run, no host at all. */
 export interface HostChoice {
@@ -40,11 +42,13 @@ const BLOCKED = "blocked: no review host can run";
  */
 const CONFIG_HOME_VARIABLES: Record<string, string | undefined> = {
   claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", kimi: "KIMI_CODE_HOME",
+  pi: "PI_CODING_AGENT_DIR",
 };
 const HOST_CONFIG: Record<string, { directory: string; file: string; key: string } | undefined> = {
   claude: { directory: ".claude", file: "settings.json", key: "model" },
   codex: { directory: ".codex", file: "config.toml", key: "model" },
   kimi: { directory: ".kimi-code", file: "config.toml", key: "default_model" },
+  pi: { directory: ".pi/agent", file: "settings.json", key: "defaultModel" },
 };
 
 export const KIMI_CONFIG_DIRECTORY = HOST_CONFIG.kimi!.directory;
@@ -154,6 +158,11 @@ export function modelOf(host: string, home: string, env: Readonly<Record<string,
   try {
     if (host === "claude") {
       document = readClaudeSettings(directory, config.file);
+    } else if (config.file.endsWith(".json")) {
+      const text = readFileSync(join(directory, config.file), "utf8");
+      if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) return "unknown";
+      const parsed: unknown = JSON.parse(text);
+      document = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
     } else {
       const text = readFileSync(join(directory, config.file), "utf8");
       if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) return "unknown";
@@ -211,9 +220,9 @@ export function hostCommand(_cwd: string, args: readonly string[]): number {
   const given = ids(values.hosts);
   const order = given.length === 0 ? HOST_ORDER : given;
   const unavailable = new Set(ids(values.unavailable));
-  const unknown = [...order, ...unavailable].find(host => !HOST_ORDER.includes(host));
+  const unknown = [...order, ...unavailable].find(host => !KNOWN_HOSTS.includes(host));
   if (unknown !== undefined) {
-    throw new PacketUsageError(`arev does not know the host ${echoIdentity(unknown)}: --hosts and --unavailable take ${HOST_ORDER.join(", ")}.`);
+    throw new PacketUsageError(`arev does not know the host ${echoIdentity(unknown)}: --hosts and --unavailable take ${KNOWN_HOSTS.join(", ")}.`);
   }
 
   const available = availableHosts(unavailable, process.env.PATH ?? "", order);

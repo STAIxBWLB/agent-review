@@ -192,6 +192,10 @@ For Codex it reads `model` from `~/.codex/config.toml`, and for Kimi it reads
 the answer. A missing or invalid model or unreadable config yields `unknown`.
 `arev run` passes a known model explicitly using `--model` for Claude and
 `-m` for Codex and Kimi.
+Pi is an opt-in host: `--host pi` and `--hosts pi` accept it, but it is not in
+the default rotation. For Pi, arev reads `defaultModel` from
+`~/.pi/agent/settings.json` (`PI_CODING_AGENT_DIR` overrides the directory) and
+passes it with `--model`.
 The command reads no repository and writes no ledger.
 
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can
@@ -389,6 +393,15 @@ MCP config flag reads the bundle files directly. If a reviewer finishes without 
 report, the prompt gives an exact JSON example with string paths in
 `coverage.reviewed`. The runner also accepts the opening-fence bullet that
 Kimi's text renderer may add.
+
+Pi starts as `pi -p --no-session --mode text --no-mcp --tools read,grep,find,ls
+--no-extensions --no-skills --no-prompt-templates --no-context-files`, with the
+prompt on stdin and its own agent directory. Pi has no sandbox flag and reads
+MCP servers only from that directory, so it runs without MCP and prints the
+report for arev to record. The detached worktree and the clean-checkout check
+are the guard, as for Kimi. arev reads, writes and passes no Pi credential. The
+record's `reviewer.modelFamily` is the family of Pi's model, or the model id
+when arev does not know its family.
 
 The PR brief includes earlier rounds, and a successful run reports the number
 of distinct reviewed heads. It also tells the implementer to stop patching and

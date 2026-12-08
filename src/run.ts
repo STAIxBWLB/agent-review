@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
-import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, modelOf } from "./host.ts";
+import { chooseHost, hostConfigVariable, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
@@ -44,8 +44,8 @@ function runOptions(args: readonly string[]) {
   if (values.pr !== undefined && (!PR_NUMBER.test(values.pr) || !Number.isSafeInteger(Number(values.pr)))) {
     throw new PacketUsageError("Pass a positive pull request number to --pr.");
   }
-  if (values.host !== undefined && !HOST_ORDER.includes(values.host)) {
-    throw new PacketUsageError(`Pass one of ${HOST_ORDER.join(", ")} to --host.`);
+  if (values.host !== undefined && !KNOWN_HOSTS.includes(values.host)) {
+    throw new PacketUsageError(`Pass one of ${KNOWN_HOSTS.join(", ")} to --host.`);
   }
   if (values["keep-session"] && values.host !== "kimi") {
     throw new PacketUsageError("Pass --host kimi to use --keep-session.");
@@ -240,6 +240,12 @@ function hostArgs(host: string, model: string, checkout: string, launch: string,
   // Kimi refuses --plan together with the -p this run always passes (`error: Cannot combine --prompt with --plan`), and
   // the OCR flow this replaces ran it without one: the detached worktree and the clean-checkout check are the guard.
   if (host === "kimi") return [...(model === "unknown" ? [] : ["-m", model]), "--skills-dir", launch, "--add-dir", checkout, "--add-dir", out, "--output-format", "text", ...mcp, "-p", prompt];
+  // Pi has no sandbox flag: read-only tools, no MCP and nothing loaded from the user or the launch directory. The
+  // detached worktree and the clean-checkout check are the guard, as for Kimi. The prompt arrives on stdin.
+  if (host === "pi") {
+    return ["-p", "--no-session", "--mode", "text", "--no-mcp", "--tools", "read,grep,find,ls", "--no-extensions",
+      "--no-skills", "--no-prompt-templates", "--no-context-files", ...(model === "unknown" ? [] : ["--model", model])];
+  }
   return ["-p", ...(model === "unknown" ? [] : ["--model", model]), "--permission-mode", "plan", "--setting-sources", "", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}', "--add-dir", checkout, "--add-dir", out, ...mcp];
 }
 
@@ -441,7 +447,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   const pathEnv = (process.env.PATH ?? "").split(delimiter).filter(Boolean)
     .map(path => resolve(cwd, path)).filter(path => !insideWorktree(root, path)).join(delimiter);
   const executables = new Map<string, string>();
-  for (const host of HOST_ORDER) {
+  for (const host of KNOWN_HOSTS) {
     const executable = hostExecutable(host, pathEnv, path => !insideWorktree(root, path));
     if (executable !== undefined) executables.set(host, executable);
   }
@@ -451,7 +457,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   const host = choice.host;
   const executable = host === undefined ? undefined : executables.get(host);
   if (host === undefined || executable === undefined) {
-    throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host");
+    throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi");
   }
   const homes = hostConfigHomes(cwd, root, host);
 
@@ -488,7 +494,9 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     try { kimiFlag = kimiMcpFlag(executable, probe, pathEnv, homes); }
     finally { rmSync(probe, { recursive: true, force: true }); }
   }
-  const attachMcp = host !== "kimi" || kimiFlag !== undefined;
+  // Pi reads MCP servers only from its agent directory, which also holds its provider credentials, so it runs with
+  // --no-mcp and prints the report for arev to record (issue #207).
+  const attachMcp = host !== "pi" && (host !== "kimi" || kimiFlag !== undefined);
   const arev = attachMcp ? hostExecutable("arev", pathEnv, path => !insideWorktree(root, path)) : undefined;
   if (attachMcp && arev === undefined) {
     throw new Refusal("The arev executable is unavailable for reviewer MCP", "put the installed arev command on PATH outside the source worktree");

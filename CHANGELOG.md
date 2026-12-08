@@ -8,6 +8,10 @@
   and then accepts it; that head no longer brings the PR closer to a stop.
   A resolve after the next record changes nothing, and a fired stop stays.
   [Issue #205](https://github.com/STAIxBWLB/agent-review/issues/205)
+- Add Pi as an opt-in reviewer host: `arev run --host pi` starts Pi read-only
+  without MCP and records the report it prints, and `arev host --hosts pi`
+  accepts it. The default rotation stays `claude, codex, kimi`. A Pi record's
+  model family is that of its model (#207).
 
 ### Upgrade
 

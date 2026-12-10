@@ -1,6 +1,7 @@
 {
   "name": "@staix/agent-review",
   "version": "0.24.0",
+  "coreContract": "2.0.0",
   "description": "Deterministic review tooling for coding agents",
   "type": "module",
   "license": "MIT",
@@ -19,6 +20,7 @@
     "arev": "./bin/arev.js"
   },
   "exports": {
+    "./package.json": "./package.json",
     "./ui-plugin": "./src/ui/plugin.ts",
     "./core": "./src/core.ts",
     "./fixtures/review-cases.json": "./fixtures/review/cases.json"

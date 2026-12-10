@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Publish `coreContract` in `@staix/agent-review/package.json` so consumers can
+  check compatibility before importing `@staix/agent-review/core`. The field
+  matches the runtime `CORE_CONTRACT` export.
+  [Issue #223](https://github.com/STAIxBWLB/agent-review/issues/223)
+
 ## 0.24.0
 
 `arev run` can pin the PR range its caller already checked, and the Claude

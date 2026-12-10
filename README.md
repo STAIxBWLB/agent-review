@@ -232,7 +232,9 @@ Declare the dependency range `>=<first release with the contract you need> <1.0.
 Read `coreContract` from the installed `@staix/agent-review/package.json`
 before importing `@staix/agent-review/core`. Import the core only if the
 declared major is supported and the minor meets your floor. The core still
-exports the runtime contract as `CORE_CONTRACT`.
+exports the runtime contract as `CORE_CONTRACT`. 0.25.0 is the first release
+with the field and the `./package.json` export, so the range starts at 0.25.0
+or later.
 
 0.21.0 changed consumer-visible output under the minor bump to 1.2.0, which
 this rule now forbids. Records store the canonical `reviewer.modelFamily`

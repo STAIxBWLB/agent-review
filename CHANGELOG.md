@@ -2,10 +2,25 @@
 
 ## Unreleased
 
+## 0.25.0
+
+A range consumer can read the core contract from the package manifest before
+it imports the core.
+
 - Publish `coreContract` in `@staix/agent-review/package.json` so consumers can
   check compatibility before importing `@staix/agent-review/core`. The field
   matches the runtime `CORE_CONTRACT` export.
   [Issue #223](https://github.com/STAIxBWLB/agent-review/issues/223)
+
+### Upgrade
+
+Update with `asuite update arev`, or `bun add -g @staix/agent-review@0.25.0`.
+
+`CORE_CONTRACT` stays 2.0.0: every core call returns what 0.24.0 returned.
+
+0.25.0 is the first release with the `coreContract` field and the
+`./package.json` export. A consumer that reads the field before importing the
+core declares `>=0.25.0 <1.0.0` or a later floor.
 
 ## 0.24.0
 

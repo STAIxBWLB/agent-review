@@ -228,10 +228,11 @@ note. `test/core-contract.test.ts` records the output of `recordReview`,
 `resolveFinding`, `gateReport` and `roundSignal` on a fixed ledger and fails
 when that output changes while the major stays.
 
-Depend on a range, not an exact version: declare
-`>=<first release with the contract you need> <1.0.0`, and at load check that
-the `CORE_CONTRACT` major is one you support and that its minor is at least
-your floor.
+Declare the dependency range `>=<first release with the contract you need> <1.0.0`.
+Read `coreContract` from the installed `@staix/agent-review/package.json`
+before importing `@staix/agent-review/core`. Import the core only if the
+declared major is supported and the minor meets your floor. The core still
+exports the runtime contract as `CORE_CONTRACT`.
 
 0.21.0 changed consumer-visible output under the minor bump to 1.2.0, which
 this rule now forbids. Records store the canonical `reviewer.modelFamily`
@@ -492,6 +493,8 @@ Set the owner to `STAIxBWLB`, repository to `agent-review`, workflow filename
 to `release.yml`, and allow `npm publish`. Validate a new connection by
 publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
+- When bumping the core contract, update `CORE_CONTRACT` in `src/core.ts` and
+  `coreContract` in `package.json` in the same commit.
 - From the verified release commit on `main`, set `release_version` from
   `package.json` and push the matching `v<version>` tag.
 

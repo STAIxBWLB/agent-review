@@ -22,6 +22,7 @@ export function manifestPaths(raw: string): string[] {
 }
 
 const inspectPack = "Run npm pack --dry-run --json --offline from the repository root.";
+const manifestExport = "@staix/agent-review/package.json";
 const coreExport = "@staix/agent-review/core";
 const fixtureExport = "@staix/agent-review/fixtures/review-cases.json";
 
@@ -50,9 +51,13 @@ ${unpack.stderr ?? unpack.error?.message ?? ""}`);
   }
 
   const smoke = spawnSync(process.execPath, ["--no-env-file", "-e", `
+    const { default: manifest } = await import(${JSON.stringify(manifestExport)});
     const core = await import(${JSON.stringify(coreExport)});
     if (core.CORE_CONTRACT !== ${JSON.stringify(CORE_CONTRACT)}) {
       throw new Error("CORE_CONTRACT does not match src/core.ts");
+    }
+    if (manifest.coreContract !== core.CORE_CONTRACT) {
+      throw new Error("Packed package.json coreContract does not match the packed CORE_CONTRACT export");
     }
     for (const name of ["recordReview", "gateReport", "chooseHost"]) {
       if (typeof core[name] !== "function") throw new Error(name + " is not a function");
@@ -60,7 +65,7 @@ ${unpack.stderr ?? unpack.error?.message ?? ""}`);
     await import(${JSON.stringify(fixtureExport)});
   `], options);
   if (smoke.status !== 0) {
-    throw new Error(`Cannot load ${coreExport} and ${fixtureExport} from ${archive}. Check package.json exports and run bun scripts/check-pack.ts to reproduce.
+    throw new Error(`Cannot verify ${manifestExport}, ${coreExport} and ${fixtureExport} from ${archive}. Check package.json exports and run bun scripts/check-pack.ts to reproduce.
 ${smoke.stderr ?? smoke.error?.message ?? ""}`);
   }
 }

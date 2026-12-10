@@ -12,7 +12,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as core from "@staix/agent-review/core";
+import manifest from "../package.json";
 import { fixture } from "./packet-fixture.ts";
+
+test("package.json coreContract matches the runtime export", () => {
+  expect(manifest.coreContract).toBe(core.CORE_CONTRACT);
+});
 
 const SNAPSHOT = new URL("./fixtures/core-contract.json", import.meta.url);
 const FIXED_DATE = "2026-01-01T00:00:00+0000";

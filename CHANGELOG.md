@@ -7,6 +7,11 @@
   rationale. `arev show`, the gate details, exports, the console panel, the next
   brief and `arev recurrence` showed `<term> finding <id>` instead.
   [Issue #231](https://github.com/STAIxBWLB/agent-review/issues/231)
+- State the total reviewed heads and recorded decisions beside the round number
+  once a PR has a decision, because each decision restarts that number. `arev
+  decide` now says so when it repeats the PR's last decision and no review was
+  recorded in between. The decision is still recorded.
+  [Issue #233](https://github.com/STAIxBWLB/agent-review/issues/233)
 
 ## 0.27.0
 

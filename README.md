@@ -466,7 +466,10 @@ blocking finding id no earlier head named. Set it at the merge base with
 `[review] stop_after = N` (1-99) in `REVIEW.md`. Once stopped, the PR cannot start another reviewer or pass the gate,
 even if a later record approves the head. In their own terminal, the person runs
 `arev decide --pr N --as <choice> --rationale TEXT` with `redesign`, `narrow`, `split`,
-or `continue`. The decision restarts the round count. To rerun a host that already
+or `continue`. The decision restarts the round count. From then on the round text
+also states how many heads were reviewed and how many decisions were recorded in
+total, and `arev decide` says so when it repeats the last decision with no review
+in between. To rerun a host that already
 recorded a review for the same head, pass `--again` and use a fresh output directory.
 
 Pass `--host kimi --keep-session` to keep screened session logs in

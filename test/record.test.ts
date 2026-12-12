@@ -1239,6 +1239,10 @@ test("AC4: decide validates named flags and requires a terminal before appending
     process.stdout.isTTY = true;
     process.env.AGENTHUB_HOME = home;
     expect(decideCommand(repo, flags)).toBe(0);
+    expect(printed.mock.calls.flat()).toEqual(["Recorded continue for PR 7. Review rounds will restart."]);
+    // Issue #233 AC2: a repeat is recorded too, and the output says so.
+    expect(decideCommand(repo, flags)).toBe(0);
+    expect(printed.mock.calls.flat().at(-1)).toMatch(/^PR 7 already had this decision from \d{4}-.*, and no review was recorded after it\.$/);
   } finally {
     printed.mockRestore();
     process.stdin.isTTY = previous.stdin;
@@ -1247,6 +1251,7 @@ test("AC4: decide validates named flags and requires a terminal before appending
     else process.env.AGENTHUB_HOME = previous.home;
   }
   expect(readLedger(repo, { home })).toEqual([
+    { v: 1, type: "decision", pr: 7, as: "continue", rationale: "Reviewed scope", at: expect.any(String) },
     { v: 1, type: "decision", pr: 7, as: "continue", rationale: "Reviewed scope", at: expect.any(String) },
   ]);
 });

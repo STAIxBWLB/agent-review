@@ -138,9 +138,25 @@ export function reviewStopItem(events: readonly LedgerEvent[], pr: number, stopA
   return `review stopped for PR ${pr} after ${stoppedAfter} heads with open blocking findings; a person records the choice with ${decisionCommand(pr)}`;
 }
 
+/** #197: a record that reviewed no path is not a review of the PR. */
+const completeReview = (event: LedgerEvent, pr: number): event is Extract<LedgerEvent, { type: "record" }> =>
+  event.type === "record" && event.record.packet.subject.pr === pr && !recordIncomplete(event.record);
+
+/** #233: when the PR's last decision already says `as` and no review followed it, the time it was recorded. */
+export function repeatedDecision(events: readonly LedgerEvent[], pr: number, as: string): string | undefined {
+  const last = events.findLast(event => completeReview(event, pr) || (event.type === "decision" && event.pr === pr));
+  return last?.type === "decision" && last.as === as ? last.at : undefined;
+}
+
 export function renderRoundSignal(events: readonly LedgerEvent[], pr: number, stopAfter: number): string[] {
   const { signal, stoppedAfter } = replayRounds(events, pr, stopAfter);
   const lines = [`Review round ${signal.round} for PR ${pr}.`];
+  // #233: a decision restarts the round number, so the totals are stated beside it.
+  const decisions = events.filter(event => event.type === "decision" && event.pr === pr).length;
+  if (decisions > 0) {
+    const heads = new Set(events.flatMap(event => completeReview(event, pr) ? [event.record.packet.subject.head] : [])).size;
+    lines.push(`In total, heads reviewed: ${heads}, decisions recorded: ${decisions}. The round number restarts at each decision.`);
+  }
   if (!signal.latched) return lines;
   return [
     ...lines,

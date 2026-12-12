@@ -521,6 +521,7 @@ test.each(["base", "head"] as const)("a changed local %s refuses before packet o
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(kind === "base"
     ? `Local base mismatch (expected ${f.head}, got ${base}).` : `Local head mismatch (expected ${base}, got ${f.head}).`);
+  expect(result.stderr).toContain(`→ ${kind === "base" ? "fetch origin" : "check out the expected commit"}`);
   expect(result.stdout).toBe("");
   expect(existsSync(f.out)).toBe(false);
   expect(existsSync(ledgerPath(f.dir, { home: f.home }))).toBe(false);

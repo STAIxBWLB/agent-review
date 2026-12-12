@@ -90,7 +90,9 @@ function requestFor(root: string, options: ReturnType<typeof runOptions>): Packe
   for (const side of ["base", "head"] as const) {
     const expected = options[`expect-${side}`];
     if (expected !== undefined && expected.toLowerCase() !== range[side]) {
-      throw new Error(`Local ${side} mismatch (expected ${expected}, got ${range[side]}).`);
+      throw new Refusal(`Local ${side} mismatch (expected ${expected}, got ${range[side]}).`,
+        side === "base" ? "fetch origin, or check the new base and pass it to --expect-base"
+          : "check out the expected commit, or check the new head and pass it to --expect-head");
     }
   }
   return { kind: "range", ...range };

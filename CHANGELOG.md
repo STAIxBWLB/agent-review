@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.26.0
+
+A `#N` in the PR text that is not an issue no longer stops a PR review, and a
+failed `gh` read names its cause.
+
 - Build a PR packet when its title or body holds a `#N` that is not an issue.
   A `#N` inside Markdown code is no longer read as a reference, and a reference
   GitHub cannot find is listed in the contract as unresolved. A failed `gh`
@@ -11,16 +16,18 @@
 
 ### Upgrade
 
+Update agent-hub first. agent-hub 0.60.0 to 0.60.2 allow this version in their
+dependency range but accept contract major 2 only, so they refuse this core.
+Use a later agent-hub release that accepts major 3, then update with
+`asuite update ahub arev`. Without agent-hub, use `asuite update arev` or
+`bun add -g @staix/agent-review@0.26.0`.
+
 `CORE_CONTRACT` is now 3.0.0: for a `pr` request, `buildPacket` returns a
 contract without the issues named only inside Markdown code, and with an
 `Issue #N (unresolved)` section where a missing issue used to throw. The
 contract `kind` is `brief` when no referenced issue was read. `range` and file
-requests, and the other core calls, return what 2.0.0 returned. A range
+requests, and the other core calls, return what 0.25.0 returned. A range
 consumer that checks the contract major adds 3 to the majors it supports.
-
-agent-hub accepts major 2 only and refuses this core until its contract check
-also accepts major 3. Release that agent-hub change in the same cycle, and
-update both with `asuite update arev ahub`.
 
 ## 0.25.0
 

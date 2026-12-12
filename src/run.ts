@@ -14,7 +14,7 @@ import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type 
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
 import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
-import { mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
+import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const IDENTITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -50,7 +50,6 @@ function runOptions(args: readonly string[]) {
   for (const flag of ["expect-base", "expect-head"] as const) {
     const oid = values[flag];
     if (oid === undefined) continue;
-    if (values.pr === undefined) throw new PacketUsageError(`Pass --pr N to use --${flag}.`);
     if (!isPrPin(oid)) {
       throw new PacketUsageError(`Pass a full 40-character commit ID to --${flag}.`);
     }
@@ -86,7 +85,15 @@ function requestFor(root: string, options: ReturnType<typeof runOptions>): Packe
     reviewGit(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).status === 0);
   if (!base) throw new Refusal("No origin default branch is available for a range review",
     "fetch origin, set its default branch, or pass --pr N");
-  return { kind: "range", base, head: "HEAD" };
+  // Issue #222: the packet gets the commits checked here, so a ref that moves after the check cannot change its range.
+  const range = { base: commitOid(root, base), head: commitOid(root, "HEAD") };
+  for (const side of ["base", "head"] as const) {
+    const expected = options[`expect-${side}`];
+    if (expected !== undefined && expected.toLowerCase() !== range[side]) {
+      throw new Error(`Local ${side} mismatch (expected ${expected}, got ${range[side]}).`);
+    }
+  }
+  return { kind: "range", ...range };
 }
 
 const CI_CONCLUSIONS = new Set([

@@ -496,7 +496,39 @@ printf '%s\\n' '${JSON.stringify(metadata)}'
   expect(existsSync(f.runCwdFile)).toBe(false);
 });
 
-test("invalid PR pins fail usage validation before gh is called", () => {
+test("matching local pins preserve the packet ID of a run without --pr", () => {
+  const { cli, git, head, out, sandbox } = reviewer("json");
+  const base = git("rev-parse", "origin/main").trim();
+  const args = ["run", "--host", "codex", "--implementer", "qwen"];
+  const unpinned = cli(...args, "--out", out);
+  expect(unpinned.status, unpinned.stderr).toBe(0);
+
+  const pinnedOut = join(sandbox, "pinned");
+  const pinned = cli(...args, "--out", pinnedOut, "--again", "--expect-base", base, "--expect-head", head.toUpperCase());
+  expect(pinned.status, pinned.stderr).toBe(0);
+  const packet = JSON.parse(readFileSync(join(pinnedOut, "packet.json"), "utf8"));
+  expect(packet.subject).toMatchObject({ kind: "range", base, head });
+  expect(packet.id).toBe(JSON.parse(readFileSync(join(out, "packet.json"), "utf8")).id);
+});
+
+test.each(["base", "head"] as const)("a changed local %s refuses before packet output, ledger writes or spawn", (kind) => {
+  const f = reviewer("json", "# Review\n", "kimi");
+  const base = f.git("rev-parse", "origin/main").trim();
+  // The other side matches, so each pin is refused on its own.
+  const pins = kind === "base" ? [f.head, f.head] : [base, base];
+  const result = f.cli("run", "--host", "kimi", "--implementer", "qwen", "--out", f.out,
+    "--expect-base", pins[0]!, "--expect-head", pins[1]!);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(kind === "base"
+    ? `Local base mismatch (expected ${f.head}, got ${base}).` : `Local head mismatch (expected ${base}, got ${f.head}).`);
+  expect(result.stdout).toBe("");
+  expect(existsSync(f.out)).toBe(false);
+  expect(existsSync(ledgerPath(f.dir, { home: f.home }))).toBe(false);
+  expect(existsSync(f.probeCwdFile)).toBe(false);
+  expect(existsSync(f.runCwdFile)).toBe(false);
+});
+
+test("invalid pins fail usage validation before gh is called", () => {
   const { cli, gh, sandbox, head } = reviewer("json");
   const called = join(sandbox, "gh-called");
   writeFileSync(gh, `#!/bin/sh
@@ -509,9 +541,9 @@ exit 1
       expect(result.status).toBe(2);
       expect(result.stderr).toContain(`Pass a full 40-character commit ID to ${flag}.`);
     }
-    const withoutPr = cli("run", "--implementer", "qwen", flag, head);
+    const withoutPr = cli("run", "--implementer", "qwen", flag, head.slice(0, 39));
     expect(withoutPr.status).toBe(2);
-    expect(withoutPr.stderr).toContain(`Pass --pr N to use ${flag}.`);
+    expect(withoutPr.stderr).toContain(`Pass a full 40-character commit ID to ${flag}.`);
   }
   expect(existsSync(called)).toBe(false);
 });

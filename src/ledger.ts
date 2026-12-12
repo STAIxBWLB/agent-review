@@ -87,6 +87,21 @@ export interface RecordFinding {
   evidence?: string[];
 }
 
+/**
+ * Issue #231: agent-hub records a finding it was given no words for as `<term> finding <id>`. Such a record keeps the
+ * text an earlier record of the same thread gave that id, and its path and anchor unless the new one names its own place.
+ */
+export function keepDescription(earlier: RecordFinding | undefined, finding: RecordFinding): RecordFinding {
+  if (earlier === undefined || finding.text !== `${finding.term} finding ${finding.id}`) return finding;
+  const place = earlier.path ?? (earlier.anchor as { path?: string } | undefined)?.path;
+  const samePlace = finding.anchor === undefined && (finding.path === undefined || finding.path === place);
+  return {
+    ...finding, text: earlier.text,
+    ...(samePlace && earlier.path !== undefined ? { path: earlier.path } : {}),
+    ...(samePlace && earlier.anchor !== undefined ? { anchor: earlier.anchor } : {}),
+  };
+}
+
 /** The report a reviewer records for one packet: `v: 1`, as the spec's Contract section states it. */
 export interface ReviewRecordV1 {
   v: 1;

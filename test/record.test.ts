@@ -254,6 +254,31 @@ test("the view carries an open blocking finding to a later head and a resolve se
   expect(unknownHead.record).toBeUndefined();
 });
 
+test("issue #231: a record that only repeats a finding id keeps the earlier text, path and anchor", () => {
+  const anchor = { path: "src/a.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] };
+  const placeholder = { text: "bugs finding bugs:missing-frame", rationale: "still there" };
+  const view = (later: Record<string, unknown>, head = NEXT, pr = PR) => ledgerEventsView([
+    { v: 1, type: "record", at: "t1", id: "record-1", record: recordAt(HEAD, [finding({ path: "src/a.ts", anchor })], undefined, undefined, pr) },
+    { v: 1, type: "record", at: "t2", id: "record-2", record: recordAt(NEXT, [finding({ ...placeholder, ...later })]) },
+  ], head).findings[0];
+  // AC1: only the description is carried.
+  expect(view({})).toMatchObject({ text: "raw reviewed content reached the packet", path: "src/a.ts", anchor, rationale: "still there", disposition: "open" });
+  expect(view({ path: "src/a.ts" })?.anchor).toEqual(anchor as never);
+  // AC3: a real text replaces the earlier one, and an anchor never moves to another path.
+  expect(view({ text: "reworded" })).toMatchObject({ text: "reworded" });
+  expect(view({ text: "reworded" })?.anchor).toBeUndefined();
+  const moved = view({ path: "src/b.ts" });
+  expect(moved).toMatchObject({ path: "src/b.ts", text: "raw reviewed content reached the packet" });
+  expect(moved?.anchor).toBeUndefined();
+  // AC4: another PR's description stays there, and a later record does not describe an earlier head.
+  expect(view({}, NEXT, 8)).toMatchObject({ text: placeholder.text });
+  const reversed = ledgerEventsView([
+    { v: 1, type: "record", at: "t1", id: "record-1", record: recordAt(HEAD, [finding(placeholder)]) },
+    { v: 1, type: "record", at: "t2", id: "record-2", record: recordAt(NEXT, [finding()]) },
+  ], HEAD);
+  expect(reversed.findings[0]?.text).toBe(placeholder.text);
+});
+
 test("a finding's lifecycle is scoped to its PR: one PR's resolve leaves another PR's same id open", () => {
   // One ledger per project, so both PRs' events sit in the same file with the same semantic id.
   const other = { ...packetFor(NEXT, 8) };

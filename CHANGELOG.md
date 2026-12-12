@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep a finding's text, path and anchor when a later record of the same PR only
+  repeats its id, as agent-hub's `hub_review` does for a finding without a
+  rationale. `arev show`, the gate details, exports, the console panel, the next
+  brief and `arev recurrence` showed `<term> finding <id>` instead.
+  [Issue #231](https://github.com/STAIxBWLB/agent-review/issues/231)
+
 ## 0.27.0
 
 A local review can be pinned to the exact base and head its caller checked.

@@ -1,6 +1,6 @@
 import { deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
-import { readLedger, recordIncomplete, secretShaped, shown, withholdSecrets, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { keepDescription, readLedger, recordIncomplete, secretShaped, shown, withholdSecrets, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import type { PacketSubject } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 
@@ -23,7 +23,7 @@ export function previousRounds(cwd: string, subject: PacketSubject): string[] {
   for (const event of readLedger(cwd)) {
     if (event.type === "record" && event.record.packet.subject.pr === subject.pr) {
       lastHead = event.record.packet.subject.head;
-      for (const finding of event.record.findings) findings.set(finding.id, finding);
+      for (const finding of event.record.findings) findings.set(finding.id, keepDescription(findings.get(finding.id), finding));
     } else if (event.type === "resolve" && event.pr === subject.pr) {
       const finding = findings.get(event.finding);
       if (finding) findings.set(event.finding, { ...finding, disposition: event.as });

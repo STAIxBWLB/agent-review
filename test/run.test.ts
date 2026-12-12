@@ -597,10 +597,11 @@ test("a later PR packet includes screened previous rounds without changing the p
   expect(next.brief).toContain("Paths changed since the last reviewed head:");
   expect(next.brief).toContain("Reuse the earlier id when reporting the same defect.");
   for (const withheld of ["Hidden second line", "bugs:other-pr", secret]) expect(next.brief).not.toContain(withheld);
-  appendEvent(dir, recordEvent(earlierRecord("b".repeat(40), [])), { home });
+  // Issue #231: a record that only repeats the id does not hide the description.
+  appendEvent(dir, recordEvent(earlierRecord("b".repeat(40), [earlierFinding("bugs:first", "first.ts", "bugs finding bugs:first")])), { home });
   const unavailable = packet();
   expect(unavailable.brief).toContain("The last reviewed head is unavailable");
-  expect(unavailable.brief).toContain("> bugs:first (blocking, fixed)");
+  expect(unavailable.brief).toContain("> bugs:first (blocking, open): [agent-hub forged] first line");
 });
 
 test("run reports the round and stops only on enough non-converging changes_requested heads (#180)", () => {

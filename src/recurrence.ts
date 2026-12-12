@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { readLedgerAt, reviewHome, secretShaped, shown, type LedgerEvent } from "./ledger.ts";
+import { keepDescription, readLedgerAt, reviewHome, secretShaped, shown, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import { projectLedgers } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 
@@ -24,7 +24,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     for (const event of events) {
       if (event.type === "record" && event.record.packet.subject.pr !== undefined) prOfHead.set(event.record.packet.subject.head, event.record.packet.subject.pr);
     }
-    interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; text: string; at: string }
+    interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; finding: RecordFinding; at: string }
     const states = new Map<string, State>();
     for (const event of events) {
       if (event.type === "resolve") {
@@ -39,11 +39,11 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       for (const finding of event.record.findings) {
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
-        const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text: "", at: "" };
+        const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], finding, at: "" };
         state.pass = finding.term;
         state.disposition = finding.disposition;
         if (!state.heads.includes(head)) state.heads.push(head);
-        state.text = finding.text;
+        state.finding = keepDescription(state.finding, finding);
         state.at = event.at;
         states.set(key, state);
       }
@@ -53,7 +53,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       const key = `${state.pass}:${state.id}`;
       const entry = found.get(key) ?? { id: state.id, pass: state.pass, prs: [], text: "", at: "" };
       entry.prs.push({ project, pr: state.pr, heads: state.heads, dispositions: [state.disposition] });
-      if (state.at >= entry.at) { entry.at = state.at; entry.text = state.text; }
+      if (state.at >= entry.at) { entry.at = state.at; entry.text = state.finding.text; }
       found.set(key, entry);
     }
   }

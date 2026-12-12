@@ -47,6 +47,13 @@ test("issue #231: the last text is the description, not a record that only repea
   if (repeated.type === "record") repeated.record.findings[0]!.text = "bugs finding bugs:shared";
   write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]), repeated);
   expect(JSON.parse(run("--json").stdout.toString()).recurring[0].text).toContain("It's bugs:shared");
+  // --since limits the counted records, not where the description is read from.
+  repeated.at = "2026-06-01T00:00:00Z";
+  write("github.com/o/b", record(3, ["bugs:shared"]), repeated);
+  const windowed = JSON.parse(run("--json", "--min", "1", "--since", "2026-05-01").stdout.toString()).recurring;
+  expect(windowed).toHaveLength(1);
+  expect(windowed[0].prs).toHaveLength(1);
+  expect(windowed[0].text).toContain("It's bugs:shared");
 });
 
 test("a false_positive resolution removes that PR from the count", () => {

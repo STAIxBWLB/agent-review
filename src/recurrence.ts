@@ -24,8 +24,10 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     for (const event of events) {
       if (event.type === "record" && event.record.packet.subject.pr !== undefined) prOfHead.set(event.record.packet.subject.head, event.record.packet.subject.pr);
     }
-    interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; finding: RecordFinding; at: string }
+    interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; text: string; at: string }
     const states = new Map<string, State>();
+    // #231: the description is followed through every record; --since limits only what is counted.
+    const described = new Map<string, RecordFinding>();
     for (const event of events) {
       if (event.type === "resolve") {
         const pr = event.pr ?? prOfHead.get(event.head);
@@ -33,17 +35,20 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
         if (state) state.disposition = event.as;
         continue;
       }
-      if (event.type !== "record" || (since !== undefined && event.at < since)) continue;
+      if (event.type !== "record") continue;
       const { head, pr } = event.record.packet.subject;
       if (pr === undefined) continue;
       for (const finding of event.record.findings) {
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
-        const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], finding, at: "" };
+        const { text } = keepDescription(described.get(key), finding);
+        described.set(key, { ...finding, text });
+        if (since !== undefined && event.at < since) continue;
+        const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text, at: "" };
         state.pass = finding.term;
         state.disposition = finding.disposition;
         if (!state.heads.includes(head)) state.heads.push(head);
-        state.finding = keepDescription(state.finding, finding);
+        state.text = text;
         state.at = event.at;
         states.set(key, state);
       }
@@ -53,7 +58,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       const key = `${state.pass}:${state.id}`;
       const entry = found.get(key) ?? { id: state.id, pass: state.pass, prs: [], text: "", at: "" };
       entry.prs.push({ project, pr: state.pr, heads: state.heads, dispositions: [state.disposition] });
-      if (state.at >= entry.at) { entry.at = state.at; entry.text = state.finding.text; }
+      if (state.at >= entry.at) { entry.at = state.at; entry.text = state.text; }
       found.set(key, entry);
     }
   }

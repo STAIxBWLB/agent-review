@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Build a PR packet when its title or body holds a `#N` that is not an issue.
+  A `#N` inside Markdown code is no longer read as a reference, and a reference
+  GitHub cannot find is listed in the contract as unresolved. A failed `gh`
+  read still stops the packet, and the message now says whether it was
+  authentication, the network, a timeout or something else.
+  [Issue #226](https://github.com/STAIxBWLB/agent-review/issues/226)
+
 ## 0.25.0
 
 A range consumer can read the core contract from the package manifest before

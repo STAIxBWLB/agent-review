@@ -5,7 +5,7 @@ import { PacketUsageError } from "./packet-cli.ts";
 import { storedFamily } from "./family.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
-import { readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
+import { keepDescription, readLedger, shown, type LedgerEvent, type RecordFinding, type ReviewRecordV1 } from "./ledger.ts";
 import { PR_NUMBER, RECORD_SELECTOR, ledgerEventsView, matchingReviewRecords, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
 import { commitOid } from "./review-git.ts";
 
@@ -150,7 +150,15 @@ function selectAresRecord(events: readonly LedgerEvent[], head?: string, thread?
 
 function selectedRecordFindings(events: readonly LedgerEvent[], event: RecordEvent): EffectiveFinding[] {
   const { head, pr } = event.record.packet.subject;
-  const findings = ledgerEventsView([event], head, pr ?? "none", { includeSettled: true }).findings;
+  // #231: only the description comes from the thread's earlier records; every other field is the selected record's own.
+  const described = new Map<string, RecordFinding>();
+  for (const earlier of events.slice(0, events.lastIndexOf(event) + 1)) {
+    if (earlier.type !== "record" || earlier.record.packet.subject.pr !== pr) continue;
+    if (pr === undefined && earlier.record.packet.subject.head !== head) continue;
+    for (const finding of earlier.record.findings) described.set(finding.id, keepDescription(described.get(finding.id), finding));
+  }
+  const own = { ...event, record: { ...event.record, findings: event.record.findings.map(finding => described.get(finding.id) ?? finding) } };
+  const findings = ledgerEventsView([own], head, pr ?? "none", { includeSettled: true }).findings;
   const resolutions = new Map<string, Extract<LedgerEvent, { type: "resolve" }>>();
   for (const later of events.slice(events.lastIndexOf(event) + 1)) {
     if (later.type === "resolve" && later.pr === pr && (pr !== undefined || later.head === head)) {

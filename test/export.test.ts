@@ -64,6 +64,26 @@ test("markdown and hub exports can select an earlier record at the same PR head"
   expect(wrongPr.stderr).toContain("No review record matches --record");
 });
 
+test("issue #231: an export of a selected record keeps the description an earlier record of the PR gave", () => {
+  const { dir, home, cli, ingest, load, base, head } = exchangeFixture();
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
+  const report = load("hub");
+  const hub = report.hub_review as { findings: { rationale?: string }[] };
+  const placeholder = "compliance finding compliance:port-behaviour-changes-unlisted";
+  const bare = { ...hub, note: "repeat", findings: hub.findings.map(finding => ({ ...finding, rationale: placeholder })) };
+  for (const hub_review of [hub, bare]) {
+    const result = ingest("hub", { ...report, packet_id: packet.id, hub_review });
+    expect(result.status, result.stderr).toBe(0);
+  }
+  const repeat = readLedger(dir, { home }).findLast(event => event.type === "record")!;
+  expect(repeat.record.findings[0]!.text).toBe(placeholder);
+  const exported = cli("export", "--to", "markdown", "--pr", "7", "--head", head, "--record", repeat.id);
+  expect(exported.status, exported.stderr).toBe(0);
+  expect(exported.stdout).toContain(`Record: ${repeat.id}`);
+  expect(exported.stdout).toContain(hub.findings[0]!.rationale!);
+});
+
 for (const [initial, disposition] of [["open", "fixed"], ["fixed", "false_positive"]] as const) {
   test(`hub export applies a later same-PR ${disposition} to an earlier ${initial} finding`, () => {
     const { dir, home, cli, ingest, load, git, write, base, head } = exchangeFixture();

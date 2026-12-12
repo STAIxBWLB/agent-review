@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- State the total reviewed heads and recorded decisions beside the round number
+  once a PR has a decision, because each decision restarts that number. `arev
+  decide` now says so when it repeats the PR's last decision and no review was
+  recorded in between. The decision is still recorded.
+  [Issue #233](https://github.com/STAIxBWLB/agent-review/issues/233)
+
 ## 0.27.0
 
 A local review can be pinned to the exact base and head its caller checked.

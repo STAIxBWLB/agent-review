@@ -16,7 +16,7 @@ import { blocksApproval, findingTally, ledgerFindingsForHead, positionalFindingI
 import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
-import { decisionCommand } from "./review-rounds.ts";
+import { decisionCommand, repeatedDecision } from "./review-rounds.ts";
 import { MAX_REPORT_BYTES, Refusal, recordIncomplete, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
@@ -1163,8 +1163,12 @@ export function decideCommand(cwd: string, args: readonly string[]): number {
       throw new Refusal("Only the person can record a review decision in an interactive terminal",
         `from your own terminal, run ${decisionCommand(pr)}`);
     }
+    const repeated = repeatedDecision(readLedger(cwd), pr, as);
     appendEvent(cwd, { v: 1, type: "decision", at: new Date().toISOString(), pr, as, rationale });
     console.log(`Recorded ${as} for PR ${pr}. Review rounds will restart.`);
+    if (repeated !== undefined) {
+      console.log(`PR ${pr} already had this decision from ${shown(repeated)}, and no review was recorded after it.`);
+    }
     return EXIT.ok;
   } catch (error) {
     return failure(error);

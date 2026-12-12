@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { recordId, type LedgerEvent, type ReviewRecordV1 } from "../src/ledger.ts";
 import { DEFAULT_STOP_AFTER } from "../src/review-md.ts";
-import { roundSignal } from "../src/review-rounds.ts";
+import { renderRoundSignal, repeatedDecision, roundSignal } from "../src/review-rounds.ts";
 
 const at = "2026-01-01T00:00:00Z";
 function rec(head: string, ids: string[], verdict: "approved" | "changes_requested" = "changes_requested", pr = 7): LedgerEvent {
@@ -133,4 +133,23 @@ test("#205 AC3: a resolve after the next record changes nothing, and a fired sto
   expect(roundSignal(afterBlind, 7, 2)).toMatchObject({ changesRequested: 2, stop: true, latched: true });
   const fired = [rec("1", ["bugs:a"]), rec("2", ["bugs:c"]), resolve("2", "bugs:c", "accepted")];
   expect(roundSignal(fired, 7, 2)).toMatchObject({ changesRequested: 2, stop: true, latched: true });
+});
+
+test("issue #233: after a decision the round text states the totals, and a repeated decision is found", () => {
+  const decide = (as: "continue" | "narrow", pr = 7, when = at): LedgerEvent => ({ v: 1, type: "decision", at: when, pr, as, rationale: "r" });
+  const blind = rec("8", ["bugs:x"]);
+  if (blind.type === "record") blind.record.incomplete = "no coverage";
+  const before = [rec("1", ["bugs:a"]), rec("1", ["bugs:a"]), rec("2", ["bugs:b"]), blind, rec("9", ["bugs:c"], "changes_requested", 8)];
+  // AC1
+  expect(renderRoundSignal([...before, decide("continue", 8)], 7, 5)).toEqual(["Review round 2 for PR 7."]);
+  expect(renderRoundSignal([...before, decide("continue"), decide("narrow"), rec("3", ["bugs:d"])], 7, 5)).toEqual([
+    "Review round 1 for PR 7.",
+    "In total, heads reviewed: 3, decisions recorded: 2. The round number restarts at each decision.",
+  ]);
+  // AC3
+  expect(repeatedDecision([...before, decide("continue", 7, "t1"), decide("continue", 8, "t2")], 7, "continue")).toBe("t1");
+  expect(repeatedDecision([...before, decide("continue")], 7, "narrow")).toBeUndefined();
+  expect(repeatedDecision([...before, decide("continue")], 8, "continue")).toBeUndefined();
+  expect(repeatedDecision([...before, decide("continue"), rec("3", ["bugs:d"])], 7, "continue")).toBeUndefined();
+  expect(repeatedDecision([], 7, "continue")).toBeUndefined();
 });

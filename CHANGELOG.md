@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.28.0
+
+Findings can name their kind of defect, so recurrence can be counted across PRs,
+and a finding keeps its description when a later record only repeats its id.
+
 - Let a finding name its kind of defect in an optional `category`, one of 14
   values listed in the README, the `arev-review` skill and the reviewer prompt.
   `arev recurrence` counts each category over distinct PRs as
@@ -19,6 +24,14 @@
   decide` now says so when it repeats the PR's last decision and no review was
   recorded in between. The decision is still recorded.
   [Issue #233](https://github.com/STAIxBWLB/agent-review/issues/233)
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.28.0`.
+`CORE_CONTRACT` moves from 3.0.0 to 3.1.0: a finding has the new optional field
+`category`. Existing ledgers are read as before and no ledger line changes.
+Records written before this release have no category, so category counts start
+with the reviews made after it.
 
 ## 0.27.0
 

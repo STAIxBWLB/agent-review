@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { keepDescription, readLedgerAt, reviewHome, secretShaped, shown, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { keepDescription, readLedgerAt, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import { projectLedgers } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 
@@ -16,6 +16,7 @@ export interface Recurrence {
 /**
  * Semantic ids whose latest state is open or accepted in at least `min` distinct PRs. Each ledger is replayed in file order per (PR, id):
  * a record sets the state it reports and a later resolve overrides it, so the last event wins (a false_positive later accepted counts again).
+ * Issue #232: a category counts the same way as `category:<name>`, once per PR, from every finding that is not false_positive.
  */
 export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[], min: number, since?: string): Recurrence[] {
   const found = new Map<string, Recurrence & { at: string }>();
@@ -24,9 +25,9 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     for (const event of events) {
       if (event.type === "record" && event.record.packet.subject.pr !== undefined) prOfHead.set(event.record.packet.subject.head, event.record.packet.subject.pr);
     }
-    interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; text: string; at: string }
+    interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; text: string; category?: FindingCategory; at: string }
     const states = new Map<string, State>();
-    // #231: the description is followed through every record; --since limits only what is counted.
+    // #231, #232: the description and category are followed through every record; --since limits only what is counted.
     const described = new Map<string, RecordFinding>();
     for (const event of events) {
       if (event.type === "resolve") {
@@ -42,24 +43,33 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
         const { text } = keepDescription(described.get(key), finding);
-        described.set(key, { ...finding, text });
+        const category = finding.category ?? described.get(key)?.category;
+        described.set(key, { ...finding, text, category });
         if (since !== undefined && event.at < since) continue;
         const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text, at: "" };
         state.pass = finding.term;
         state.disposition = finding.disposition;
         if (!state.heads.includes(head)) state.heads.push(head);
         state.text = text;
+        state.category = category;
         state.at = event.at;
         states.set(key, state);
       }
     }
-    for (const state of states.values()) {
-      if (state.disposition !== "open" && state.disposition !== "accepted") continue;
-      const key = `${state.pass}:${state.id}`;
-      const entry = found.get(key) ?? { id: state.id, pass: state.pass, prs: [], text: "", at: "" };
-      entry.prs.push({ project, pr: state.pr, heads: state.heads, dispositions: [state.disposition] });
-      if (state.at >= entry.at) { entry.at = state.at; entry.text = state.text; }
+    const add = (id: string, pass: string, state: State) => {
+      const key = `${pass}:${id}`;
+      const entry = found.get(key) ?? { id, pass, prs: [], text: "", at: "" };
       found.set(key, entry);
+      // Only a category meets the same PR again, through its next finding.
+      let row = entry.prs.find(item => item.project === project && item.pr === state.pr);
+      if (row === undefined) entry.prs.push(row = { project, pr: state.pr, heads: [], dispositions: [] });
+      row.heads = [...new Set([...row.heads, ...state.heads])];
+      row.dispositions = [...new Set([...row.dispositions, state.disposition])];
+      if (state.at >= entry.at) { entry.at = state.at; entry.text = state.text; }
+    };
+    for (const state of states.values()) {
+      if (state.disposition === "open" || state.disposition === "accepted") add(state.id, state.pass, state);
+      if (state.category !== undefined && state.disposition !== "false_positive") add(`category:${state.category}`, "category", state);
     }
   }
   return [...found.values()].filter(item => item.prs.length >= min && !secretShaped(item.id))

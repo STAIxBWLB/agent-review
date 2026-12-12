@@ -17,7 +17,7 @@ import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
 import { decisionCommand, repeatedDecision } from "./review-rounds.ts";
-import { MAX_REPORT_BYTES, Refusal, keepDescription, recordIncomplete, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
+import { FINDING_CATEGORIES, MAX_REPORT_BYTES, Refusal, keepDescription, recordIncomplete, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type FindingCategory, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP } from "./review-md.ts";
@@ -62,7 +62,8 @@ const MAX_FINDINGS = MAX_ADVISORY_CAP, MAX_FINDING_BYTES = 64 * 1024;
 const MAX_ID = 96, MAX_PATH = 512, MAX_TEXT = 2048, MAX_REF = 512, MAX_NAME = 128, MAX_FAMILY = 64, MAX_EVIDENCE = 16;
 const TERMS = ["bugs", "security", "compliance"] as const, SEVERITIES = ["blocking", "advisory"] as const;
 const DISPOSITIONS = ["open", "fixed", "false_positive", "accepted"] as const, ORIGINS = ["introduced", "pre_existing", "indeterminate"] as const;
-const FINDING_FIELDS = ["id", "kind", "term", "severity", "path", "anchor", "text", "disposition", "rationale", "origin", "evidence"];
+const FINDING_FIELDS = ["id", "kind", "term", "severity", "path", "anchor", "text", "disposition", "rationale", "origin", "evidence", "category"];
+const CATEGORIES = Object.keys(FINDING_CATEGORIES) as FindingCategory[];
 const RECORD_FIELDS = ["v", "packet", "reviewer", "coverage", "findings", "verdict", "call", "rubricSha256", "rubricScores"];
 
 function refuse(message: string, next: string): never {
@@ -397,6 +398,7 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
       ...(anchor === undefined ? {} : { anchor }),
       ...(rationale === undefined ? {} : { rationale }),
       ...(evidence === undefined ? {} : { evidence }),
+      ...(finding.category === undefined ? {} : { category: oneOf(finding.category, CATEGORIES, `${at}.category`) }),
     };
   });
   if (findings.filter(finding => finding.severity === "advisory").length > cap) {

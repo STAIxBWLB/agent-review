@@ -36,6 +36,21 @@ the report before recording. Then run `arev gate` for the reviewed head.
    refuse the whole report. For `document`, `paper` and `material` packets, you can also set `kind` to a value
    defined by the packet's profile. Omit `kind` in code reviews. See the
    [README for the allowed values](https://github.com/STAIxBWLB/agent-review#commands).
+   Set the optional `category` by the defect, not by the file, and omit it when none of these fits:
+   - `changelog`: a user-visible change without its changelog entry, or a wrong entry
+   - `stale-docs`: documentation, help or a comment that no longer matches the code
+   - `unmet-criterion`: an acceptance criterion the change claims but does not meet
+   - `missing-test`: changed behaviour with no test, or a test that cannot fail
+   - `unclear-message`: an error or status text that is wrong or gives no usable next step
+   - `error-handling`: a failure that is swallowed, misreported or leaves partial state
+   - `input-validation`: input accepted or rejected wrongly
+   - `option-interaction`: options, states or branches that are wrong in combination
+   - `concurrency`: a race, stale state or ordering defect
+   - `path-safety`: symlink, traversal or wrong-root handling
+   - `secret-exposure`: a secret or private value written or shown
+   - `unbounded`: no limit on size, time, memory or retries
+   - `encoding`: Unicode, escaping or quoting
+   - `compatibility`: a platform, version or schema that stops working
 
    Finding format example (do not copy into the report)
 

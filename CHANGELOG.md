@@ -2,11 +2,21 @@
 
 ## Unreleased
 
+## 0.27.0
+
+A local review can be pinned to the exact base and head its caller checked.
+
 - Accept `--expect-base` and `--expect-head` on `arev run` without `--pr`. The
   run refuses before it builds a packet when the tip of the origin default
   branch or the checkout's HEAD is not the pinned commit, and it packs the
   commits it checked.
   [Issue #222](https://github.com/STAIxBWLB/agent-review/issues/222)
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.27.0`.
+`CORE_CONTRACT` stays 3.0.0. Runs with `--pr`, and runs without pins, behave as
+in 0.26.0.
 
 ## 0.26.0
 

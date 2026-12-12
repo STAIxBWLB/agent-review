@@ -474,6 +474,98 @@ esac
   expect(recorded.status, recorded.stderr).toBe(0);
 });
 
+/** A PR 7 packet against a fake gh: issue 21 exists, issue 9 gets GitHub's "not found", and `other` answers the rest. */
+function contractFlow(title: string, body: string, other = "exit 1") {
+  const bin = mkdtempSync(join(tmpdir(), "arev-references-gh-"));
+  scratch.push(bin);
+  const { base, head, cli } = reviewedFlow("# Review\n", { PATH: `${bin}:${process.env.PATH ?? ""}` });
+  const calls = join(bin, "calls");
+  writeFileSync(join(bin, "pr.json"), JSON.stringify({ baseRefOid: base, headRefOid: head, title, body }));
+  writeFileSync(join(bin, "gh"), `#!/bin/sh
+echo "$1:$3" >> ${JSON.stringify(calls)}
+case "$1:$3" in
+  pr:7) cat ${JSON.stringify(join(bin, "pr.json"))} ;;
+  issue:21) printf '%s\\n' '{"body":"Real requirement."}' ;;
+  issue:9) echo 'GraphQL: Could not resolve to an issue or pull request with the number of 9. (repository.issue)' >&2; exit 1 ;;
+  *) ${other} ;;
+esac
+`, { mode: 0o755 });
+  const built = cli("packet", "--pr", "7", "--json");
+  return { built, calls: readFileSync(calls, "utf8").trim().split("\n") };
+}
+
+test("a #N inside Markdown code is not a contract reference (#226)", () => {
+  for (const [title, body] of [
+    ["Sample", "The output says `no #9` or `#9`."],
+    ["Sample", "``a ` #9`` and `two\nlines #9`"],
+    ["Sample", "```\n#9\n```"],
+    ["Sample", "```#9\nx\n```\n\n~~~ #9\nx\n~~~"],
+    ["Sample", "~~~~sh\r\n#9\r\n```\r\n#9\r\n~~~~"],
+    ["Sample", "> ```\n> #9\n> ```\n\n- item\n  ```\n  #9\n  ```"],
+    ["Print `#9`", "No reference."],
+  ] as const) {
+    const { built, calls } = contractFlow(title, body);
+    expect(built.status, built.stderr).toBe(0);
+    expect(calls, body).toEqual(["pr:7"]);
+    expect(JSON.parse(built.stdout).packet.contract.kind).toBe("brief");
+  }
+});
+
+test("a reference beside code is still read, also when a backtick or fence does not pair (#226)", () => {
+  for (const [title, body] of [
+    ["Sample", "Closes #21, prints `#21`."],
+    ["Sample", "Prints `#21` and closes #21."],
+    ["Sample", "- run `foo\n- Closes #21 `x`"],
+    ["Sample", "```\n#9\n```\nCloses #21"],
+    ["```", "Closes #21"],
+    ["A stray ` tick", "Closes #21 ` here"],
+    ["Sample", "<!-- Closes #21 -->"],
+  ] as const) {
+    const { built, calls } = contractFlow(title, body);
+    expect(built.status, built.stderr).toBe(0);
+    expect(calls, body).toEqual(["pr:7", "issue:21"]);
+    expect(JSON.parse(built.stdout).contract).toContain("## Issue #21\n\n> Real requirement.");
+  }
+});
+
+test("a reference GitHub cannot find is named in the contract as unresolved (#226)", () => {
+  const { built } = contractFlow("Sample", "Closes #21, see #9.");
+  expect(built.status, built.stderr).toBe(0);
+  const { packet, contract } = JSON.parse(built.stdout);
+  expect(contract).toContain("## Issue #21\n\n> Real requirement.");
+  expect(contract).toContain("## Issue #9 (unresolved)\n\n> GitHub has no issue #9 in owner/repo.");
+  expect(packet.contract.kind).toBe("issue");
+  const only = contractFlow("Sample", "See #9.").built;
+  expect(only.status, only.stderr).toBe(0);
+  expect(JSON.parse(only.stdout).packet.contract.kind).toBe("brief");
+});
+
+test("every other gh failure on an issue read stops the packet and names its cause (#226)", () => {
+  for (const [other, cause] of [
+    ["echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4", "gh is not authenticated"],
+    ["echo 'HTTP 401: Bad credentials (https://api.github.com/graphql)' >&2; exit 1", "gh is not authenticated"],
+    ["echo 'error connecting to api.github.com' >&2; exit 1", "gh could not reach GitHub"],
+    ["echo \"GraphQL: Could not resolve to a Repository with the name 'owner/repo'. (repository)\" >&2; exit 1",
+      "gh failed (GraphQL: Could not resolve to a Repository with the name 'owner/repo'. (repository))"],
+    [`echo 'token ghp_${"a".repeat(36)}' >&2; exit 1`, "gh failed (<withheld>)"],
+    ["exit 1", "gh failed (exit 1)"],
+    ["echo 'not json'", "unreadable metadata for Issue #22"],
+  ] as const) {
+    const { built } = contractFlow("Sample", "Closes #22.", other);
+    expect(built.status, other).toBe(1);
+    expect(built.stdout).toBe("");
+    expect(built.stderr).toContain(cause);
+    expect(built.stderr).toContain("Issue #22");
+  }
+});
+
+test("an issue read that times out stops the packet as a timeout, not as authentication (#226)", () => {
+  const { built } = contractFlow("Sample", "Closes #22.", "exec sleep 600");
+  expect(built.status).toBe(1);
+  expect(built.stderr).toContain("Cannot read Issue #22 metadata: gh timed out");
+  expect(built.stderr).not.toContain("authenticat");
+}, 25_000);
+
 // #71 replaced the refusal: a secret-shaped value in a prose contract is withheld so the packet still builds.
 test("a secret-shaped linked issue is withheld and never reaches the bundle, output or ledger", () => {
   const bin = mkdtempSync(join(tmpdir(), "arev-contract-secret-"));

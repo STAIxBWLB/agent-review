@@ -173,6 +173,18 @@ function localContract(cwd: string, file: string): ContractArtifact {
   return contractArtifact("brief", name, [contractSection("Local brief", content, `file ${shown(name)}`, withheld)], withheld);
 }
 
+/** Why a `gh` view failed. gh has an exit code of its own only for a missing login (4), so the rest is read from stderr. */
+function ghFailure({ error, status, stderr }: { error?: Error; status: number | null; stderr: string }) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ETIMEDOUT") return "timeout";
+  if (code === "ENOBUFS") return "size";
+  if (/could not resolve to an? (?:issue|pull ?request)\b/i.test(stderr)) return "missing";
+  if (status === 4 || /HTTP 401\b|gh auth login/i.test(stderr)) return "authentication";
+  if (/error connecting to|dial tcp|no such host|connection (?:refused|reset)|i\/o timeout|TLS handshake|network is unreachable/i.test(stderr)) return "network";
+  return "other";
+}
+
+/** Undefined only for an issue GitHub says does not exist; every other failure throws. */
 function reviewMetadata(cwd: string, repository: string, kind: "pr" | "issue", number: string, fields: string, deadline: number) {
   const timeout = deadline - Date.now();
   if (timeout <= 0) throw new Error("GitHub contract reads timed out. Check gh connectivity and retry.");
@@ -184,10 +196,22 @@ function reviewMetadata(cwd: string, repository: string, kind: "pr" | "issue", n
     throw new Error("GitHub CLI gh is unavailable. Install gh or specify the range with --from and --to.");
   }
   const label = `${kind === "pr" ? "PR" : "Issue"} #${number}`;
-  if (result.status !== 0) throw new Error(`Cannot read ${label} metadata. Check gh authentication and the reference.`);
+  if (result.error !== undefined || result.status !== 0) {
+    const failure = ghFailure(result);
+    // GitHub's own answer about this number. A repository it cannot resolve reads differently, and stays fatal.
+    if (failure === "missing" && kind === "issue") return undefined;
+    throw new Error(`Cannot read ${label} metadata: ${{
+      missing: `GitHub has no ${label} in ${repository}. Check the number and retry.`,
+      timeout: "gh timed out. Check gh connectivity and retry.",
+      size: "gh printed more than 512 KiB. Shorten the text on GitHub and retry.",
+      authentication: "gh is not authenticated. Run gh auth status, sign in with gh auth login and retry.",
+      network: "gh could not reach GitHub. Check the network connection and retry.",
+      other: `gh failed (${shown((result.stderr ?? "").trim().split("\n")[0] || `exit ${result.status}`)}). Check that this account can read ${repository} and retry.`,
+    }[failure]}`);
+  }
   let data: unknown;
   try { data = JSON.parse(result.stdout); }
-  catch { throw new Error(`gh returned invalid metadata for ${label}. Check gh authentication and retry.`); }
+  catch { throw new Error(`gh returned unreadable metadata for ${label}. Check that gh ${kind} view prints JSON for it and retry.`); }
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error(`gh returned invalid metadata for ${label}. Check the reference and retry.`);
   }
@@ -205,6 +229,21 @@ export function isPrPin(value: string): boolean {
   return value.length === 40 && /^[a-f0-9]+$/i.test(value);
 }
 
+/**
+ * The `#N` references outside Markdown code, where GitHub links none. Each number is counted in the whole text and in
+ * the code the parser reports: text the parser leaves out stays a reference, so a contract source is never lost silently.
+ */
+function issueReferences(markdown: string): string[] {
+  const numbers = (text: string) => [...text.matchAll(/(?:^|[^\w/])#([1-9][0-9]*)\b/g)].map(match => match[1]!);
+  const inCode: string[] = [];
+  const code = (text: string) => { inCode.push(...numbers(text)); return ""; };
+  // ponytail: the parser reports only the first word of a fence's info string, so a #N after it stays a reference.
+  Bun.markdown.render(markdown, { code: (text, meta) => code(`${meta?.language ?? ""}\n${text}`), codespan: code });
+  const all = numbers(markdown);
+  const count = (list: string[], number: string) => list.filter(other => other === number).length;
+  return [...new Set(all)].filter(number => count(all, number) > count(inCode, number));
+}
+
 function prRefs(cwd: string, { number, expectBase, expectHead }: Extract<PacketRequest, { kind: "pr" }>, onPrCi?: PacketBuildOptions["onPrCi"]): { base: string; head: string; baseRef?: string; contract: ContractArtifact } {
   if (!/^[1-9][0-9]*$/.test(number) || !Number.isSafeInteger(Number(number))) {
     throw new Error("Invalid PR number. Pass a positive integer to --pr.");
@@ -220,7 +259,7 @@ function prRefs(cwd: string, { number, expectBase, expectHead }: Extract<PacketR
   const deadline = Date.now() + GH_REVIEW_TIMEOUT;
   const fields = "baseRefOid,headRefOid,title,body,baseRefName";
   const { baseRefOid, headRefOid, title, body, baseRefName, statusCheckRollup } = reviewMetadata(
-    cwd, repository, "pr", number, onPrCi === undefined ? fields : fields + ",statusCheckRollup", deadline);
+    cwd, repository, "pr", number, onPrCi === undefined ? fields : fields + ",statusCheckRollup", deadline)!;
   if (typeof baseRefOid !== "string" || !FULL_OID.test(baseRefOid) ||
       typeof headRefOid !== "string" || !FULL_OID.test(headRefOid)) {
     throw new Error("PR metadata lacks full commit IDs. Check the PR in gh and retry.");
@@ -239,22 +278,26 @@ function prRefs(cwd: string, { number, expectBase, expectHead }: Extract<PacketR
   onPrCi?.({ head: headRefOid, checks: statusCheckRollup });
 
   const label = `PR #${number}`;
-  const prText = [typeof title === "string" ? title : "", typeof body === "string" ? body : ""].join("\n\n");
+  const prText = [title, body].map(text => typeof text === "string" ? text : "");
   const withheld: ContractWithheld[] = [];
-  const sections = [contractSection(label, prText, label, withheld)];
-  const references = [...new Set([...prText.matchAll(/(?:^|[^\w/])#([1-9][0-9]*)\b/g)].map(match => match[1]!))];
+  const sections = [contractSection(label, prText.join("\n\n"), label, withheld)];
+  const references = [...new Set(prText.flatMap(issueReferences))];
+  let resolved = 0;
   let bytes = Buffer.byteLength(sections[0]!);
   for (const issue of references) {
     if (bytes > MAX_CONTRACT_BYTES) throw new Error("The framed contract exceeds 128 KiB. Shorten the contract text and rebuild the packet.");
     const data = reviewMetadata(cwd, repository, "issue", issue, "body", deadline);
-    if (typeof data.body !== "string") throw new Error(`Issue #${issue} has no readable body. Check the issue in gh and retry.`);
-    const section = contractSection(`Issue #${issue}`, data.body, `Issue #${issue}`, withheld);
+    if (data !== undefined && typeof data.body !== "string") throw new Error(`Issue #${issue} has no readable body. Check the issue in gh and retry.`);
+    if (data !== undefined) resolved++;
+    const section = data === undefined
+      ? contractSection(`Issue #${issue} (unresolved)`, `GitHub has no issue #${issue} in ${repository}. The PR text refers to it, so this contract source is missing.`)
+      : contractSection(`Issue #${issue}`, data.body as string, `Issue #${issue}`, withheld);
     sections.push(section);
     bytes += Buffer.byteLength(section) + 1;
   }
   return {
     base: baseRefOid, head: headRefOid, baseRef: baseRefName,
-    contract: contractArtifact(references.length ? "issue" : "brief", label, sections, withheld),
+    contract: contractArtifact(resolved ? "issue" : "brief", label, sections, withheld),
   };
 }
 

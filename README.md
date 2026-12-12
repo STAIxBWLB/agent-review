@@ -57,7 +57,10 @@ echoing it.
 
 `arev packet --pr N --out DIR` includes a framed `contract.md` with the PR title,
 body, and referenced issue bodies. A reviewer can read this file without
-GitHub access. For a local subject, use `--contract FILE` to embed a local brief.
+GitHub access. A `#N` inside Markdown code is not a reference. A reference
+GitHub cannot find is listed as unresolved; any other failed read stops the
+packet and names the cause. For a local subject, use `--contract FILE` to embed
+a local brief.
 Contract-bearing `--json` and MCP results return the packet and its framed
 `contract` text together. Plain CLI output includes the contract below the brief.
 
@@ -220,7 +223,7 @@ exits nonzero either way.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"2.0.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"3.0.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade

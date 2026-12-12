@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Build a PR packet when its title or body holds a `#N` that is not an issue.
+  A `#N` inside Markdown code is no longer read as a reference, and a reference
+  GitHub cannot find is listed in the contract as unresolved. A failed `gh`
+  read still stops the packet, and the message now says whether it was
+  authentication, the network, a timeout or something else.
+  [Issue #226](https://github.com/STAIxBWLB/agent-review/issues/226)
+
+### Upgrade
+
+`CORE_CONTRACT` is now 3.0.0: for a `pr` request, `buildPacket` returns a
+contract without the issues named only inside Markdown code, and with an
+`Issue #N (unresolved)` section where a missing issue used to throw. The
+contract `kind` is `brief` when no referenced issue was read. `range` and file
+requests, and the other core calls, return what 2.0.0 returned. A range
+consumer that checks the contract major adds 3 to the majors it supports.
+
+agent-hub accepts major 2 only and refuses this core until its contract check
+also accepts major 3. Release that agent-hub change in the same cycle, and
+update both with `asuite update arev ahub`.
+
 ## 0.25.0
 
 A range consumer can read the core contract from the package manifest before

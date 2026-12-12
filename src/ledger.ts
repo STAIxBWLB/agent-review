@@ -72,6 +72,25 @@ export interface PacketBlock {
 export type FindingDisposition = "open" | "fixed" | "false_positive" | "accepted" | "deferred";
 export type FindingOrigin = "introduced" | "pre_existing" | "indeterminate";
 
+/** Issue #232: the kinds of defect a finding may name, so recurrence can be counted when every PR names its own ids. */
+export const FINDING_CATEGORIES = {
+  changelog: "a user-visible change without its changelog entry, or a wrong entry",
+  "stale-docs": "documentation, help or a comment that no longer matches the code",
+  "unmet-criterion": "an acceptance criterion the change claims but does not meet",
+  "missing-test": "changed behaviour with no test, or a test that cannot fail",
+  "unclear-message": "an error or status text that is wrong or gives no usable next step",
+  "error-handling": "a failure that is swallowed, misreported or leaves partial state",
+  "input-validation": "input accepted or rejected wrongly",
+  "option-interaction": "options, states or branches that are wrong in combination",
+  concurrency: "a race, stale state or ordering defect",
+  "path-safety": "symlink, traversal or wrong-root handling",
+  "secret-exposure": "a secret or private value written or shown",
+  unbounded: "no limit on size, time, memory or retries",
+  encoding: "Unicode, escaping or quoting",
+  compatibility: "a platform, version or schema that stops working",
+} as const;
+export type FindingCategory = keyof typeof FINDING_CATEGORIES;
+
 /** One finding of a `ReviewRecordV1`. `blocking`/`advisory` are the hub's `important`/`nit` in this vocabulary. */
 export interface RecordFinding {
   id: string;
@@ -85,6 +104,7 @@ export interface RecordFinding {
   rationale?: string;
   origin: FindingOrigin;
   evidence?: string[];
+  category?: FindingCategory;
 }
 
 /**

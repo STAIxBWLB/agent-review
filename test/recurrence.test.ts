@@ -138,3 +138,29 @@ test("refuses bad flags", () => {
   expect(run("--since", "2026-02-30").exitCode).not.toBe(0);
   expect(run("--since", "2026-13-01").exitCode).toBe(2);
 });
+
+test("issue #232: a category recurs over distinct PRs whose findings have different ids", () => {
+  const { write, run } = setup();
+  const recurring = (...args: string[]) => JSON.parse(run("--json", ...args).stdout.toString()).recurring;
+  const categorized = (event: LedgerEvent, category: "missing-test" | "changelog" = "missing-test") => {
+    if (event.type === "record") for (const finding of event.record.findings) finding.category = category;
+    return event;
+  };
+  // AC2, AC3: PR 1 counts once for two findings, and PR 2's fixed finding counts.
+  const events = [categorized(record(1, ["bugs:a", "bugs:b"])), categorized(record(2, ["bugs:c"], "fixed")), categorized(record(3, ["bugs:d"])),
+    categorized(record(1, ["bugs:e"]), "changelog")];
+  write("github.com/o/a", ...events);
+  expect(recurring()).toEqual([{ id: "category:missing-test", pass: "category", text: expect.stringContaining("It's bugs:d"), prs: [
+    { project: "github.com/o/a", pr: 1, heads: [head(1)], dispositions: ["open"] },
+    { project: "github.com/o/a", pr: 2, heads: [head(2)], dispositions: ["fixed"] },
+    { project: "github.com/o/a", pr: 3, heads: [head(3)], dispositions: ["open"] },
+  ] }]);
+  expect(run().stdout.toString()).toContain("category:missing-test  3 PRs");
+  expect(run("--propose").stdout.toString()).toContain("Recurring review finding category:missing-test");
+  // A later record that omits the category keeps it.
+  write("github.com/o/a", ...events, record(3, ["bugs:d"]));
+  expect(recurring()).toHaveLength(1);
+  // A false_positive finding does not count.
+  write("github.com/o/a", ...events, { v: 1, type: "resolve", at, head: head(3), pr: 3, finding: "bugs:d", as: "false_positive", evidence: ["a:1"], person: false } as LedgerEvent);
+  expect(recurring()).toEqual([]);
+});

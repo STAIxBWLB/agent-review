@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Let a finding name its kind of defect in an optional `category`, one of 14
+  values listed in the README, the `arev-review` skill and the reviewer prompt.
+  `arev recurrence` counts each category over distinct PRs as
+  `category:<name>`, because ids differ in every PR and never recurred. A report
+  with another value is refused. `CORE_CONTRACT` is 3.1.0: `recordReview` can
+  write the new optional field.
+  [Issue #232](https://github.com/STAIxBWLB/agent-review/issues/232)
 - Keep a finding's text, path and anchor when a later record of the same PR only
   repeats its id, as agent-hub's `hub_review` does for a finding without a
   rationale. `arev show`, the gate details, exports, the console panel, the next

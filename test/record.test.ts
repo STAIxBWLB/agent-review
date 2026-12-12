@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
-import { Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
+import { FINDING_CATEGORIES, Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -176,6 +176,19 @@ test("a report that states accepted is refused from any caller, and false_positi
 test("a finding with a top-level line is refused", () => {
   expect(() => parseReviewRecord(reportFor(HEAD, { findings: [finding({ line: 12 })] }), options))
     .toThrow("findings[0] has an unknown field (line)");
+});
+
+test("issue #232: a finding may name a listed category, and the docs list the same values", () => {
+  const recorded = (changes: Record<string, unknown>) => parseReviewRecord(reportFor(HEAD, { findings: [finding(changes)] }), options).findings[0]!;
+  for (const category of Object.keys(FINDING_CATEGORIES)) expect(recorded({ category }).category as string).toBe(category);
+  expect(recorded({})).not.toHaveProperty("category");
+  for (const category of ["typo", "toString", "", 1, null]) expect(() => recorded({ category })).toThrow('findings[0].category must be "changelog" or "stale-docs" or');
+  const listed = Object.entries(FINDING_CATEGORIES).map(([name, meaning]) => `- \`${name}\`: ${meaning}`);
+  for (const file of ["../README.md", "../skills/arev-review/SKILL.md"]) {
+    const lines = readFileSync(new URL(file, import.meta.url), "utf8").split("\n").map(line => line.trim());
+    const start = lines.indexOf(listed[0]!);
+    expect(lines.slice(start, start + listed.length + 1), file).toEqual([...listed, expect.not.stringMatching(/^- `[a-z-]+`: /)]);
+  }
 });
 
 test("the review skill's finding example matches the record format", () => {

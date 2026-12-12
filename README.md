@@ -25,7 +25,7 @@ bun add -g @staix/agent-review
 - `arev decide`: Record the person's decision and restart review rounds for a PR
 - `arev resolve`: Settle a finding. Fixed and false_positive require evidence, deferred an issue
 - `arev show`: Show the recorded review for a head
-- `arev recurrence`: List semantic finding ids that recur across pull requests in the local ledgers
+- `arev recurrence`: List semantic finding ids and categories that recur across pull requests in the local ledgers
 - `arev evidence`: Request, attach or list evidence for unsupported claims
 - `arev gate`: Answer whether this exact head is reviewed, and post the status with --post
 - `arev manifest`: Show the package version, MCP tools and command names
@@ -93,6 +93,30 @@ an unindented `N.` item in the captured checklist outside fenced blocks.
 Paper findings can set `kind` to `unsupported-claim`. The finding's `term`
 still classifies it as `bugs`, `security` or `compliance`. The ares receipt
 includes the optional kind.
+
+In every profile a finding can set `category` to the kind of defect it names.
+Any other value makes arev refuse the report. Omit it when none fits:
+
+- `changelog`: a user-visible change without its changelog entry, or a wrong entry
+- `stale-docs`: documentation, help or a comment that no longer matches the code
+- `unmet-criterion`: an acceptance criterion the change claims but does not meet
+- `missing-test`: changed behaviour with no test, or a test that cannot fail
+- `unclear-message`: an error or status text that is wrong or gives no usable next step
+- `error-handling`: a failure that is swallowed, misreported or leaves partial state
+- `input-validation`: input accepted or rejected wrongly
+- `option-interaction`: options, states or branches that are wrong in combination
+- `concurrency`: a race, stale state or ordering defect
+- `path-safety`: symlink, traversal or wrong-root handling
+- `secret-exposure`: a secret or private value written or shown
+- `unbounded`: no limit on size, time, memory or retries
+- `encoding`: Unicode, escaping or quoting
+- `compatibility`: a platform, version or schema that stops working
+
+`arev recurrence` counts each category over distinct PRs as `category:<name>`,
+because reviewers give the same kind of defect a different id in every PR. Every
+finding with the category counts except a `false_positive` one, so a defect
+that is fixed again in each PR shows up. An id counts only while it is open or
+accepted.
 
 A material packet reads the ares candidate array and optional extraction cards.
 It includes screening reasons, verification metadata and abstracts for included
@@ -223,7 +247,7 @@ exits nonzero either way.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"3.0.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"3.1.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade

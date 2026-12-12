@@ -8,7 +8,7 @@ import { commands } from "./commands-table.ts";
 import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
-import { readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
+import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
@@ -176,6 +176,8 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     }),
     "path and anchor are optional. If both are present, path must match anchor.path.",
     "Put line numbers only in anchor.selectors using lineRange. Omit anchor when the line is unknown.",
+    "category is optional. Choose it by the defect, not by the file, and omit it when none of these fits:",
+    ...Object.entries(FINDING_CATEGORIES).map(([name, meaning]) => `- ${name}: ${meaning}`),
     "The only other optional fields are evidence (an array of strings) and rationale. false_positive requires evidence.",
     "An unknown field such as line makes arev refuse the whole report.",
   ].join("\n");

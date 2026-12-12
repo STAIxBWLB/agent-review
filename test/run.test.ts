@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
+import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
@@ -769,6 +769,7 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   expect(afterReport).toContain("Finding format example (do not copy into the report)");
   expect(afterReport).toContain("path and anchor are optional. If both are present, path must match anchor.path.");
   expect(afterReport).toContain("Put line numbers only in anchor.selectors using lineRange. Omit anchor when the line is unknown.");
+  for (const [name, meaning] of Object.entries(FINDING_CATEGORIES)) expect(afterReport).toContain(`- ${name}: ${meaning}\n`);
   expect(afterReport).toContain("evidence (an array of strings) and rationale. false_positive requires evidence.");
   expect(afterReport).toContain("An unknown field such as line makes arev refuse the whole report.");
   const finding = JSON.parse(afterReport!.split("\n").find(line => line.startsWith("{"))!);

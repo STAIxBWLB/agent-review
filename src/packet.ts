@@ -237,7 +237,8 @@ function issueReferences(markdown: string): string[] {
   const numbers = (text: string) => [...text.matchAll(/(?:^|[^\w/])#([1-9][0-9]*)\b/g)].map(match => match[1]!);
   const inCode: string[] = [];
   const code = (text: string) => { inCode.push(...numbers(text)); return ""; };
-  Bun.markdown.render(markdown, { code, codespan: code });
+  // ponytail: the parser reports only the first word of a fence's info string, so a #N after it stays a reference.
+  Bun.markdown.render(markdown, { code: (text, meta) => code(`${meta?.language ?? ""}\n${text}`), codespan: code });
   const all = numbers(markdown);
   const count = (list: string[], number: string) => list.filter(other => other === number).length;
   return [...new Set(all)].filter(number => count(all, number) > count(inCode, number));

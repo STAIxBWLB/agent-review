@@ -499,6 +499,7 @@ test("a #N inside Markdown code is not a contract reference (#226)", () => {
     ["Sample", "The output says `no #9` or `#9`."],
     ["Sample", "``a ` #9`` and `two\nlines #9`"],
     ["Sample", "```\n#9\n```"],
+    ["Sample", "```#9\nx\n```\n\n~~~ #9\nx\n~~~"],
     ["Sample", "~~~~sh\r\n#9\r\n```\r\n#9\r\n~~~~"],
     ["Sample", "> ```\n> #9\n> ```\n\n- item\n  ```\n  #9\n  ```"],
     ["Print `#9`", "No reference."],

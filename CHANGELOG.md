@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Accept `--expect-base` and `--expect-head` on `arev run` without `--pr`. The
+  run refuses before it builds a packet when the tip of the origin default
+  branch or the checkout's HEAD is not the pinned commit, and it packs the
+  commits it checked.
+  [Issue #222](https://github.com/STAIxBWLB/agent-review/issues/222)
+
 ## 0.26.0
 
 A `#N` in the PR text that is not an issue no longer stops a PR review, and a

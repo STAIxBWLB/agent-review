@@ -10,7 +10,7 @@ export const commands = [
   { name: "export", aliases: [], description: "Export a recorded review or stream ledger events",
     syntax: "export (--to hub|markdown|ares [--head SHA] [--pr N|none] [--record ID] | --to jsonl (--all | --project ID) [--cursor C] [--limit N] [--with-text])" },
   { name: "run", aliases: [], description: "Run a read-only reviewer, record its report, and optionally keep the Kimi session or Pi event stream",
-    syntax: "run [--pr N [--expect-base OID] [--expect-head OID]] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again] [--model ID]" },
+    syntax: "run [--pr N] [--expect-base OID] [--expect-head OID] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again] [--model ID]" },
   { name: "status", aliases: [], description: "Show implementation status" },
   { name: "record", aliases: [], description: "Validate a review report against the packet for its head and append it to the ledger",
     syntax: "record <report.json> [--implementer NAME] [--light] [--json]" },

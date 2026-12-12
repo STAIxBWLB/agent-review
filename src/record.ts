@@ -17,7 +17,7 @@ import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
 import { decisionCommand, repeatedDecision } from "./review-rounds.ts";
-import { MAX_REPORT_BYTES, Refusal, recordIncomplete, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
+import { MAX_REPORT_BYTES, Refusal, keepDescription, recordIncomplete, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
 import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP } from "./review-md.ts";
@@ -705,7 +705,7 @@ export function ledgerEventsView(
       for (const finding of event.record.findings) {
         latest.set(finding.id, finding);
         if (recordIndex !== -1 && index > recordIndex) continue;
-        shownRecord.set(finding.id, finding);
+        shownRecord.set(finding.id, keepDescription(shownRecord.get(finding.id), finding));
         if (finding.evidence?.length) evidence.set(finding.id, [...finding.evidence]);
         else evidence.delete(finding.id);
       }

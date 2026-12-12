@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Keep a finding's text, path and anchor when a later record of the same PR only
+  repeats its id, as agent-hub's `hub_review` does for a finding without a
+  rationale. `arev show`, the gate details, exports, the console panel, the next
+  brief and `arev recurrence` showed `<term> finding <id>` instead.
+  [Issue #231](https://github.com/STAIxBWLB/agent-review/issues/231)
 - State the total reviewed heads and recorded decisions beside the round number
   once a PR has a decision, because each decision restarts that number. `arev
   decide` now says so when it repeats the PR's last decision and no review was

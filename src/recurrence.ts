@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { readLedgerAt, reviewHome, secretShaped, shown, type LedgerEvent } from "./ledger.ts";
+import { keepDescription, readLedgerAt, reviewHome, secretShaped, shown, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import { projectLedgers } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 
@@ -26,6 +26,8 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     }
     interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; text: string; at: string }
     const states = new Map<string, State>();
+    // #231: the description is followed through every record; --since limits only what is counted.
+    const described = new Map<string, RecordFinding>();
     for (const event of events) {
       if (event.type === "resolve") {
         const pr = event.pr ?? prOfHead.get(event.head);
@@ -33,17 +35,20 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
         if (state) state.disposition = event.as;
         continue;
       }
-      if (event.type !== "record" || (since !== undefined && event.at < since)) continue;
+      if (event.type !== "record") continue;
       const { head, pr } = event.record.packet.subject;
       if (pr === undefined) continue;
       for (const finding of event.record.findings) {
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
-        const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text: "", at: "" };
+        const { text } = keepDescription(described.get(key), finding);
+        described.set(key, { ...finding, text });
+        if (since !== undefined && event.at < since) continue;
+        const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text, at: "" };
         state.pass = finding.term;
         state.disposition = finding.disposition;
         if (!state.heads.includes(head)) state.heads.push(head);
-        state.text = finding.text;
+        state.text = text;
         state.at = event.at;
         states.set(key, state);
       }

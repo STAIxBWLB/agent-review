@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document standalone and Agent Suite installation, verification and updates separately from optional MCP setup (#238).
+
 ## 0.28.0
 
 Findings can name their kind of defect, so recurrence can be counted across PRs,

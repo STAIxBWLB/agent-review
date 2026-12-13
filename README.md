@@ -4,11 +4,34 @@
 
 ## Install
 
-Bun 1.4.4 or newer is required. Install the published CLI with
+Choose one installation method. Both use [Bun](https://bun.sh) 1.4.4 or later.
+
+### Standalone install
+
+Keep the directory printed by `bun pm bin -g` on `PATH` in new shells.
 
 ```sh
 bun add -g @staix/agent-review
+export PATH="$(bun pm bin -g):$PATH"
+command -v arev
+arev --help
 ```
+
+### Install with asuite
+
+With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+asuite install arev --dry-run
+asuite install arev
+command -v arev
+arev --help
+```
+
+Keep `$HOME/.local/bin` on `PATH`. If the installer kept a standalone copy, back up that copy outside `PATH` and rerun `asuite install arev` before switching to the managed launcher. Check `command -v arev` and `asuite list` before updating. Use `asuite update arev` for the Suite-managed copy.
+
+For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` and review the changes before adding `--apply`. Use `arev setup` only for registrations you manage directly.
 
 ## Commands
 

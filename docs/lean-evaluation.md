@@ -51,14 +51,14 @@ and head `H`:
 4. Review `H'` against `S` with `arev run` and `--expect-base S --expect-head H'`.
 
 The arms' base trees then differ in exactly one `.gitattributes` line, and their heads apply the identical patch. Before
-any review, compare the arms' `packet.json` with `jq`:
+any review, check both of these across the arms of the case:
 
-- Must match: `units`, `excluded`, the patch bytes (`diff.patch`) and every rule entry other than the lean rule.
-- Must differ only in: the commit ids in `subject` and therefore `id`, and the presence of the lean rule entry, which
-  is present in `all-on` and absent elsewhere.
+- `git diff --binary S H'` is byte-identical;
+- the packet's reviewable path list (`units[].path` in `packet.json`) is the same.
 
-Any other difference means the arm was built wrong. Rebuild it before running. Record `S`, `H'`, the packet id and
-every rule hash for each arm.
+If either differs, stop the case: do not run it. "The same code diff" in AC3 means this check, not the same commit ids.
+The packets may then differ only in the subject commit ids, hence the packet id, and in the lean rule entry, which is
+present in `all-on` and absent elsewhere. Record `S`, `H'`, every rule hash and the packet id for each arm.
 
 For each run, record:
 
@@ -89,11 +89,13 @@ One row per case, arm and run. Counts are per report after deduplication.
 | field | definition |
 |---|---|
 | case, arm, run | identifiers; the arm column is hidden from adjudicators until scoring is final |
-| attempts | started attempts from `arev run --diagnostic` for this cell (#242), retries included |
-| completed | attempts whose record call returned (approval or request for changes): 0 or 1 per cell |
-| failed | attempts that ended with a known failure cause, retries included |
-| unknown | attempts with no result or the cause `unknown` |
-| causes | the cause of each failed attempt, in order (`RUN_FAILURE_CAUSES` values) |
+| started | `countAttempts` `started`: attempts with a confirmed reviewer launch, retries included |
+| completed | `countAttempts` `completed`: started attempts whose record call returned (approval or request for changes) |
+| failed | `countAttempts` `failed`: started attempts with a known failure cause |
+| unknown | `countAttempts` `unknown`: started attempts with no result or the cause `unknown` |
+| preflight | `countAttempts` `preflight`: attempts refused before a launch, outside `started` |
+| launchFailed | `countAttempts` `launchFailed`: attempts whose reviewer could not be started, outside `started` |
+| causes | the cause of each failed attempt, in order, from its result file (`RUN_FAILURE_CAUSES` values) |
 | useful | suggestions confirmed by inspection to keep behavior with less code or fewer dependencies |
 | false positives | findings that are wrong, unsupported, or against a documented exception or necessary guard |
 | missed defects | reference defects the report does not report as blocking |
@@ -105,8 +107,9 @@ One row per case, arm and run. Counts are per report after deduplication.
 
 Rules:
 
-- `attempts` = `completed` + `failed` + `unknown` in every cell, so a failed attempt stays counted when a later retry
-  completes.
+- Run every attempt with `arev run --diagnostic DIR`, using one `DIR` per case, arm and run, and fill the attempt
+  columns from `countAttempts` (#242) over that directory. The counts are per attempt, so `started` = `completed` +
+  `failed` + `unknown`, and a failed attempt stays counted when a later retry completes.
 - `n/a` means the data was not available and is never written as 0. A cell with no completed attempt has no useful,
   false positive or missed counts: those cells are `n/a`, while its attempts stay counted under `failed` or `unknown`.
 - Deduplicate suggestions by source location and proposed change. Two findings with different ids that propose the
@@ -127,7 +130,7 @@ Expansion needs, in both repetitions of the primary pair:
 - more independently confirmed useful suggestions in `all-on` than in `lean-off`;
 - no increase in false positives.
 
-Report attempts, time and tokens for every arm before the owner decides. Mixed, partial or missing evidence leaves the
+Report started, failed, unknown, preflight and launchFailed attempts, time and tokens for every arm before the owner decides. Mixed, partial or missing evidence leaves the
 pilot opt-in.
 
 ## Dry run on synthetic reports
@@ -135,18 +138,18 @@ pilot opt-in.
 The sheet was exercised by hand on four synthetic reports for the `mixed` control. No model ran: the reports and the
 diagnostic outcomes are invented to check that every rule above has a definite answer.
 
-| case | arm | run | attempts | completed | failed | unknown | causes | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| mixed | all-on | 1 | 1 | 1 | 0 | 0 | | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
-| mixed | lean-off | 1 | 1 | 1 | 0 | 0 | | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
-| mixed | all-on | 2 | 2 | 1 | 1 | 0 | nonzero-exit | 1 | 1 | 0 | 0 | 2/2 | no | 95 | n/a |
-| mixed | lean-off | 2 | 1 | 0 | 1 | 0 | timeout | n/a | n/a | n/a | n/a | n/a | no | 1800 | n/a |
+| case | arm | run | started | completed | failed | unknown | preflight | launchFailed | causes | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| mixed | all-on | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
+| mixed | lean-off | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
+| mixed | all-on | 2 | 2 | 1 | 1 | 0 | 0 | 0 | nonzero-exit | 1 | 1 | 0 | 0 | 2/2 | no | 95 | n/a |
+| mixed | lean-off | 2 | 1 | 0 | 1 | 0 | 0 | 0 | timeout | n/a | n/a | n/a | n/a | n/a | no | 1800 | n/a |
 
 How each synthetic report was scored:
 
 - `all-on` run 1 reported the bug as blocking and one simplification, `compliance:duplicate-normalizer`, which
   inspection confirmed. Useful is 1.
-- `all-on` run 2 needed two attempts. The first failed with `nonzero-exit`, so attempts is 2, failed is 1 and completed
+- `all-on` run 2 needed two attempts. The first failed with `nonzero-exit`, so started is 2, failed is 1 and completed
   is 1: the failure stays counted although the retry completed. The completed report
   repeated the confirmed simplification under another id at the same location, which counts once. It also suggested
   removing the necessary guard, which counts as one false positive.

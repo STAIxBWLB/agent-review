@@ -280,9 +280,16 @@ function mcpArgs(host: string, arev: string, out: string, launch: string, kimiFl
     RUN_TOOL_NAMES.map(tool => `mcp__arev__${tool}`).join(",")];
 }
 
+/** Codex features that can start a user-level integration in the launch directory, turned off for the reviewer. */
+const CODEX_DISABLED_FEATURES = ["hooks", "plugins", "apps", "memories"] as const;
+
 function hostArgs(host: string, model: string, checkout: string, launch: string, out: string, prompt: string, mcp: string[]): string[] {
   if (host === "codex") {
-    return ["exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "-C", launch, "--add-dir", checkout,
+    // Issue #240: nothing from the caller's Codex home but auth. --ignore-user-config drops config.toml, with every MCP
+    // server it registers (and any user `arev` entry the run's -c overrides would merge into); the features off stop
+    // hooks.json, plugins with their MCP servers and hooks, apps and memories, which do not live in config.toml.
+    return ["exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
+      ...CODEX_DISABLED_FEATURES.flatMap(feature => ["--disable", feature]), "-C", launch, "--add-dir", checkout,
       ...(model === "unknown" ? [] : ["-m", model]), "-o", join(out, RESPONSE_FILE), ...mcp, "-"];
   }
   // Kimi refuses --plan together with the -p this run always passes (`error: Cannot combine --prompt with --plan`), and

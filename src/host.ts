@@ -166,7 +166,8 @@ export function runnerExecutables(cwd: string, root: string, pathValue: string, 
 export const PREVIEW_UNKNOWN = ["login", "quota", "kimi MCP flag", "host config home", "review completion"] as const;
 
 type PreviewExecutable = "found" | "worktree only" | "missing";
-type PreviewReporting = "mcp" | "printed report" | "mcp or printed report (unknown)" | "missing arev for mcp";
+type PreviewReporting = "mcp" | "printed report" | "mcp or printed report (unknown)" | "missing arev for mcp"
+  | "printed report, or refused if kimi has an MCP flag (unknown)";
 
 /** A worktree-aware preview line per host: whether the runner would find it and the reporting path it would use. */
 function previewHosts(cwd: string, root: string, pathValue: string, hosts: readonly string[]):
@@ -183,11 +184,13 @@ function previewHosts(cwd: string, root: string, pathValue: string, hosts: reado
     // Pi always prints its report. Kimi attaches MCP only when its --help names a config flag, which the preview does
     // not run, so without arev it may still print its report. Claude and Codex need arev for MCP.
     const reporting: PreviewReporting = host === "pi" ? "printed report"
-      : host === "kimi" ? (arev ? "mcp or printed report (unknown)" : "printed report")
+      : host === "kimi" ? (arev ? "mcp or printed report (unknown)" : "printed report, or refused if kimi has an MCP flag (unknown)")
       : arev ? "mcp" : "missing arev for mcp";
     result[host] = { executable: "found", reporting };
   }
-  const available = new Set(hosts.filter(host => result[host]?.executable === "found" && result[host]?.reporting !== "missing arev for mcp"));
+  // The runner chooses from executables alone and then checks the chosen host's prerequisites, never moving on to
+  // another host, so the preview selects from the same set.
+  const available = new Set(hosts.filter(host => result[host]?.executable === "found"));
   return { available, hosts: result };
 }
 
@@ -320,7 +323,11 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
-  const next = choice.host === undefined
+  // A chosen host whose reporting prerequisite is missing would be refused by arev run, never replaced: exit 1 then.
+  const refused = preview !== undefined && choice.host !== undefined && preview.hosts[choice.host]?.reporting === "missing arev for mcp";
+  const next = refused
+    ? `put the installed arev command on PATH outside this worktree: arev run would refuse ${choice.host}, never switch hosts`
+    : choice.host === undefined
     ? preview === undefined
       ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable, then run arev host again`
       : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable, then run arev host --worktree again`
@@ -329,7 +336,7 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
 
   if (values.json) {
     console.log(JSON.stringify({ ...choice, ...(model === undefined ? {} : { model }), ...(next === undefined ? {} : { next }),
-      ...(preview === undefined ? {} : { preview: { started: "none", hosts: preview.hosts, unknown: untested } }) }, null, 2));
+      ...(preview === undefined ? {} : { preview: { started: "none", hosts: preview.hosts, unknown: untested, ...(refused ? { run: "refused" } : {}) } }) }, null, 2));
   } else {
     console.log(`host: ${choice.host ?? "none"}`);
     if (model !== undefined) console.log(`model: ${model}`);
@@ -342,9 +349,10 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
         console.log(`  ${host}: executable ${entry.executable}${entry.reporting === undefined ? "" : `, reporting ${entry.reporting}`}`);
       }
       console.log(`unknown: ${untested.join(", ")}`);
+      if (refused) console.log(`run: refused for ${choice.host}, missing arev for mcp`);
     }
     if (next !== undefined) console.log(`next: ${next}`);
   }
-  return choice.host === undefined ? EXIT.fail : EXIT.ok;
+  return choice.host === undefined || refused ? EXIT.fail : EXIT.ok;
 }
 

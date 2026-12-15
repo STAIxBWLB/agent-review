@@ -381,17 +381,30 @@ test("arev host --worktree drops a host planted in the worktree, which the defau
   }
 });
 
-test("arev host --worktree names a missing MCP prerequisite, Kimi's printed fallback and no eligible host (#241 AC2)", () => {
+test("arev host --worktree names a missing MCP prerequisite on the chosen host without switching, and Kimi's fallback (#241 AC2)", () => {
   const { root, repo, bin, started, tool, host } = previewRepo();
   try {
     tool(bin, "claude");
+    tool(bin, "codex");
     tool(bin, "kimi");
     const path = `${bin}:/usr/bin:/bin`;
-    const json = JSON.parse(host(path, repo, "--pr", "3", "--worktree", "--json").stdout);
-    // Without arev, claude cannot attach MCP; kimi may still print its report.
-    expect(json.preview.hosts).toEqual({ claude: { executable: "found", reporting: "missing arev for mcp" },
-      codex: { executable: "missing" }, kimi: { executable: "found", reporting: "printed report" } });
+    for (const [pr, chosen] of [["1", "codex"], ["3", "claude"]] as const) {
+      const plain = JSON.parse(host(path, repo, "--pr", pr, "--json").stdout);
+      const aware = host(path, repo, "--pr", pr, "--worktree", "--json");
+      // The runner's own choice, refused on that host, never moved to kimi.
+      expect(aware.code).toBe(1);
+      const json = JSON.parse(aware.stdout);
+      expect(json.host).toBe(plain.host);
+      expect(json.host).toBe(chosen);
+      expect(json.preview.run).toBe("refused");
+      expect(json.next).toContain("put the installed arev command on PATH outside this worktree");
+    }
+    const json = JSON.parse(host(path, repo, "--pr", "2", "--worktree", "--json").stdout);
     expect(json.host).toBe("kimi");
+    expect(json.preview.hosts).toEqual({ claude: { executable: "found", reporting: "missing arev for mcp" },
+      codex: { executable: "found", reporting: "missing arev for mcp" },
+      kimi: { executable: "found", reporting: "printed report, or refused if kimi has an MCP flag (unknown)" } });
+    expect(json.preview.run).toBeUndefined();
     tool(bin, "arev");
     expect(JSON.parse(host(path, repo, "--pr", "2", "--worktree", "--json").stdout).preview.hosts.kimi)
       .toEqual({ executable: "found", reporting: "mcp or printed report (unknown)" });

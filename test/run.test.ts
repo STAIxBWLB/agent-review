@@ -1808,3 +1808,17 @@ test("default rotation never reaches Pi, which runs only through --host (#241 AC
   expect(result.stderr).toContain("No selected reviewer executable is available");
   expect(starts()).toBe(0);
 });
+
+test("arev host --worktree names the host arev run picks and refuses when arev is missing, with no start (#241 AC2)", () => {
+  const { cli, out, arev, starts } = reviewer("json");
+  rmSync(arev);
+  const preview = cli("host", "--pr", "7", "--implementer", "qwen", "--worktree", "--json");
+  expect(preview.status).toBe(1);
+  const json = JSON.parse(preview.stdout);
+  expect(json.preview.run).toBe("refused");
+  const run = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+  expect(run.status).toBe(1);
+  expect(run.stderr).toContain("The arev executable is unavailable for reviewer MCP");
+  expect(json.host).toBe("codex");
+  expect(starts()).toBe(0);
+});

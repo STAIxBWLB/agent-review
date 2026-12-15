@@ -266,7 +266,11 @@ uses the same executable lookup as `arev run`: relative `PATH` entries resolve
 against the current directory, and an executable inside the worktree is not
 counted (`executable worktree only`). It also shows each host's reporting path:
 `mcp` when `arev` is on `PATH`, `missing arev for mcp` for Claude and Codex
-without it, and `printed report` for Pi or for Kimi without `arev`. It starts no
+without it, and `printed report` for Pi. Kimi without `arev` prints its report
+only when it has no MCP config flag and is refused otherwise, which the preview
+labels unknown. It picks from the same hosts the runner picks from, so a chosen
+host whose prerequisite is missing is not replaced: the preview says the run
+would be refused for it, gives the next step and exits 1. It starts no
 reviewer and no probe and writes nothing, so it lists what it did not test as
 `unknown`: login, quota, Kimi's MCP flag, the host config home and whether a
 review completes. The default output, without `--worktree`, is unchanged.

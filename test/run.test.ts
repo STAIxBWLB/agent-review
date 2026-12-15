@@ -1717,7 +1717,9 @@ test("a host that exists only inside the worktree is never run, even when named 
 const causes = [
   ["timeout", "timeout", ["--timeout", "0.03"]],
   ["failed", "nonzero-exit", []],
-  ["invalid", "invalid-report", []],
+  ["mismatch", "invalid-report", []],
+  // A printed brief is parsed and recorded in one import step, so arev cannot tell its refusal from a ledger failure.
+  ["invalid", "unknown", []],
   ["dirty", "changed-checkout", []],
   ["secret-stdout", "withheld-output", []],
 ] as const;
@@ -1736,11 +1738,13 @@ test.each(causes)("a %s reviewer fails with the cause %s, no record and exactly 
 });
 
 test("a reviewer executable that cannot be started fails as spawn-failure (#241 AC4)", () => {
-  const { cli, dir, home, out, executable } = reviewer("json");
+  const { cli, dir, home, out, executable, starts } = reviewer("json");
   writeFileSync(executable, "#!/nonexistent/arev-fixture-interpreter\n", { mode: 0o755 });
   const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
   expect(causeOf(result.stderr)).toBe("spawn-failure");
+  // The program never ran, so nothing counted a start; the fixture's other hosts were not started instead either.
+  expect(starts()).toBe(0);
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });
 
@@ -1776,6 +1780,8 @@ test("an approval and a request for changes are both completed calls, and the ne
     const first = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
     expect(first.status, first.stderr).toBe(0);
     expect(causeOf(first.stderr)).toBeUndefined();
+    // A later gate refusal (the blocking finding) is about the head, not the host: the next run still picks it.
+    expect(cli("gate", "--pr", "7").status).toBe(mode === "json" ? 0 : 1);
     rmSync(out, { recursive: true, force: true });
     const again = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out, "--again");
     expect(again.status, again.stderr).toBe(0);
@@ -1796,9 +1802,32 @@ test("an explicit host that is missing is refused without starting another revie
   expect(starts()).toBe(0);
 });
 
-test("the failure causes are one closed list (#241)", () => {
-  expect([...RUN_FAILURE_CAUSES]).toEqual(["spawn-failure", "timeout", "output-limit", "nonzero-exit", "unsupported-output",
-    "withheld-output", "invalid-report", "changed-checkout", "cleanup-failure", "unknown"]);
+test("every cause arev run can print is in the closed list (#241)", () => {
+  const source = readFileSync(new URL("../src/run.ts", import.meta.url), "utf8");
+  const assigned = [...source.matchAll(/cause = (?:[^;]*?)"([a-z-]+)"/g), ...source.matchAll(/stop\([^;]*?, "([a-z-]+)"\)/g)]
+    .flatMap(match => [...match[0].matchAll(/"([a-z-]+)"/g)].map(found => found[1]!))
+    .filter(value => !["number"].includes(value));
+  expect(assigned.length).toBeGreaterThan(10);
+  for (const value of assigned) expect(RUN_FAILURE_CAUSES as readonly string[]).toContain(value);
+});
+
+test("Pi's own stop reason is printed as cause unknown, never a provider cause (#241 AC4)", () => {
+  const { cli, dir, home, out, starts } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-stop-error", "--implementer", "claude", "--out", out);
+  expect(result.status).toBe(1);
+  expect(causeOf(result.stderr)).toBe("unknown");
+  expect(starts()).toBe(1);
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+test("output past the cap is printed as cause output-limit (#241 AC4)", () => {
+  const { cli, dir, home, out, starts } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--model", "fixture-oversized", "--implementer", "claude", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("the reviewer output exceeded 4 MiB");
+  expect(causeOf(result.stderr)).toBe("output-limit");
+  expect(starts()).toBe(1);
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });
 
 test("default rotation never reaches Pi, which runs only through --host (#241 AC5)", () => {

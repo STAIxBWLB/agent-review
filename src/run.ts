@@ -12,7 +12,7 @@ import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { assertReviewReportSafe, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
@@ -828,7 +828,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       throw new Refusal(`Pi's final answer stopped (${stream.failed})`, retry);
     }
     if (outcome.reason !== undefined || outcome.code !== 0) {
-      cause = "nonzero-exit";
+      // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
+      cause = typeof outcome.code === "number" ? "nonzero-exit" : "unknown";
       throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
     }
     if (stream !== undefined) {
@@ -858,14 +859,29 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
     const source = readFileSync(file, "utf8");
     let id: string;
+    const refusal = (error: unknown) =>
+      new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
+    // The report is validated against this run's packet before anything is written, so a refusal here is the report's
+    // own (#241): a refusal from the recording step after it can be a ledger, lock or I/O failure and stays unknown.
+    // A printed brief is parsed and recorded in one import step, so its failures cannot be split and stay unknown too.
+    let raw: unknown;
     try {
-      const raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
+      raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
+      if (raw !== undefined) {
+        assertReviewReportSafe(raw, shown(file));
+        parseReviewRecord(raw, { packet: bundle.packet, maxAdvisories: settings.advisoryCap, run });
+      }
+    } catch (error) {
+      cause = "invalid-report";
+      throw refusal(error);
+    }
+    try {
       id = raw === undefined
         ? importReviewFile(root, file, "brief", run).id
         : recordReview(root, raw, { label: file, run }).id;
     } catch (error) {
-      cause = "invalid-report";
-      throw new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
+      cause = "unknown";
+      throw refusal(error);
     }
     recorded = id;
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);

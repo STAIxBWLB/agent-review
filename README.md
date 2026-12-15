@@ -281,7 +281,11 @@ When `arev run` fails after it started the reviewer, it prints
 `spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`,
 `unsupported-output`, `withheld-output`, `invalid-report`, `changed-checkout`,
 `cleanup-failure` or `unknown`. arev names only what it observed itself, so a
-reviewer's own login or quota text is `unknown` or `nonzero-exit`. A cleanup
+reviewer's own login or quota text is `unknown` or `nonzero-exit`.
+`nonzero-exit` is a numeric exit code, and an exit by a signal arev did not
+send is `unknown`. `invalid-report` is a JSON report refused against this run's
+packet before anything is written. A failure while recording it, or while
+importing a printed brief, is `unknown`. A cleanup
 failure after the review was recorded keeps the record and says so. A run never
 retries, switches an explicitly chosen host or remembers a failure.
 

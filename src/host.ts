@@ -218,11 +218,6 @@ function readClaudeSettings(directory: string, file: string): Record<string, unk
   }
 }
 
-/**
- * The model named by the host's config, or `unknown`. Use the top-level key from the parsed document so a model-like
- * line inside a TOML comment or multiline string cannot supply the name. An empty relocation variable uses the
- * default config directory under the caller's HOME.
- */
 /** The host's parsed user config document, or undefined when it is missing, unreadable, oversized or not a document. */
 function hostConfigDocument(host: string, home: string, env: Readonly<Record<string, string | undefined>>): Record<string, unknown> | undefined {
   const config = HOST_CONFIG[host];
@@ -240,6 +235,11 @@ function hostConfigDocument(host: string, home: string, env: Readonly<Record<str
   }
 }
 
+/**
+ * The model named by the host's config, or `unknown`. Use the top-level key from the parsed document so a model-like
+ * line inside a TOML comment or multiline string cannot supply the name. An empty relocation variable uses the
+ * default config directory under the caller's HOME.
+ */
 export function modelOf(host: string, home: string, env: Readonly<Record<string, string | undefined>> = {}): string {
   const config = HOST_CONFIG[host];
   if (!config) return "unknown";
@@ -271,10 +271,11 @@ function ids(values: readonly string[] | undefined): string[] {
 }
 
 /**
- * `arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID...] [--json]`.
+ * `arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID...] [--worktree] [--json]`.
  *
- * Reads no repository and writes no ledger: the answer is the choice and the model, and `--json` prints them for an agent
- * that would otherwise parse the lines.
+ * Writes no ledger and starts no reviewer: the answer is the choice and the model, and `--json` prints them for an agent
+ * that would otherwise parse the lines. Without `--worktree` it reads no repository; with it, it reads only the worktree
+ * root, to apply the runner's executable lookup (issue #241).
  */
 export function hostCommand(cwd: string, args: readonly string[]): number {
   const usage = "Choose arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json]. "

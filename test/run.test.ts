@@ -95,7 +95,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
   writeFileSync(arev, `#!${process.execPath}\nif (process.env.AREV_FIXTURE_CHECKOUT_ENV || !process.cwd().endsWith("/launch")) process.exit(19);\nawait import(${JSON.stringify(cliEntry)});\n`, { mode: 0o755 });
   const executable = join(bin, host);
   writeFileSync(executable, `#!${process.execPath}
-    import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+    import { appendFileSync, chmodSync, mkdirSync, renameSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
     const mode = ${JSON.stringify(mode)}, out = ${JSON.stringify(out)}, host = ${JSON.stringify(host)};
     if (host === "codex") {
       // Models Codex startup: every user-level integration the arguments leave enabled starts in the launch directory
@@ -125,7 +125,9 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       process.exit(0);
     }
     appendFileSync(${JSON.stringify(startsFile)}, host + "\\n");
-    writeFileSync(${JSON.stringify(join(sandbox, "reviewer-pid"))}, String(process.pid));
+    // Written whole, then renamed into place, so a reader never sees an empty or partial pid.
+    writeFileSync(${JSON.stringify(join(sandbox, "reviewer-pid.tmp"))}, String(process.pid));
+    renameSync(${JSON.stringify(join(sandbox, "reviewer-pid.tmp"))}, ${JSON.stringify(join(sandbox, "reviewer-pid"))});
     // Pi takes no --add-dir: it finds the checkout in the prompt it reads on stdin.
     // Pi in --mode json prints events: a tool result, then each answer as an assistant message_end naming its model.
     if (host === "pi") {
@@ -1893,6 +1895,7 @@ test("without --diagnostic arev run writes no diagnostic file anywhere (#242 AC5
   expect(walk(sandbox).filter(path => /\.(start|launch|result)\.json$/.test(path))).toEqual([]);
   expect(readdirSync(sandbox).filter(name => !before.includes(name)).sort()).toEqual(
     ["out", "reviewer-argv.json", "reviewer-cwd", "reviewer-env.json", "reviewer-homes.json", "reviewer-pid", "reviewer-starts"]);
+  expect(existsSync(join(sandbox, "reviewer-pid.tmp"))).toBe(false);
 });
 
 const attemptCases = [
@@ -2038,13 +2041,26 @@ test("an interrupted run leaves no result and counts as unknown inside the denom
       KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "", AGENTHUB_HOME: home, GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: dir },
     stdout: "ignore", stderr: "ignore" });
-  const deadline = Date.now() + 20_000;
-  // Wait for the reviewer's own pid as well, so the detached reviewer is always reaped before the sandbox goes.
-  while ((!readdirSync(directory).some(name => name.endsWith(".launch.json")) || !existsSync(join(sandbox, "reviewer-pid")))
-    && Date.now() < deadline) await Bun.sleep(50);
-  child.kill("SIGKILL");
-  await child.exited;
-  process.kill(Number(readFileSync(join(sandbox, "reviewer-pid"), "utf8")), "SIGKILL");
+  const pidFile = join(sandbox, "reviewer-pid");
+  // Only a positive integer is the reviewer's pid: 0 or a partial value would signal the test's own process group.
+  const reviewerPid = () => {
+    const value = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : NaN;
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  };
+  let pid: number | undefined;
+  try {
+    const deadline = Date.now() + 20_000;
+    // Wait for the reviewer's own pid as well, so the detached reviewer is always reaped before the sandbox goes.
+    while ((!readdirSync(directory).some(name => name.endsWith(".launch.json")) || (pid = reviewerPid()) === undefined)
+      && Date.now() < deadline) await Bun.sleep(50);
+    if (pid === undefined) throw new Error("the fake reviewer did not start within 20 seconds");
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+    if (pid !== undefined) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* it already exited */ }
+    }
+  }
   const files = diagnostics(directory);
   expect(files.map(item => item.stage).sort()).toEqual(["launch", "start"]);
   expect(countAttempts(files)).toMatchObject({ attempts: 1, started: 1, unknown: 1, completed: 0, failed: 0 });
@@ -2101,4 +2117,16 @@ test("an error after the record with no cause of its own is kept as afterRecord 
   expect(result).toEqual({ v: 1, attempt: "a".repeat(32), host: "codex", outcome: "recorded", recorded: true, afterRecord: "unknown", elapsedMs: 5 });
   const source = readFileSync(new URL("../src/run.ts", import.meta.url), "utf8");
   expect(source).toContain('if (observed.recorded !== undefined && observed.cause === undefined) observed.cause = "unknown";');
+});
+
+test("a spawn failure stays outside the started denominator even when cleanup also fails (#242)", () => {
+  // No fixture makes the worktree removal fail after a spawn failure without racing arev, so the two pieces are pinned
+  // directly: the cleanup keeps an earlier cause, and the resulting spawn-failure result is counted as launchFailed.
+  const source = readFileSync(new URL("../src/run.ts", import.meta.url), "utf8");
+  expect(source).toContain('if (removed.status !== 0) observed.cause ??= "cleanup-failure";');
+  const attempt = "b".repeat(32);
+  const result = diagnosticResult(attempt, { host: "codex", started: true, cause: "spawn-failure", onLaunch: () => {} }, 3);
+  expect(result.outcome).toBe("spawn-failure");
+  expect(countAttempts([{ v: 1, attempt, stage: "start", at: "2026-12-15T00:00:00.000Z" }, { ...result, stage: "result" }]))
+    .toMatchObject({ attempts: 1, started: 0, launchFailed: 1 });
 });

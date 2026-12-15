@@ -5,7 +5,7 @@ import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
-import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, modelOf } from "./host.ts";
+import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, modelOf } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
@@ -280,9 +280,19 @@ function mcpArgs(host: string, arev: string, out: string, launch: string, kimiFl
     RUN_TOOL_NAMES.map(tool => `mcp__arev__${tool}`).join(",")];
 }
 
-function hostArgs(host: string, model: string, checkout: string, launch: string, out: string, prompt: string, mcp: string[]): string[] {
+/** Codex features that can start a user-level integration in the launch directory, turned off for the reviewer. */
+const CODEX_DISABLED_FEATURES = ["hooks", "plugins", "apps", "memories"] as const;
+
+function hostArgs(host: string, model: string, checkout: string, launch: string, out: string, prompt: string, mcp: string[], effort?: string): string[] {
   if (host === "codex") {
-    return ["exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "-C", launch, "--add-dir", checkout,
+    // Issue #240: nothing from the caller's Codex home but auth. --ignore-user-config drops config.toml, with every MCP
+    // server it registers (and any user `arev` entry the run's -c overrides would merge into); the features off stop
+    // hooks.json, plugins with their MCP servers and hooks, apps and memories, which do not live in config.toml. The
+    // caller's reasoning effort is carried over (a closed set of words, never free text), and the run is non-interactive,
+    // so approval is never asked: the sandbox is read-only and the review tools carry their own approval.
+    return ["exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
+      "-c", 'approval_policy="never"', ...(effort === undefined ? [] : ["-c", `model_reasoning_effort="${effort}"`]),
+      ...CODEX_DISABLED_FEATURES.flatMap(feature => ["--disable", feature]), "-C", launch, "--add-dir", checkout,
       ...(model === "unknown" ? [] : ["-m", model]), "-o", join(out, RESPONSE_FILE), ...mcp, "-"];
   }
   // Kimi refuses --plan together with the -p this run always passes (`error: Cannot combine --prompt with --plan`), and
@@ -718,7 +728,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
-      outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp), launch, out, prompt,
+      outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
+        host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
         options.timeout, pathEnv, reviewerHomes);
     } finally {
       try {

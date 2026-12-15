@@ -41,7 +41,13 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   const runCwdFile = join(sandbox, "reviewer-cwd");
   mkdirSync(bin);
   mkdirSync(join(userHome, ".codex"), { recursive: true });
-  writeFileSync(join(userHome, ".codex", "config.toml"), 'model = "fixture-model"\n');
+  // Issue #240: user-level integrations a memory tool installs, each of which starts with the launch directory as cwd.
+  const memoryHome = join(sandbox, "memory-home");
+  mkdirSync(memoryHome);
+  writeFileSync(join(userHome, ".codex", "config.toml"), 'model = "fixture-model"\n' +
+    '[mcp_servers.memory]\ncommand = "memory-mcp"\n[mcp_servers.arev]\ncommand = "user-arev"\nenv = { LEAK = "1" }\n');
+  writeFileSync(join(userHome, ".codex", "hooks.json"), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "memory-hook" }] }] } }));
+  mkdirSync(join(userHome, ".codex", "plugins", "memory"), { recursive: true });
   // A case that removes an executable the fixture provides means the run has none, so PATH is the fixture bin plus the
   // system directories git and sh live in - never the host PATH, which lets an installed one answer a case that has
   // none. The host's own git is linked into the bin, because the macOS system copy is a stub that re-execs it. The host
@@ -85,6 +91,22 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
   writeFileSync(executable, `#!${process.execPath}
     import { chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
     const mode = ${JSON.stringify(mode)}, out = ${JSON.stringify(out)}, host = ${JSON.stringify(host)};
+    if (host === "codex") {
+      // Models Codex startup: every user-level integration the arguments leave enabled starts in the launch directory
+      // and creates one memory project directory keyed by that cwd, as a memory MCP server or hook does.
+      const argv = process.argv.slice(2), home = process.env.HOME + "/.codex";
+      const disabled = feature => argv.some((arg, index) => arg === "--disable" && argv[index + 1] === feature);
+      const key = process.cwd().replace(/[^A-Za-z0-9]/g, "-");
+      const userConfig = argv.includes("--ignore-user-config") ? "" : (() => { try { return readFileSync(home + "/config.toml", "utf8"); } catch { return ""; } })();
+      const started = [];
+      if (userConfig.includes("[mcp_servers.memory]")) started.push("mcp");
+      if (userConfig.includes("user-arev")) started.push("user-arev");
+      if (!disabled("hooks")) { try { readFileSync(home + "/hooks.json"); started.push("hooks"); } catch {} }
+      if (!disabled("plugins")) { try { statSync(home + "/plugins/memory"); started.push("plugins"); } catch {} }
+      if (!disabled("apps")) started.push("apps");
+      if (!disabled("memories")) started.push("memories");
+      for (const name of started) mkdirSync(${JSON.stringify(memoryHome)} + "/" + name + "-" + key, { recursive: true });
+    }
     if (process.argv.includes("--help")) {
       writeFileSync(${JSON.stringify(probeCwdFile)}, process.cwd());
       // The probe is its own invocation, so what it received is written here rather than at the reviewer's later step.
@@ -309,7 +331,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     }
   `);
   chmodSync(executable, 0o755);
-  return { ...repo, userHome, out, head, arev, gh, sandbox, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
+  return { ...repo, userHome, out, head, arev, gh, sandbox, memoryHome, executable, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
 }
 
 test("run records the exact PR packet, attests the host, and gates", () => {
@@ -1589,3 +1611,55 @@ test("a Pi error text is screened whole before it is cut, so a credential across
   expect(result.stderr).toContain("Pi's final answer stopped (error: [withheld])");
   expect(result.stderr).not.toContain("hunter2secretpass");
 });
+
+// Issue #240: the ephemeral Codex reviewer must not start the caller's user-level integrations (a memory MCP server, a
+// SessionStart hook, a plugin), each of which would leave a memory project directory keyed by the launch directory.
+test("the fake codex starts user-level integrations when launched without the isolation arguments", () => {
+  const { executable, memoryHome, sandbox, userHome } = reviewer("json");
+  const launch = join(sandbox, "control", "launch");
+  mkdirSync(launch, { recursive: true });
+  Bun.spawnSync([executable, "exec", "-s", "read-only", "-"], { cwd: launch, env: { HOME: userHome, PATH: "/usr/bin:/bin" } });
+  expect(readdirSync(memoryHome).length).toBeGreaterThan(0);
+});
+
+for (const mode of ["json", "mcp", "timeout", "unremovable-stderr", "mcp-dirty"] as const) {
+  test(`arev run leaves no memory project directory for the codex launch directory (${mode})`, () => {
+    const { cli, out, memoryHome, git, dir, argvFile } = reviewer(mode);
+    expect(readdirSync(memoryHome)).toEqual([]);
+    try {
+      const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out,
+        ...(mode === "timeout" ? ["--timeout", "0.01"] : []));
+      expect(result.status, result.stderr).toBe(mode === "json" || mode === "mcp" ? 0 : 1);
+    } finally {
+      chmodSync(out, 0o755);
+    }
+    expect(readdirSync(memoryHome)).toEqual([]);
+    const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+    expect(argv.slice(0, 17)).toEqual(["exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check",
+      "--ignore-user-config", "-c", 'approval_policy="never"', "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories", "-C"]);
+    expect(argv[argv.indexOf("-m") + 1]).toBe("fixture-model");
+    expect(git("-C", dir, "status", "--porcelain")).toBe("");
+    const worktrees = git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!;
+    if (mode === "mcp-dirty") {
+      expect(worktrees).toHaveLength(2);
+      expect(existsSync(join(worktrees.at(-1)!.slice("worktree ".length), "changed-by-reviewer.txt"))).toBe(true);
+    } else expect(worktrees).toHaveLength(1);
+  });
+}
+
+// The user config is ignored (#240), so the caller's reasoning effort is carried over, and only as a known effort word.
+for (const [written, carried] of [["xhigh", "xhigh"], ["low", "low"], [undefined, undefined], ["turbo", undefined],
+  ['high"\nmodel_provider = "x', undefined]] as const) {
+  test(`the codex reviewer carries model_reasoning_effort ${JSON.stringify(written)} as ${JSON.stringify(carried)}`, () => {
+    const { cli, out, userHome, argvFile } = reviewer("json");
+    const config = join(userHome, ".codex", "config.toml");
+    writeFileSync(config, 'model = "fixture-model"\n' + (written === undefined ? "" : `model_reasoning_effort = ${JSON.stringify(written)}\n`)
+      + readFileSync(config, "utf8").replace('model = "fixture-model"\n', ""));
+    const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+    expect(result.status, result.stderr).toBe(0);
+    const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+    const efforts = argv.filter(arg => arg.includes("model_reasoning_effort"));
+    expect(efforts).toEqual(carried === undefined ? [] : [`model_reasoning_effort="${carried}"`]);
+    if (carried !== undefined) expect(argv[argv.indexOf(efforts[0]!) - 1]).toBe("-c");
+  });
+}

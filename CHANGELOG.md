@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Document standalone and Agent Suite installation, verification and updates separately from optional MCP setup (#238).
+- `arev run` starts the Codex reviewer with `--ignore-user-config` and the `hooks`, `plugins`, `apps` and `memories` features off, so user-level MCP servers, hooks and plugins (a memory tool among them) no longer start in the temporary launch directory and leave a memory project behind per review. The run passes `approval_policy="never"` and carries the user's top-level `model_reasoning_effort` when it is a known effort word; other user `config.toml` settings such as the model provider no longer apply to the reviewer, while auth and the attested model still do (#240).
 
 ## 0.28.0
 

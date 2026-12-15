@@ -168,29 +168,46 @@ function readClaudeSettings(directory: string, file: string): Record<string, unk
  * line inside a TOML comment or multiline string cannot supply the name. An empty relocation variable uses the
  * default config directory under the caller's HOME.
  */
-export function modelOf(host: string, home: string, env: Readonly<Record<string, string | undefined>> = {}): string {
+/** The host's parsed user config document, or undefined when it is missing, unreadable, oversized or not a document. */
+function hostConfigDocument(host: string, home: string, env: Readonly<Record<string, string | undefined>>): Record<string, unknown> | undefined {
   const config = HOST_CONFIG[host];
-  if (!config) return "unknown";
+  if (!config) return undefined;
   const variable = hostConfigVariable(host);
   const relocated = variable === undefined ? undefined : env[variable];
   const directory = relocated === undefined || relocated === "" ? join(home, config.directory) : relocated;
-  let document: Record<string, unknown> | undefined;
   try {
-    if (host === "claude") {
-      document = readClaudeSettings(directory, config.file);
-    } else {
-      const text = readFileSync(join(directory, config.file), "utf8");
-      if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) return "unknown";
-      document = Bun.TOML.parse(text) as Record<string, unknown>;
-    }
+    if (host === "claude") return readClaudeSettings(directory, config.file);
+    const text = readFileSync(join(directory, config.file), "utf8");
+    if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) return undefined;
+    return Bun.TOML.parse(text) as Record<string, unknown>;
   } catch {
-    return "unknown";
+    return undefined;
   }
+}
+
+export function modelOf(host: string, home: string, env: Readonly<Record<string, string | undefined>> = {}): string {
+  const config = HOST_CONFIG[host];
+  if (!config) return "unknown";
+  const document = hostConfigDocument(host, home, env);
   const value = document && Object.hasOwn(document, config.key) ? document[config.key] : undefined;
   if (typeof value !== "string" || value.length === 0 || Buffer.byteLength(value) > MAX_MODEL_BYTES
     || /[\p{Cc}\p{Cf}]/u.test(value) || secretShaped(value)
     || (host === "claude" && !/^[A-Za-z0-9._:-]{1,128}$/.test(value))) return "unknown";
   return value;
+}
+
+/** Codex reasoning effort words arev carries onto the reviewer's command line; any other value is dropped. */
+export const CODEX_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+
+/**
+ * The top-level `model_reasoning_effort` of the caller's Codex config, read from the same file and with the same limits
+ * as modelOf, when it is one of CODEX_REASONING_EFFORTS. The reviewer ignores the user config (#240), so this is the one
+ * setting carried over to keep the review at the depth the caller chose.
+ */
+export function codexReasoningEffort(home: string, env: Readonly<Record<string, string | undefined>> = {}): string | undefined {
+  const document = hostConfigDocument("codex", home, env);
+  const value = document && Object.hasOwn(document, "model_reasoning_effort") ? document.model_reasoning_effort : undefined;
+  return (CODEX_REASONING_EFFORTS as readonly unknown[]).includes(value) ? value as string : undefined;
 }
 
 /** A comma-separated or repeated flag's ids, in the order given. */

@@ -457,14 +457,56 @@ When `arev run` fails after the reviewer process started, it prints
 `arev run: failure cause: <cause>` before the refusal, with one of
 `spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`,
 `unsupported-output`, `withheld-output`, `invalid-report`, `changed-checkout`,
-`cleanup-failure` or `unknown`. arev names only what it observed itself, so a
+`recording-error`, `cleanup-failure` or `unknown`. arev names only what it observed itself, so a
 reviewer's own login or quota text is `unknown` or `nonzero-exit`.
 `nonzero-exit` is a numeric exit code, and an exit by a signal arev did not
 send is `unknown`. `invalid-report` is a JSON report refused against this run's
-packet before anything is written. A failure while recording it, or while
-importing a printed brief, is `unknown`. A cleanup
-failure after the review was recorded keeps the record and says so. A run never
-retries, switches an explicitly chosen host or remembers a failure.
+packet before anything is written. A failure while recording it (the ledger,
+its lock or I/O) is `recording-error`, and a failure while importing a printed
+brief is `unknown`. A cleanup failure after the review was recorded keeps the
+record and says so. A run never retries, switches an explicitly chosen host or
+remembers a failure.
+
+### Counting run attempts
+
+`arev run --diagnostic DIR` writes a per-attempt diagnostic for that run only.
+Without the flag nothing changes. `DIR` must be a directory you own with mode
+0700 outside the reviewed worktree. It is created 0700 when missing. A symbolic
+link, a file or a shared directory is refused before any packet or reviewer
+work. Each attempt gets a random 32-hex id and writes its own files once
+(mode 0600, never overwritten):
+
+- `<id>.start.json` before the packet is built;
+- `<id>.launch.json` once the reviewer process is confirmed started (Kimi's
+  `--help` probe is not a launch);
+- `<id>.result.json` when the run ends, with `host` (or `unknown`), `outcome`,
+  `recorded`, `afterRecord` when a cleanup or output failure followed a record,
+  and `elapsedMs`.
+
+`outcome` is `preflight-refusal` before any launch, `recorded` once the record
+call returned (an approval or a request for changes), or one failure cause
+from the list above. `recorded` comes from the record call, never from the
+exit code. No output, command, prompt, path, repository, user, model or
+report content is written. A run killed before it ends leaves no result. A
+diagnostic write failure prints one warning and changes nothing else.
+
+To count a sample, point every run in the window at one `DIR`, then count
+each attempt id once:
+
+- **started**, the denominator: ids with a launch file, or with a result
+  whose outcome is past the launch (not `preflight-refusal` or
+  `spawn-failure`);
+- **completed**: started ids whose result has `"recorded":true`;
+- **failed**: started ids with any other known outcome;
+- **unknown**: started ids with no result or outcome `unknown`.
+
+Report outside the denominator: `preflight-refusal` results, `spawn-failure`
+results without a launch, and ids with only a start file (interrupted before
+the launch, unknown). Also report ids missing their start file and repeated
+files, because those mean the sample was partly collected or copied twice.
+`countAttempts` in `src/run.ts` implements exactly this rule over the parsed
+files. Packets and ledger records are never attempts: a packet can be built
+without a launch, and one packet can be run many times.
 
 Pass `--expect-base OID` and `--expect-head OID` to pin the commits the run
 reviews. Each flag accepts a full 40-character Git commit ID. With `--pr N`

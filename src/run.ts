@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -34,7 +35,7 @@ function runOptions(args: readonly string[]) {
         pr: { type: "string" }, "expect-base": { type: "string" }, "expect-head": { type: "string" },
         host: { type: "string" }, implementer: { type: "string" },
         timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
-        model: { type: "string" },
+        model: { type: "string" }, diagnostic: { type: "string" },
       },
     });
   } catch { throw new PacketUsageError(`Run arev ${commands.find(command => command.name === "run")!.syntax}.`); }
@@ -73,6 +74,7 @@ function runOptions(args: readonly string[]) {
     throw new PacketUsageError("Pass a positive number of minutes to --timeout within the timer range.");
   }
   if (values.out === "") throw new PacketUsageError("Pass a directory path to --out.");
+  if (values.diagnostic === "") throw new PacketUsageError("Pass a directory path to --diagnostic.");
   return { ...values, implementer: values.implementer, timeout };
 }
 
@@ -422,12 +424,12 @@ function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { pus
  * attribute is `unknown`. `cleanup-failure` after a recorded review keeps that record and does not rerun the host.
  */
 export const RUN_FAILURE_CAUSES = ["spawn-failure", "timeout", "output-limit", "nonzero-exit", "unsupported-output",
-  "withheld-output", "invalid-report", "changed-checkout", "cleanup-failure", "unknown"] as const;
+  "withheld-output", "invalid-report", "changed-checkout", "recording-error", "cleanup-failure", "unknown"] as const;
 export type RunFailureCause = typeof RUN_FAILURE_CAUSES[number];
 
 function runReviewer(
   executable: string, host: string, args: string[], launch: string, out: string, prompt: string, timeout: number,
-  pathEnv: string, homes: NodeJS.ProcessEnv, onSpawned: () => void = () => {},
+  pathEnv: string, homes: NodeJS.ProcessEnv, onSpawned: () => void = () => {}, onLaunched: () => void = () => {},
 ) {
   const env = reviewerEnv(pathEnv, homes);
   const stdout = openSync(join(out, STDOUT_FILE), "wx", 0o600);
@@ -441,6 +443,8 @@ function runReviewer(
     catch (error) { closeSync(stdout); closeSync(stderr); reject(error); return; }
     // From here a reviewer process was started; a later 'error' event is still that start failing (spawn-failure).
     onSpawned();
+    // The OS confirmed the process: this, not the spawn call, is the launch a diagnostic counts (issue #242).
+    child.on("spawn", onLaunched);
     let reason: string | undefined;
     let cause: RunFailureCause | undefined;
     let total = 0;
@@ -615,9 +619,161 @@ function lastJsonReport(source: string, host: string): unknown {
   } catch { return undefined; }
 }
 
+/**
+ * Outcome codes of a diagnostic result (issue #242): `preflight-refusal` before any reviewer launch, `recorded` once the
+ * record call returned, else the one cause from RUN_FAILURE_CAUSES. The first two are attempt states, not causes.
+ */
+export type AttemptOutcome = "preflight-refusal" | "recorded" | RunFailureCause;
+const DIAGNOSTIC_STAGES = ["start", "launch", "result"] as const;
+type DiagnosticStage = typeof DIAGNOSTIC_STAGES[number];
+
+/** One diagnostic file as written: only an attempt id, times, the host kind and closed codes. */
+export interface DiagnosticObservation {
+  v: 1;
+  attempt: string;
+  stage?: DiagnosticStage;
+  at?: string;
+  host?: string;
+  outcome?: AttemptOutcome;
+  recorded?: boolean;
+  afterRecord?: RunFailureCause;
+  elapsedMs?: number;
+}
+
+/**
+ * Open a --diagnostic destination: outside the worktree, a real private directory (created 0700 when missing), never a
+ * symlink or a file, and checked before any packet or reviewer work. Each attempt writes its own files exclusively.
+ * A write failure only warns: it never changes the review, its cleanup or its exit code.
+ */
+function openDiagnostic(root: string, directory: string) {
+  if (insideWorktree(root, directory)) {
+    throw new Refusal("The diagnostic directory is inside the source worktree", "choose a --diagnostic directory outside the worktree");
+  }
+  let stat = lstatSync(directory, { throwIfNoEntry: false });
+  if (stat === undefined) {
+    try { mkdirSync(directory, { mode: 0o700 }); }
+    catch { throw new Refusal("Cannot create the diagnostic directory", "choose a writable --diagnostic path outside the repository"); }
+    stat = lstatSync(directory);
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Refusal("The diagnostic path is not a directory", "pass a real directory, not a symbolic link or a file, to --diagnostic");
+  }
+  if ((stat.mode & 0o077) !== 0 || (typeof process.getuid === "function" && stat.uid !== process.getuid())) {
+    throw new Refusal("The diagnostic directory is not private", "use a directory you own with mode 0700 for --diagnostic");
+  }
+  const attempt = randomBytes(16).toString("hex");
+  let warned = false;
+  return {
+    attempt,
+    write(stage: DiagnosticStage, value: Omit<DiagnosticObservation, "stage">): void {
+      try {
+        writeFileSync(join(directory, `${attempt}.${stage}.json`), JSON.stringify({ ...value, stage }) + "\n", { flag: "wx", mode: 0o600 });
+      } catch {
+        if (warned) return;
+        warned = true;
+        console.error("arev: warning: the run diagnostic could not be written; the review result is unaffected");
+      }
+    },
+  };
+}
+
+export function diagnosticResult(attempt: string, observed: RunObservation, elapsedMs: number): Omit<DiagnosticObservation, "stage"> {
+  const recorded = observed.recorded !== undefined;
+  const outcome: AttemptOutcome = recorded ? "recorded" : observed.started ? observed.cause ?? "unknown" : "preflight-refusal";
+  return { v: 1, attempt, host: observed.host !== undefined && KNOWN_HOSTS.includes(observed.host) ? observed.host : "unknown",
+    outcome, recorded, ...(recorded && observed.cause !== undefined ? { afterRecord: observed.cause } : {}), elapsedMs };
+}
+
+/** The counts of an instrumented sample (issue #242), from its diagnostic files. */
+export interface AttemptCounts {
+  /** Distinct attempt ids seen in the sample, whatever was collected for them. */
+  attempts: number;
+  /** The denominator: attempts with a confirmed launch. */
+  started: number;
+  /** Started attempts whose record call returned, either verdict. */
+  completed: number;
+  /** Started attempts with a known failure cause other than `unknown`. */
+  failed: number;
+  /** Started attempts with no result or an `unknown` cause. */
+  unknown: number;
+  /** Attempts refused before a launch: outside the denominator. */
+  preflight: number;
+  /** Attempts whose reviewer process could not be started: outside the denominator. */
+  launchFailed: number;
+  /** Attempts with a start marker but neither a launch nor a result: interrupted before or at launch, outside it. */
+  incomplete: number;
+  /** Attempts with a launch or result but no start marker: the sample is missing their first file. */
+  missingStart: number;
+  /** Observations repeated for the same attempt and stage, counted once. */
+  duplicates: number;
+  /** Recorded attempts that also failed after the record (cleanup or output), still counted as completed. */
+  afterRecordErrors: number;
+}
+
+/**
+ * Count an instrumented sample once per attempt id (issue #242): started attempts are the denominator, each started
+ * attempt is completed, failed or unknown, and every gap in collection is counted where it is visible rather than
+ * reconstructed. Packets and ledger records are never attempts.
+ */
+export function countAttempts(observations: readonly DiagnosticObservation[]): AttemptCounts {
+  const byAttempt = new Map<string, Map<DiagnosticStage, DiagnosticObservation>>();
+  let duplicates = 0;
+  for (const observation of observations) {
+    if (observation.stage === undefined || !DIAGNOSTIC_STAGES.includes(observation.stage)) continue;
+    const stages = byAttempt.get(observation.attempt) ?? new Map<DiagnosticStage, DiagnosticObservation>();
+    if (stages.has(observation.stage)) duplicates++;
+    else stages.set(observation.stage, observation);
+    byAttempt.set(observation.attempt, stages);
+  }
+  const counts: AttemptCounts = { attempts: byAttempt.size, started: 0, completed: 0, failed: 0, unknown: 0, preflight: 0,
+    launchFailed: 0, incomplete: 0, missingStart: 0, duplicates, afterRecordErrors: 0 };
+  for (const stages of byAttempt.values()) {
+    const result = stages.get("result");
+    if (!stages.has("start")) counts.missingStart++;
+    if (result?.outcome === "preflight-refusal") { counts.preflight++; continue; }
+    // A result past the launch proves one even when its launch file is missing; a spawn failure never launched.
+    const launched = stages.has("launch") || (result?.outcome !== undefined && result.outcome !== "spawn-failure");
+    if (!launched) {
+      if (result?.outcome === "spawn-failure") counts.launchFailed++;
+      else counts.incomplete++;
+      continue;
+    }
+    counts.started++;
+    if (result?.recorded === true) {
+      counts.completed++;
+      if (result.afterRecord !== undefined) counts.afterRecordErrors++;
+    } else if (result === undefined || result.outcome === undefined || result.outcome === "unknown") counts.unknown++;
+    else counts.failed++;
+  }
+  return counts;
+}
+
+/** What one attempt observed, shared with its diagnostic (issue #242). */
+interface RunObservation {
+  host?: string;
+  started: boolean;
+  cause?: RunFailureCause;
+  recorded?: string;
+  onLaunch: () => void;
+}
+
 export async function runCommand(cwd: string, args: readonly string[]): Promise<number> {
   const options = runOptions(args);
   const root = repositoryRoot(cwd);
+  const observed: RunObservation = { started: false, onLaunch: () => {} };
+  if (options.diagnostic === undefined) return runAttempt(cwd, options, root, observed);
+  const diagnostic = openDiagnostic(root, resolve(cwd, options.diagnostic));
+  const begun = Date.now();
+  diagnostic.write("start", { v: 1, attempt: diagnostic.attempt, at: new Date(begun).toISOString() });
+  observed.onLaunch = () => diagnostic.write("launch", { v: 1, attempt: diagnostic.attempt, at: new Date().toISOString() });
+  try {
+    return await runAttempt(cwd, options, root, observed);
+  } finally {
+    diagnostic.write("result", diagnosticResult(diagnostic.attempt, observed, Date.now() - begun));
+  }
+}
+
+async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, root: string, observed: RunObservation): Promise<number> {
   let ci: PrCiSnapshot | undefined;
   const bundle = buildPacket(root, requestFor(root, options), { onPrCi: snapshot => { ci = snapshot; } });
   const { head, pr } = bundle.packet.subject;
@@ -639,6 +795,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   if (host === undefined || executable === undefined) {
     throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi");
   }
+  observed.host = host;
   const homes = hostConfigHomes(cwd, root, host);
 
   if (!options.again && events.some(event =>
@@ -707,16 +864,13 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
 
   let removalRefusal: Refusal | undefined;
   // Set once the reviewer is started: every refusal from then on names one cause from RUN_FAILURE_CAUSES (#241).
-  let started = false;
-  let cause: RunFailureCause | undefined;
-  let recorded: string | undefined;
   let screening: Screening = { refused: [], warned: [] };
   let piEvents: string | undefined;
   let streamRefusal: Refusal | undefined;
   const retained = () => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
-    cause = "changed-checkout";
+    observed.cause = "changed-checkout";
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}`,
       "inspect the retained checkout and save any changes before removing it");
@@ -742,11 +896,11 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
         host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
-        options.timeout, pathEnv, reviewerHomes, () => { started = true; }).catch((error: unknown) => {
+        options.timeout, pathEnv, reviewerHomes, () => { observed.started = true; }, () => observed.onLaunch()).catch((error: unknown) => {
         // spawn() itself threw: the start was attempted and failed. A synchronous throw before it (the output files,
         // the arguments) never reaches here, so it prints no cause, as for any refusal before the start.
-        started = true;
-        cause = "spawn-failure";
+        observed.started = true;
+        observed.cause = "spawn-failure";
         throw error;
       });
     } finally {
@@ -783,7 +937,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       finally {
         if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
-        if (removed.status !== 0) cause = "cleanup-failure";
+        // A reviewer that never started stays spawn-failure: the earlier cause is the attempt's outcome.
+        if (removed.status !== 0) observed.cause ??= "cleanup-failure";
         if (removed.status !== 0) throw new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
         if (removalRefusal === undefined) rmSync(temp, { recursive: true, force: true });
       }
@@ -793,11 +948,11 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     // part of the redacted line: the kept file already holds the marker in its place.
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
     if (streamRefusal !== undefined) {
-      cause = "cleanup-failure";
+      observed.cause = "cleanup-failure";
       throw streamRefusal;
     }
     if (screening.refused.length) {
-      cause = "withheld-output";
+      observed.cause = "withheld-output";
       // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
       // answer only when a redaction in it is the cause; any other entry is named as the screen reported it (#211).
       if (host === "pi" && !options["keep-session"]) {
@@ -826,22 +981,22 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
     // When arev stopped Pi itself (timeout, output cap), that is the cause, not the answer Pi left unfinished.
     if (outcome.reason !== undefined) {
-      cause = outcome.cause ?? "unknown";
+      observed.cause = outcome.cause ?? "unknown";
       throw new Refusal(outcome.reason, retry);
     }
     if (stream?.failed !== undefined) {
       // Pi named its own stop reason: arev does not attribute a provider, login or quota cause from it.
-      cause = "unknown";
+      observed.cause = "unknown";
       throw new Refusal(`Pi's final answer stopped (${stream.failed})`, retry);
     }
     if (outcome.reason !== undefined || outcome.code !== 0) {
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
-      cause = typeof outcome.code === "number" ? "nonzero-exit" : "unknown";
+      observed.cause = typeof outcome.code === "number" ? "nonzero-exit" : "unknown";
       throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
     }
     if (stream !== undefined) {
       if (stream.text === undefined) {
-        cause = "unsupported-output";
+        observed.cause = "unsupported-output";
         throw new Refusal("Pi's output has no final assistant message", "rerun arev run --host pi with a fresh --out directory");
       }
       writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
@@ -860,7 +1015,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     }
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.size > MAX_OUTPUT) {
-      cause = "unsupported-output";
+      observed.cause = "unsupported-output";
       throw new Refusal("The reviewer report is not a bounded regular file", retry);
     }
 
@@ -869,8 +1024,8 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     const refusal = (error: unknown) =>
       new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
     // The report is validated against this run's packet before anything is written, so a refusal here is the report's
-    // own (#241): a refusal from the recording step after it can be a ledger, lock or I/O failure and stays unknown.
-    // A printed brief is parsed and recorded in one import step, so its failures cannot be split and stay unknown too.
+    // own (#241). A failure of the recording step after it is a recording error (#242): the ledger, its lock or I/O.
+    // A printed brief is parsed and recorded in one import step, so its failures cannot be split and stay unknown.
     let raw: unknown;
     try {
       raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
@@ -879,7 +1034,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
         parseReviewRecord(raw, { packet: bundle.packet, maxAdvisories: settings.advisoryCap, run });
       }
     } catch (error) {
-      cause = "invalid-report";
+      observed.cause = "invalid-report";
       throw refusal(error);
     }
     try {
@@ -887,24 +1042,27 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
         ? importReviewFile(root, file, "brief", run).id
         : recordReview(root, raw, { label: file, run }).id;
     } catch (error) {
-      cause = "unknown";
+      observed.cause = raw === undefined ? "unknown" : "recording-error";
       throw refusal(error);
     }
-    recorded = id;
+    observed.recorded = id;
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
     if (pr !== undefined) {
       for (const line of renderRoundSignal(readLedger(root), pr, settings.stopAfter)) console.log(line);
     }
     if (removalRefusal !== undefined) {
-      cause = "cleanup-failure";
+      observed.cause = "cleanup-failure";
       throw removalRefusal;
     }
     return EXIT.ok;
   } catch (error) {
-    if (started) {
+    // A failure after the record with no cause of its own (reading the ledger again, the round signal) is still an
+    // error after the record: it is kept beside the recorded outcome as `unknown`, never dropped (#242).
+    if (observed.recorded !== undefined && observed.cause === undefined) observed.cause = "unknown";
+    if (observed.started) {
       // The cause is printed beside the unchanged refusal text. A failure after the record keeps that review: the
       // host completed its call, and nothing about it is stored or retried.
-      console.error(`arev run: failure cause: ${cause ?? "unknown"}${recorded === undefined ? "" : ` (review ${recorded} is recorded)`}`);
+      console.error(`arev run: failure cause: ${observed.cause ?? "unknown"}${observed.recorded === undefined ? "" : ` (review ${observed.recorded} is recorded)`}`);
     }
     if (removalRefusal !== undefined && error !== removalRefusal) {
       for (const line of errorLine("arev", removalRefusal.message, "", { tty: false, next: removalRefusal.next })) {

@@ -512,7 +512,8 @@ work. Each attempt gets a random 32-hex id and writes its own files once
   `--help` probe is not a launch);
 - `<id>.result.json` when the run ends, with `host` (or `unknown`), `outcome`,
   `recorded`, `afterRecord` when a cleanup or output failure followed a record,
-  and `elapsedMs`.
+  `launched` (whether the reviewer process's start was confirmed) and
+  `elapsedMs`.
 
 `outcome` is `preflight-refusal` before any launch, `recorded` once the record
 call returned (an approval or a request for changes), or one failure cause
@@ -525,14 +526,17 @@ To count a sample, point every run in the window at one `DIR`, then count
 each attempt id once:
 
 - **started**, the denominator: ids with a launch file, or with a result
-  whose outcome is past the launch (not `preflight-refusal` or
-  `spawn-failure`);
+  that has `"launched":true`. A result written before `launched` existed
+  counts as started when its outcome is past the launch (not
+  `preflight-refusal` or `spawn-failure`);
 - **completed**: started ids whose result has `"recorded":true`;
 - **failed**: started ids with any other known outcome;
 - **unknown**: started ids with no result or outcome `unknown`.
 
-Report outside the denominator: `preflight-refusal` results, `spawn-failure`
-results without a launch, and ids with only a start file (interrupted before
+Report outside the denominator: `preflight-refusal` results; as
+**launchFailed**, ids with no launch file whose result has `"launched":false`
+(whatever its outcome, so a spawn failure whose cleanup also failed counts
+here), or, for a result without `launched`, outcome `spawn-failure`; and ids with only a start file (interrupted before
 the launch, unknown). Also report ids missing their start file and repeated
 files, because those mean the sample was partly collected or copied twice.
 `countAttempts` in `src/run.ts` implements exactly this rule over the parsed

@@ -9,7 +9,7 @@ import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
 import { mainCheckout, repositoryRoot } from "../src/review-git.ts";
-import { reviewerPrompt } from "../src/run.ts";
+import { RUN_FAILURE_CAUSES, reviewerPrompt } from "../src/run.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
 const scratch: string[] = [];
@@ -39,6 +39,9 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   const argvFile = join(sandbox, "reviewer-argv.json");
   const probeCwdFile = join(sandbox, "probe-cwd");
   const runCwdFile = join(sandbox, "reviewer-cwd");
+  // Issue #241: every reviewer start is counted, and a fake hub on PATH logs any call arev makes to it.
+  const startsFile = join(sandbox, "reviewer-starts");
+  const hubCalls = join(sandbox, "ahub-calls");
   mkdirSync(bin);
   mkdirSync(join(userHome, ".codex"), { recursive: true });
   // Issue #240: user-level integrations a memory tool installs, each of which starts with the launch directory as cwd.
@@ -54,8 +57,10 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   // config homes are the caller's own shell state in the same way: a case that wants them sets them, and every other
   // case pins them empty, so what this machine exports cannot decide a case.
   symlinkSync(hostGit(), join(bin, "git"));
-  const repo = fixture({ HOME: userHome, PATH: `${bin}:/usr/bin:/bin`, OPENAI_API_KEY: "fixture-not-for-reviewer",
-    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "", ...env });
+  // A case may put entries around the fixture bin by passing a PATH that names it as $BIN.
+  const repo = fixture({ HOME: userHome, OPENAI_API_KEY: "fixture-not-for-reviewer",
+    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "", ...env,
+    PATH: env.PATH === undefined ? `${bin}:/usr/bin:/bin` : env.PATH.replace("$BIN", bin) });
   const { git, write } = repo;
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
   write("REVIEW.md", review);
@@ -83,13 +88,14 @@ test "$1:$3" = pr:7 || exit 1
 printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review fixture","body":"Contract fixture text"}'
 `);
   chmodSync(gh, 0o755);
+  writeFileSync(join(bin, "ahub"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(hubCalls)}\necho '{"verdict":"unavailable"}'\n`, { mode: 0o755 });
 
   const arev = join(bin, "arev");
   const cliEntry = new URL("../bin/arev.js", import.meta.url).href;
   writeFileSync(arev, `#!${process.execPath}\nif (process.env.AREV_FIXTURE_CHECKOUT_ENV || !process.cwd().endsWith("/launch")) process.exit(19);\nawait import(${JSON.stringify(cliEntry)});\n`, { mode: 0o755 });
   const executable = join(bin, host);
   writeFileSync(executable, `#!${process.execPath}
-    import { chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+    import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
     const mode = ${JSON.stringify(mode)}, out = ${JSON.stringify(out)}, host = ${JSON.stringify(host)};
     if (host === "codex") {
       // Models Codex startup: every user-level integration the arguments leave enabled starts in the launch directory
@@ -115,6 +121,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       console.log("fixture help: --plan");
       process.exit(0);
     }
+    appendFileSync(${JSON.stringify(startsFile)}, host + "\\n");
     // Pi takes no --add-dir: it finds the checkout in the prompt it reads on stdin.
     // Pi in --mode json prints events: a tool result, then each answer as an assistant message_end naming its model.
     if (host === "pi") {
@@ -331,7 +338,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     }
   `);
   chmodSync(executable, 0o755);
-  return { ...repo, userHome, out, head, arev, gh, sandbox, memoryHome, executable, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
+  const starts = () => existsSync(startsFile) ? readFileSync(startsFile, "utf8").split("\n").filter(Boolean).length : 0;
+  return { ...repo, userHome, out, head, arev, gh, sandbox, memoryHome, executable, bin, starts, hubCalls, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
 }
 
 test("run records the exact PR packet, attests the host, and gates", () => {
@@ -1663,3 +1671,140 @@ for (const [written, carried] of [["xhigh", "xhigh"], ["low", "low"], [undefined
     if (carried !== undefined) expect(argv[argv.indexOf(efforts[0]!) - 1]).toBe("-c");
   });
 }
+
+// Issue #241: arev alone decides availability, each failure names one cause, and nothing is retried or switched.
+const causeOf = (stderr: string) => /^arev run: failure cause: ([a-z-]+)/m.exec(stderr)?.[1];
+
+test("the chosen host is the same with the hub absent, stopped or reporting either verdict, and the hub is never called (#241 AC1)", () => {
+  const { cli, dir, home, out, bin, hubCalls, starts } = reviewer("json");
+  const hub = join(bin, "ahub");
+  const chosen: unknown[] = [];
+  const variants = [
+    () => rmSync(hub, { force: true }),
+    () => writeFileSync(hub, "#!/bin/sh\nexit 1\n", { mode: 0o755 }),
+    () => writeFileSync(hub, `#!/bin/sh\necho "$@" >> ${JSON.stringify(hubCalls)}\necho '{"verdict":"available"}'\n`, { mode: 0o755 }),
+    () => writeFileSync(hub, `#!/bin/sh\necho "$@" >> ${JSON.stringify(hubCalls)}\necho '{"verdict":"unavailable"}'\n`, { mode: 0o755 }),
+  ];
+  for (const [index, variant] of variants.entries()) {
+    variant();
+    // The fake reviewer reads its packet from the fixture's own --out, so each run starts from an empty one.
+    rmSync(out, { recursive: true, force: true });
+    const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out, ...(index === 0 ? [] : ["--again"]));
+    expect(result.status, result.stderr).toBe(0);
+    const record = readLedger(dir, { home }).filter(event => event.type === "record").at(-1);
+    chosen.push(record?.type === "record" ? record.record.reviewer : undefined);
+  }
+  expect(new Set(chosen.map(value => JSON.stringify(value))).size).toBe(1);
+  expect(starts()).toBe(variants.length);
+  expect(existsSync(hubCalls)).toBe(false);
+});
+
+test("a host that exists only inside the worktree is never run, even when named with --host (#241 AC1 negative control)", () => {
+  const { cli, dir, home, out, starts, write, git } = reviewer("json", "# Review\n", "codex", "", { PATH: "tools:$BIN:/usr/bin:/bin" });
+  write("tools/claude", "#!/bin/sh\necho planted > planted-ran\n");
+  chmodSync(join(dir, "tools/claude"), 0o755);
+  git("add", ".");
+  git("commit", "-qm", "planted");
+  const named = cli("run", "--host", "claude", "--implementer", "qwen", "--out", out);
+  expect(named.status).toBe(1);
+  expect(named.stderr).toContain("No selected reviewer executable is available");
+  expect(causeOf(named.stderr)).toBeUndefined();
+  expect(starts()).toBe(0);
+  expect(existsSync(join(dir, "planted-ran"))).toBe(false);
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+const causes = [
+  ["timeout", "timeout", ["--timeout", "0.03"]],
+  ["failed", "nonzero-exit", []],
+  ["invalid", "invalid-report", []],
+  ["dirty", "changed-checkout", []],
+  ["secret-stdout", "withheld-output", []],
+] as const;
+
+test.each(causes)("a %s reviewer fails with the cause %s, no record and exactly one start (#241 AC4)", (mode, cause, extra) => {
+  const { cli, dir, home, out, starts, git } = reviewer(mode);
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, ...extra);
+  expect(result.status).toBe(1);
+  expect(causeOf(result.stderr)).toBe(cause);
+  expect(starts()).toBe(1);
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+  if (mode === "dirty") {
+    const retained = git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!.at(-1)!.slice("worktree ".length);
+    git("worktree", "remove", "--force", retained);
+  }
+});
+
+test("a reviewer executable that cannot be started fails as spawn-failure (#241 AC4)", () => {
+  const { cli, dir, home, out, executable } = reviewer("json");
+  writeFileSync(executable, "#!/nonexistent/arev-fixture-interpreter\n", { mode: 0o755 });
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(causeOf(result.stderr)).toBe("spawn-failure");
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+test("Pi output with no final answer fails as unsupported-output (#241 AC4)", () => {
+  const { cli, dir, home, out, starts } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--host", "pi", "--implementer", "qwen", "--model", "fixture-no-answer", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Pi's output has no final assistant message");
+  expect(causeOf(result.stderr)).toBe("unsupported-output");
+  expect(starts()).toBe(1);
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+test("a cleanup failure after a recorded Kimi review keeps the record and names cleanup-failure (#241 AC4)", () => {
+  const { cli, dir, home, out, starts } = reviewer("removal-fails", "# Review\n", "kimi");
+  try {
+    const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Cannot remove the temporary Kimi home");
+    expect(result.stderr).toMatch(/^arev run: failure cause: cleanup-failure \(review [0-9a-f]+ is recorded\)$/m);
+    expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(1);
+    expect(starts()).toBe(1);
+  } finally {
+    for (const line of readdirSync(tmpdir()).filter(name => name.startsWith("arev-review-worktree-"))) {
+      try { chmodSync(join(tmpdir(), line, "kimi-home", "sessions", "nested"), 0o700); } catch { /* not this run's */ }
+    }
+  }
+});
+
+test("an approval and a request for changes are both completed calls, and the next run picks the same host (#241 AC3)", () => {
+  for (const mode of ["json", "blocking"] as const) {
+    const { cli, dir, home, out, starts } = reviewer(mode);
+    const first = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+    expect(first.status, first.stderr).toBe(0);
+    expect(causeOf(first.stderr)).toBeUndefined();
+    rmSync(out, { recursive: true, force: true });
+    const again = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out, "--again");
+    expect(again.status, again.stderr).toBe(0);
+    const records = readLedger(dir, { home }).flatMap(event => event.type === "record" ? [event.record] : []);
+    expect(records.map(record => record.reviewer.id)).toEqual(["codex", "codex"]);
+    expect(records[0]!.verdict).toBe(mode === "json" ? "approved" : "changes_requested");
+    expect(starts()).toBe(2);
+  }
+});
+
+test("an explicit host that is missing is refused without starting another reviewer (#241 AC5)", () => {
+  const { cli, out, starts } = reviewer("json");
+  for (const host of ["kimi", "claude", "pi"]) {
+    const result = cli("run", "--host", host, "--implementer", "qwen", "--out", join(out, host));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("No selected reviewer executable is available");
+  }
+  expect(starts()).toBe(0);
+});
+
+test("the failure causes are one closed list (#241)", () => {
+  expect([...RUN_FAILURE_CAUSES]).toEqual(["spawn-failure", "timeout", "output-limit", "nonzero-exit", "unsupported-output",
+    "withheld-output", "invalid-report", "changed-checkout", "cleanup-failure", "unknown"]);
+});
+
+test("default rotation never reaches Pi, which runs only through --host (#241 AC5)", () => {
+  const { cli, out, starts } = reviewer("json", "# Review\n", "pi");
+  const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("No selected reviewer executable is available");
+  expect(starts()).toBe(0);
+});

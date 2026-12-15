@@ -19,7 +19,9 @@ import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
 import { secretShaped } from "./ledger.ts";
 import { PacketUsageError } from "./packet.ts";
+import { insideWorktree } from "./packet-cli.ts";
 import { PR_NUMBER } from "./record.ts";
+import { repositoryRoot } from "./review-git.ts";
 
 /** The default rotation order and the only ids `--hosts`, `--unavailable` and a host config accept. */
 export const HOST_ORDER: readonly string[] = ["claude", "codex", "kimi"];
@@ -139,6 +141,52 @@ export function availableHosts(unavailable: ReadonlySet<string>, pathEnv: string
   return new Set(order.filter(host => !unavailable.has(host) && onPath(host, pathEnv)));
 }
 
+/**
+ * The runner's safe executable lookup (issue #241), shared by `arev run` and `arev host --worktree`: PATH entries are
+ * resolved against cwd, entries inside the reviewed worktree are dropped, and an executable whose real path is inside it
+ * is refused, so a host planted in the checkout is never found. Nothing is started.
+ */
+export function runnerExecutables(cwd: string, root: string, pathValue: string, hosts: readonly string[] = KNOWN_HOSTS):
+  { pathEnv: string; executables: Map<string, string> } {
+  const outside = (path: string) => !insideWorktree(root, path);
+  const pathEnv = pathValue.split(delimiter).filter(Boolean).map(path => resolve(cwd, path)).filter(outside).join(delimiter);
+  const executables = new Map<string, string>();
+  for (const host of hosts) {
+    const executable = hostExecutable(host, pathEnv, outside);
+    if (executable !== undefined) executables.set(host, executable);
+  }
+  return { pathEnv, executables };
+}
+
+/** What `arev host --worktree` did not test, and so labels unknown: it starts no reviewer and no probe. */
+export const PREVIEW_UNKNOWN = ["login", "quota", "kimi MCP flag", "host config home", "review completion"] as const;
+
+type PreviewExecutable = "found" | "worktree only" | "missing";
+type PreviewReporting = "mcp" | "printed report" | "mcp or printed report (unknown)" | "missing arev for mcp";
+
+/** A worktree-aware preview line per host: whether the runner would find it and the reporting path it would use. */
+function previewHosts(cwd: string, root: string, pathValue: string, hosts: readonly string[]):
+  { available: Set<string>; hosts: Record<string, { executable: PreviewExecutable; reporting?: PreviewReporting }> } {
+  const { executables } = runnerExecutables(cwd, root, pathValue, hosts);
+  const arev = runnerExecutables(cwd, root, pathValue, ["arev"]).executables.has("arev");
+  const everyEntry = pathValue.split(delimiter).filter(Boolean).map(path => resolve(cwd, path)).join(delimiter);
+  const result: Record<string, { executable: PreviewExecutable; reporting?: PreviewReporting }> = {};
+  for (const host of hosts) {
+    if (!executables.has(host)) {
+      result[host] = { executable: hostExecutable(host, everyEntry) === undefined ? "missing" : "worktree only" };
+      continue;
+    }
+    // Pi always prints its report. Kimi attaches MCP only when its --help names a config flag, which the preview does
+    // not run, so without arev it may still print its report. Claude and Codex need arev for MCP.
+    const reporting: PreviewReporting = host === "pi" ? "printed report"
+      : host === "kimi" ? (arev ? "mcp or printed report (unknown)" : "printed report")
+      : arev ? "mcp" : "missing arev for mcp";
+    result[host] = { executable: "found", reporting };
+  }
+  const available = new Set(hosts.filter(host => result[host]?.executable === "found" && result[host]?.reporting !== "missing arev for mcp"));
+  return { available, hosts: result };
+}
+
 /** Read Claude settings from a real config directory and a bounded regular file. */
 function readClaudeSettings(directory: string, file: string): Record<string, unknown> | undefined {
   const configHome = resolve(directory);
@@ -221,11 +269,11 @@ function ids(values: readonly string[] | undefined): string[] {
  * Reads no repository and writes no ledger: the answer is the choice and the model, and `--json` prints them for an agent
  * that would otherwise parse the lines.
  */
-export function hostCommand(_cwd: string, args: readonly string[]): number {
-  const usage = "Choose arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--json]. "
+export function hostCommand(cwd: string, args: readonly string[]): number {
+  const usage = "Choose arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json]. "
     + "Repeat --unavailable once per host, or comma-separate its ids; a bare second id is a positional and is refused.";
   const options = { pr: { type: "string" }, implementer: { type: "string" }, hosts: { type: "string", multiple: true },
-    unavailable: { type: "string", multiple: true }, json: { type: "boolean" } } as const;
+    unavailable: { type: "string", multiple: true }, json: { type: "boolean" }, worktree: { type: "boolean" } } as const;
   let parsed;
   try {
     parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true, tokens: true, options });
@@ -257,6 +305,7 @@ export function hostCommand(_cwd: string, args: readonly string[]): number {
     throw new PacketUsageError(`arev does not know the host ${echoIdentity(unknown)}: --hosts and --unavailable take ${KNOWN_HOSTS.join(", ")}.`);
   }
 
+  if (values.worktree) return previewCommand(cwd, Number(pr), implementer, order, unavailable, values.json === true);
   const available = availableHosts(unavailable, process.env.PATH ?? "", order);
   const choice = chooseHost(Number(pr), implementer, available, order);
   const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
@@ -273,6 +322,40 @@ export function hostCommand(_cwd: string, args: readonly string[]): number {
     if (model !== undefined) console.log(`model: ${model}`);
     console.log(`reason: ${choice.reason}`);
     for (const item of choice.considered) console.log(`  ${item.host}: ${item.skipped}`);
+    if (next !== undefined) console.log(`next: ${next}`);
+  }
+  return choice.host === undefined ? EXIT.fail : EXIT.ok;
+}
+
+/**
+ * `arev host --worktree` (issue #241 AC2): the default choice computed from the runner's own lookup in this worktree,
+ * with each host's executable and reporting path. It starts no reviewer and no probe and writes nothing, so what it
+ * cannot test is listed as unknown, and it never says a review completed or will complete.
+ */
+function previewCommand(cwd: string, pr: number, implementer: string, order: readonly string[], unavailable: ReadonlySet<string>, json: boolean): number {
+  const root = repositoryRoot(cwd);
+  const preview = previewHosts(cwd, root, process.env.PATH ?? "", order);
+  const available = new Set([...preview.available].filter(host => !unavailable.has(host)));
+  const choice = chooseHost(pr, implementer, available, order);
+  const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
+  const next = choice.host === undefined
+    ? `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable, then run arev host --worktree again`
+    : undefined;
+  const unknown = [...PREVIEW_UNKNOWN];
+  if (json) {
+    console.log(JSON.stringify({ ...choice, ...(model === undefined ? {} : { model }), ...(next === undefined ? {} : { next }),
+      preview: { started: "none", hosts: preview.hosts, unknown } }, null, 2));
+  } else {
+    console.log(`host: ${choice.host ?? "none"}`);
+    if (model !== undefined) console.log(`model: ${model}`);
+    console.log(`reason: ${choice.reason}`);
+    for (const item of choice.considered) console.log(`  ${item.host}: ${item.skipped}`);
+    console.log("preview: worktree-aware, no reviewer started");
+    for (const host of order) {
+      const entry = preview.hosts[host]!;
+      console.log(`  ${host}: executable ${entry.executable}${entry.reporting === undefined ? "" : `, reporting ${entry.reporting}`}`);
+    }
+    console.log(`unknown: ${unknown.join(", ")}`);
     if (next !== undefined) console.log(`next: ${next}`);
   }
   return choice.host === undefined ? EXIT.fail : EXIT.ok;

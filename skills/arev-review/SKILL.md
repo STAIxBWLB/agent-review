@@ -10,7 +10,10 @@ reviewed answer to it, and the gate is the only thing that decides whether that 
 
 ## Run an independent review
 
-Use `arev host --pr N --implementer ID` to preview reviewer selection.
+Use `arev host --pr N --implementer ID` to preview reviewer selection, and add
+`--worktree` inside the repository for the runner's own lookup. It starts no
+reviewer and labels login, quota and completion as unknown. A failed run names
+one `arev run: failure cause:`. Rerun yourself if you choose, arev never retries.
 Use `arev run --pr N --implementer ID --out DIR` to build the contract-bearing
 packet, run the reviewer read-only and record its report. In a run session,
 read the packet with `arev_packet` and submit once through `arev_record`.

@@ -261,6 +261,26 @@ slashes, `@`, dashes and underscores, with no spaces. Other hosts refuse
 `--model`, and arev never picks Pi without `--host pi`.
 The command reads no repository and writes no ledger.
 
+`arev host --worktree` is an opt-in preview from inside the repository. It
+uses the same executable lookup as `arev run`: relative `PATH` entries resolve
+against the current directory, and an executable inside the worktree is not
+counted (`executable worktree only`). It also shows each host's reporting path:
+`mcp` when `arev` is on `PATH`, `missing arev for mcp` for Claude and Codex
+without it, and `printed report` for Pi or for Kimi without `arev`. It starts no
+reviewer and no probe and writes nothing, so it lists what it did not test as
+`unknown`: login, quota, Kimi's MCP flag, the host config home and whether a
+review completes. The default output, without `--worktree`, is unchanged.
+Availability comes from arev alone: no hub, roster or provider is consulted.
+
+When `arev run` fails after it started the reviewer, it prints
+`arev run: failure cause: <cause>` before the refusal, with one of
+`spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`,
+`unsupported-output`, `withheld-output`, `invalid-report`, `changed-checkout`,
+`cleanup-failure` or `unknown`. arev names only what it observed itself, so a
+reviewer's own login or quota text is `unknown` or `nonzero-exit`. A cleanup
+failure after the review was recorded keeps the record and says so. A run never
+retries, switches an explicitly chosen host or remembers a failure.
+
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can
 run, `next` with the same instruction the lines carry. When no host can run it
 exits nonzero either way.

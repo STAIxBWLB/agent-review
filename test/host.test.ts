@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HOST_ORDER, KNOWN_HOSTS, availableHosts, hostConfigPath, chooseHost, modelOf, onPath } from "../src/host.ts";
@@ -14,7 +14,7 @@ test("selects a host by rotation, skipping the implementer and an unavailable ho
   // 448 % 3 = 1, so the rotation starts at codex: the implementer, skipped, then kimi - which is only reached past the
   // first host because the implementer was the first.
   expect(chooseHost(448, "codex", all, HOST_ORDER)).toMatchObject({ host: "kimi", reason: "implementer skip" });
-  // 450 % 3 = 0: claude first, the implementer, so codex follows it.
+  // 453 % 3 = 0: claude first, the implementer, so codex follows it.
   expect(chooseHost(450, "claude", all, HOST_ORDER)).toMatchObject({ host: "codex", reason: "implementer skip" });
   expect(chooseHost(449, "codex", all, HOST_ORDER)).toEqual({ host: "kimi", reason: "rotation", considered: [] });
   expect(chooseHost(449, "codex", new Set(["claude", "codex"]), HOST_ORDER)).toEqual({
@@ -196,7 +196,7 @@ test("arev host without --implementer or --pr is refused, and an unknown host id
     // The table row is what `arev host --help` prints, so the help text spells the repeatable flag the same way.
     const help = run({ PATH: bin }, "host", "--help");
     expect(help.code).toBe(0);
-    expect(help.stdout).toBe("Usage: arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--json]\n");
+    expect(help.stdout).toBe("Usage: arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json]\n");
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }
@@ -326,4 +326,99 @@ test("pi is accepted by --hosts, arev reads no Pi config, and the default rotati
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(JSON.parse(result.stdout.toString())).toMatchObject({ host: "pi", model: "unknown" });
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// Issue #241 AC2: the worktree-aware preview shares the runner's lookup, starts nothing and labels what it did not test.
+function previewRepo() {
+  const root = temp("arev-host-preview-");
+  const repo = join(root, "repo"), bin = join(root, "bin"), planted = join(repo, "tools");
+  mkdirSync(planted, { recursive: true });
+  mkdirSync(bin);
+  expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+  const started = join(root, "started");
+  // Every executable records a start, so "no reviewer and no probe started" is observed, not assumed.
+  const tool = (dir: string, name: string) =>
+    writeFileSync(join(dir, name), `#!/bin/sh\necho ${name} >> ${JSON.stringify(started)}\n`, { mode: 0o755 });
+  const host = (path: string, cwd: string, ...args: string[]) => {
+    const result = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "--implementer", "qwen", ...args],
+      { cwd, env: { ...process.env, PATH: path, HOME: join(root, "home"), AGENTHUB_HOME: join(root, "agenthub"),
+        CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "" } });
+    return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+  };
+  return { root, repo, bin, planted, started, tool, host };
+}
+
+test("arev host --worktree drops a host planted in the worktree, which the default preview still counts (#241 AC2)", () => {
+  const { root, repo, bin, planted, started, tool, host } = previewRepo();
+  try {
+    tool(bin, "arev");
+    tool(bin, "codex");
+    tool(planted, "claude");
+    // A relative entry resolves against the worktree, as the runner resolves it.
+    const path = `${bin}:tools:/usr/bin:/bin`;
+    // 3 % 3 = 0: claude is the rotation's own answer when it counts.
+    const first = host(path, repo, "--pr", "3", "--json");
+    expect(first.stderr).toBe("");
+    const plain = JSON.parse(first.stdout);
+    expect(plain).toEqual({ host: "claude", reason: "rotation", considered: [], model: "unknown" });
+    const aware = host(path, repo, "--pr", "3", "--worktree", "--json");
+    expect(aware.code, aware.stderr).toBe(0);
+    expect(JSON.parse(aware.stdout)).toEqual({ host: "codex", reason: "fallback", model: "unknown",
+      considered: [{ host: "claude", skipped: "unavailable" }],
+      preview: { started: "none", unknown: ["login", "quota", "kimi MCP flag", "host config home", "review completion"],
+        hosts: { claude: { executable: "worktree only" }, codex: { executable: "found", reporting: "mcp" },
+          kimi: { executable: "missing" } } } });
+    const text = host(path, repo, "--pr", "3", "--worktree");
+    expect(text.stdout).toBe([
+      "host: codex", "model: unknown", "reason: fallback", "  claude: unavailable",
+      "preview: worktree-aware, no reviewer started",
+      "  claude: executable worktree only", "  codex: executable found, reporting mcp", "  kimi: executable missing",
+      "unknown: login, quota, kimi MCP flag, host config home, review completion", ""].join("\n"));
+    expect(text.stdout + aware.stdout).not.toMatch(/complete[ds]? review|review (?:will )?complete[ds]?|completed/);
+    expect(existsSync(started)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("arev host --worktree names a missing MCP prerequisite, Kimi's printed fallback and no eligible host (#241 AC2)", () => {
+  const { root, repo, bin, started, tool, host } = previewRepo();
+  try {
+    tool(bin, "claude");
+    tool(bin, "kimi");
+    const path = `${bin}:/usr/bin:/bin`;
+    const json = JSON.parse(host(path, repo, "--pr", "3", "--worktree", "--json").stdout);
+    // Without arev, claude cannot attach MCP; kimi may still print its report.
+    expect(json.preview.hosts).toEqual({ claude: { executable: "found", reporting: "missing arev for mcp" },
+      codex: { executable: "missing" }, kimi: { executable: "found", reporting: "printed report" } });
+    expect(json.host).toBe("kimi");
+    tool(bin, "arev");
+    expect(JSON.parse(host(path, repo, "--pr", "2", "--worktree", "--json").stdout).preview.hosts.kimi)
+      .toEqual({ executable: "found", reporting: "mcp or printed report (unknown)" });
+    // Nothing eligible: exit 1 and a next step, still with nothing started.
+    const none = host("/usr/bin:/bin", repo, "--pr", "3", "--worktree");
+    expect(none.code).toBe(1);
+    expect(none.stdout).toContain("host: none");
+    expect(none.stdout).toContain("next: put one of claude, codex, kimi and arev on PATH outside this worktree");
+    expect(existsSync(started)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("arev host keeps its default output outside Git, and --worktree needs a repository (#241 AC2)", () => {
+  const { root, bin, tool, host } = previewRepo();
+  try {
+    tool(bin, "codex");
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    const plain = host(`${bin}:/usr/bin:/bin`, outside, "--pr", "1", "--json");
+    expect(plain.code).toBe(0);
+    expect(JSON.parse(plain.stdout)).toEqual({ host: "codex", reason: "rotation", considered: [], model: "unknown" });
+    const aware = host(`${bin}:/usr/bin:/bin`, outside, "--pr", "1", "--worktree");
+    expect(aware.code).not.toBe(0);
+    expect(aware.stdout).toBe("");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

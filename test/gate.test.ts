@@ -1436,3 +1436,24 @@ test("#197: reviewed entries outside the packet's units do not make a record com
   delete legacy.incomplete;
   expect(roundSignal([{ v: 1, type: "record", at: "t", id: recordId(legacy), record: legacy }], 7, 1)).toMatchObject({ round: 0 });
 });
+
+// Issue #243 AC2: a lean compliance advisory leaves an otherwise eligible gate open; an independent blocking defect does not.
+test("a lean compliance advisory passes the gate, and an independent blocking defect still fails it (#243 AC2)", () => {
+  const advisory = { id: "compliance:duplicate-normalizer", term: "compliance", severity: "advisory", disposition: "open",
+    origin: "introduced", path: "src/a.ts", text: "shrink: reuse the existing normalizer and keep its trailing-slash handling" };
+  {
+    const { repo, base, head, home } = fixture();
+    const subject: Subject = { kind: "range", base, head, mergeBase: base };
+    seed({ repo, home, subject, record: recordFor(subject, { findings: [advisory] }) });
+    expect(gateReport(repo, { head, home })).toMatchObject({ ok: true, verdict: "approved", open: [] });
+  }
+  {
+    const { repo, base, head, home } = fixture();
+    const subject: Subject = { kind: "range", base, head, mergeBase: base };
+    seed({ repo, home, subject, record: recordFor(subject, { findings: [advisory, blocking()], verdict: "changes_requested" }) });
+    const result = gateReport(repo, { head, home });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.open)).toContain("bugs:open-one");
+    expect(JSON.stringify(result.open)).not.toContain("compliance:duplicate-normalizer");
+  }
+});

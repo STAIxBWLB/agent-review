@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Document an optional, consumer-owned lean review rule (`docs/examples/lean-review.md`) that asks for simplifications as `compliance` advisories, and an offline protocol for evaluating it (`docs/lean-evaluation.md`). Nothing is installed by default (#243).
 - `arev run --diagnostic DIR` writes an opt-in, content-free start, launch and result file per attempt, so run attempts and failures can be counted apart from recorded verdicts. A recording failure after a valid JSON report is now named `recording-error` (#242).
 - `arev host --worktree` previews selection with the runner's own executable lookup, drops hosts planted in the worktree, shows each host's reporting path and labels what it did not test as unknown. A failed `arev run` now prints one `failure cause` from a closed list (`RUN_FAILURE_CAUSES`) beside the refusal; a cleanup failure after a recorded review keeps that record (#241). For a JSON report whose packet reference is missing, malformed or names another packet, `arev run` now refuses through its own check against the run's packet: a packet id that is missing or not this run's packet gives "the report's packet id is not the packet for head ...", and a packet subject head that is not this run's head gives "the report's packet subject head is not ...". These replace `arev record`'s earlier wording; the exit status and next step are the same (#247).
 - Document standalone and Agent Suite installation, verification and updates separately from optional MCP setup (#238).

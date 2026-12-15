@@ -1290,3 +1290,28 @@ test("#196 AC1: a verdict that contradicts the blocking findings is refused, nam
   expect(parseReviewRecord(reportFor(HEAD, { findings: [finding()], verdict: "changes_requested" }), options).verdict).toBe("changes_requested");
   expect(parseReviewRecord(reportFor(HEAD, { findings: [finding({ disposition: "fixed", evidence: ["abc1234"] })], verdict: "approved" }), options).verdict).toBe("approved");
 });
+
+// Issue #243 AC2: an advisory raised under the lean example rule is an ordinary compliance finding.
+test("a lean simplification is a compliance advisory that records, keeps the cap, refuses a bad category and leaves blocking defects blocking (#243 AC2)", () => {
+  const lean = { name: "docs/lean-review.md", sha256: "f".repeat(64), appliesTo: ["src/a.ts"] };
+  const packet: PacketBlock = { ...packetFor(HEAD), rules: [...(packetFor(HEAD).rules ?? []), lean] };
+  const simplification = (index = 0) => finding({ id: `compliance:duplicate-normalizer-${index}`, term: "compliance", severity: "advisory",
+    path: "src/a.ts", text: "shrink: src/a.ts:3 repeats normalizePath from src/b.ts; call it instead, keeping trailing-slash handling" });
+  const recorded = parseReviewRecord(reportFor(HEAD, { findings: [simplification()] }), { packet });
+  expect(recorded.verdict).toBe("approved");
+  expect(recorded.findings).toEqual([expect.objectContaining({ id: "compliance:duplicate-normalizer-0", term: "compliance", severity: "advisory" })]);
+  expect(recorded.packet.rules).toContainEqual(lean);
+  // Cap zero refuses one; a cap of one takes one and refuses one more.
+  expect(() => parseReviewRecord(reportFor(HEAD, { findings: [simplification()] }), { packet, maxAdvisories: 0 }))
+    .toThrow("1 advisory findings exceed the cap of 0");
+  expect(parseReviewRecord(reportFor(HEAD, { findings: [simplification()] }), { packet, maxAdvisories: 1 }).findings).toHaveLength(1);
+  expect(() => parseReviewRecord(reportFor(HEAD, { findings: [simplification(0), simplification(1)] }), { packet, maxAdvisories: 1 }))
+    .toThrow("2 advisory findings exceed the cap of 1");
+  // No new category: a lean-specific one is refused.
+  expect(() => parseReviewRecord(reportFor(HEAD, { findings: [simplification()].map(item => ({ ...item, category: "shrink" })) }), { packet }))
+    .toThrow("findings[0].category must be");
+  // An independently verified defect keeps the normal blocking standard beside the advisory.
+  const both = [simplification(), finding()];
+  expect(() => parseReviewRecord(reportFor(HEAD, { findings: both, verdict: "approved" }), { packet })).toThrow();
+  expect(parseReviewRecord(reportFor(HEAD, { findings: both }), { packet }).verdict).toBe("changes_requested");
+});

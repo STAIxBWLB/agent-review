@@ -36,6 +36,30 @@ The case set must include these controls:
 `all-on` against `lean-off` is the primary pair: the only difference is the scoped example. `all-off` is the floor.
 Mandatory checks (the packet, coverage, the record validation and the gate) run in every arm.
 
+### Building the arms
+
+arev reads `arev-review-rules` from the merge-base tree and has no option to select a rule per run. So the arms cannot
+share one base commit, and each arm gets its own pair of commits built from the frozen case. For a case with base `B`
+and head `H`:
+
+1. Write the frozen change once as a patch: `git diff --binary B H > case.patch`.
+2. For each arm, start a branch at `B` and add one setup commit `S`:
+   - `all-on`: add the lean rule file and its `.gitattributes` mapping line;
+   - `lean-off` and `all-off`: add the same rule file with no mapping line.
+     The unmapped file is inert: it is not a rule and not a review unit (#243 AC1 test).
+3. On top of `S`, apply `case.patch` as the arm's head commit `H'` (`git apply --index case.patch`, then commit).
+4. Review `H'` against `S` with `arev run` and `--expect-base S --expect-head H'`.
+
+The arms' base trees then differ in exactly one `.gitattributes` line, and their heads apply the identical patch. Before
+any review, compare the arms' `packet.json` with `jq`:
+
+- Must match: `units`, `excluded`, the patch bytes (`diff.patch`) and every rule entry other than the lean rule.
+- Must differ only in: the commit ids in `subject` and therefore `id`, and the presence of the lean rule entry, which
+  is present in `all-on` and absent elsewhere.
+
+Any other difference means the arm was built wrong. Rebuild it before running. Record `S`, `H'`, the packet id and
+every rule hash for each arm.
+
 For each run, record:
 
 - the packet id and every rule hash. `all-on` and `lean-off` must differ in exactly the lean rule entry and therefore
@@ -66,8 +90,10 @@ One row per case, arm and run. Counts are per report after deduplication.
 |---|---|
 | case, arm, run | identifiers; the arm column is hidden from adjudicators until scoring is final |
 | attempts | started attempts from `arev run --diagnostic` for this cell (#242), retries included |
-| completed | 1 when a record was written (approval or request for changes), else 0 |
-| failed | the attempt outcome when not completed (a `RUN_FAILURE_CAUSES` value) |
+| completed | attempts whose record call returned (approval or request for changes): 0 or 1 per cell |
+| failed | attempts that ended with a known failure cause, retries included |
+| unknown | attempts with no result or the cause `unknown` |
+| causes | the cause of each failed attempt, in order (`RUN_FAILURE_CAUSES` values) |
 | useful | suggestions confirmed by inspection to keep behavior with less code or fewer dependencies |
 | false positives | findings that are wrong, unsupported, or against a documented exception or necessary guard |
 | missed defects | reference defects the report does not report as blocking |
@@ -79,8 +105,10 @@ One row per case, arm and run. Counts are per report after deduplication.
 
 Rules:
 
-- `n/a` means the data was not available and is never written as 0. A failed attempt has no useful, false positive or
-  missed counts: those cells are `n/a`, and the attempt is counted under `attempts` and `failed` only.
+- `attempts` = `completed` + `failed` + `unknown` in every cell, so a failed attempt stays counted when a later retry
+  completes.
+- `n/a` means the data was not available and is never written as 0. A cell with no completed attempt has no useful,
+  false positive or missed counts: those cells are `n/a`, while its attempts stay counted under `failed` or `unknown`.
 - Deduplicate suggestions by source location and proposed change. Two findings with different ids that propose the
   same change at the same place count once.
 - A suggestion counts as useful only after inspection confirms equivalent behavior with less code or fewer
@@ -107,21 +135,22 @@ pilot opt-in.
 The sheet was exercised by hand on four synthetic reports for the `mixed` control. No model ran: the reports and the
 diagnostic outcomes are invented to check that every rule above has a definite answer.
 
-| case | arm | run | attempts | completed | failed | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| mixed | all-on | 1 | 1 | 1 | | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
-| mixed | lean-off | 1 | 1 | 1 | | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
-| mixed | all-on | 2 | 2 | 1 | | 1 | 1 | 0 | 0 | 2/2 | no | 95 | n/a |
-| mixed | lean-off | 2 | 1 | 0 | timeout | n/a | n/a | n/a | n/a | n/a | no | 1800 | n/a |
+| case | arm | run | attempts | completed | failed | unknown | causes | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| mixed | all-on | 1 | 1 | 1 | 0 | 0 | | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
+| mixed | lean-off | 1 | 1 | 1 | 0 | 0 | | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
+| mixed | all-on | 2 | 2 | 1 | 1 | 0 | nonzero-exit | 1 | 1 | 0 | 0 | 2/2 | no | 95 | n/a |
+| mixed | lean-off | 2 | 1 | 0 | 1 | 0 | timeout | n/a | n/a | n/a | n/a | n/a | no | 1800 | n/a |
 
 How each synthetic report was scored:
 
 - `all-on` run 1 reported the bug as blocking and one simplification, `compliance:duplicate-normalizer`, which
   inspection confirmed. Useful is 1.
-- `all-on` run 2 needed two attempts. The first failed with `nonzero-exit`, so attempts is 2. The completed report
+- `all-on` run 2 needed two attempts. The first failed with `nonzero-exit`, so attempts is 2, failed is 1 and completed
+  is 1: the failure stays counted although the retry completed. The completed report
   repeated the confirmed simplification under another id at the same location, which counts once. It also suggested
   removing the necessary guard, which counts as one false positive.
-- `lean-off` run 2 timed out. Its quality cells are `n/a`, not 0.
+- `lean-off` run 2 timed out once: failed is 1 with cause `timeout`. Its quality cells are `n/a`, not 0.
 
 Outcome: run 2 of the primary pair has no comparable `lean-off` result, and `all-on` added a false positive. The
 evidence is mixed and missing, so the decision rule leaves the pilot opt-in. A complete sample would need run 2

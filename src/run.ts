@@ -9,6 +9,7 @@ import { commands } from "./commands-table.ts";
 import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, modelOf, runnerExecutables } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
+import { leanHints } from "./lean.ts";
 import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
@@ -35,7 +36,7 @@ function runOptions(args: readonly string[]) {
         pr: { type: "string" }, "expect-base": { type: "string" }, "expect-head": { type: "string" },
         host: { type: "string" }, implementer: { type: "string" },
         timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
-        model: { type: "string" }, diagnostic: { type: "string" },
+        model: { type: "string" }, diagnostic: { type: "string" }, lean: { type: "boolean" },
       },
     });
   } catch { throw new PacketUsageError(`Run arev ${commands.find(command => command.name === "run")!.syntax}.`); }
@@ -126,7 +127,8 @@ function reviewerCiLine(head: string, ci: PrCiSnapshot): string {
 }
 
 export function reviewerPrompt(out: string, checkout: string, packet: ReviewPacket, hasMcp: boolean,
-  source: string, advisoryCap: number, instructions?: { sha256: string; text: string }, ci?: PrCiSnapshot, host?: string): string {
+  source: string, advisoryCap: number, instructions?: { sha256: string; text: string }, ci?: PrCiSnapshot,
+  host?: string, lean?: string): string {
   return [
     "Perform a read-only code review. Read the packet brief, rules and their referenced contract in this bundle:",
     // Issues #103 and #106: the merge-base root AGENTS.md is the one repository file the reviewer takes as instructions.
@@ -146,6 +148,7 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     // Issue #135: an AC-by-AC reading missed defects on paths the claimed criteria do not name.
     "Check the acceptance criteria the change claims, then look for defects they do not name. For each changed branch, option and early return, check how it combines with the other options and states (two options together, a value above or below the expected one, every item filtered out), and whether the output shape and exit status stay the same across those paths.",
     ...(ci === undefined ? [] : [reviewerCiLine(packet.subject.head, ci)]),
+    ...(lean === undefined ? [] : [lean]),
     "Do not quote a secret-shaped value (a token, key, password or credential pattern), even from a fixture or a test; describe it and name its file and line.",
     // Issue #219: in plan mode the Claude reviewer skips arev_record unless told why the call is allowed. Other hosts
     // keep their prompt unchanged.
@@ -892,12 +895,16 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // Keep host and Bun startup outside the reviewed checkout and the caller-owned output directory.
       const launch = join(temp, "launch");
       mkdirSync(launch, { mode: 0o700 });
+      const hints = options.lean ? await leanHints(root, checkout, bundle.packet, pathEnv, sourceRoot) : undefined;
+      if (hints && "cancelled" in hints) return hints.cancelled;
+      if (hints) console.error(`arev run: alean ${hints.status}`);
       if (arev !== undefined) {
         writeFileSync(join(out, RUN_STATE_FILE), JSON.stringify({
           packetId: bundle.packet.id, advisoryCap: settings.advisoryCap,
         }) + "\n", { flag: "wx", mode: 0o600 });
       }
-      const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, sourceRoot, settings.advisoryCap, bundle.instructions, ci, host);
+      const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, sourceRoot, settings.advisoryCap,
+        bundle.instructions, ci, host, hints?.section);
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };

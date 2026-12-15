@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
@@ -10,6 +10,7 @@ import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
 import { mainCheckout, repositoryRoot } from "../src/review-git.ts";
 import { RUN_FAILURE_CAUSES, countAttempts, diagnosticResult, reviewerPrompt, type DiagnosticObservation } from "../src/run.ts";
+import { coverageState, gateReport } from "../src/core.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
 const scratch: string[] = [];
@@ -26,7 +27,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -39,6 +40,7 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   const argvFile = join(sandbox, "reviewer-argv.json");
   const probeCwdFile = join(sandbox, "probe-cwd");
   const runCwdFile = join(sandbox, "reviewer-cwd");
+  const promptFile = join(sandbox, "reviewer-prompt");
   // Issue #241: every reviewer start is counted, and a fake hub on PATH logs any call arev makes to it.
   const startsFile = join(sandbox, "reviewer-starts");
   const hubCalls = join(sandbox, "ahub-calls");
@@ -65,6 +67,15 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
   write("REVIEW.md", review);
   write("file.txt", "before\n");
+  if (leanFixture === "eligible" || leanFixture === "excluded") write("file.ts", "function changed() { return 1; }\n");
+  if (leanFixture === "excluded") {
+    write(".gitattributes", "generated.ts linguist-generated=true\n");
+    write("generated.ts", "function generated() { return 1; }\n");
+  }
+  if (leanFixture) {
+    write("bunfig.toml", "# Reviewed configuration stays in the checkout.\n");
+    write(".env", ["AREV_FIXTURE_CHECKOUT_ENV=loaded", ...dotenv].join("\n") + "\n");
+  }
   // The source config points a relative hook path at the checkout, and the head commits the hook: a reviewer that runs
   // git there fires it. Only the hook case configures this, so no other case carries the hazard.
   if (mode === "hook") {
@@ -76,9 +87,14 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD").trim();
   git("update-ref", "refs/remotes/origin/main", base);
-  write("file.txt", "after\n");
-  write("bunfig.toml", "# Reviewed configuration stays in the checkout.\n");
-  write(".env", ["AREV_FIXTURE_CHECKOUT_ENV=loaded", ...dotenv].join("\n") + "\n");
+  if (!leanFixture || leanFixture === "no-source") {
+    write("file.txt", "after\n");
+    write("bunfig.toml", "# Reviewed configuration stays in the checkout.\n");
+    write(".env", ["AREV_FIXTURE_CHECKOUT_ENV=loaded", ...dotenv].join("\n") + "\n");
+  } else {
+    write("file.ts", "function changed() { return 2; }\n");
+    if (leanFixture === "excluded") write("generated.ts", "function generated() { return 2; }\n");
+  }
   git("add", ".");
   git("commit", "-qm", "head");
   const head = git("rev-parse", "HEAD").trim();
@@ -187,8 +203,10 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
       });
     }
+    const prompt = host === "pi" || ${!!leanFixture} ? readFileSync(0, "utf8") : "";
+    if (${!!leanFixture}) writeFileSync(${JSON.stringify(promptFile)}, prompt);
     const checkout = host === "pi"
-      ? JSON.parse(/^Read the detached checkout at ("(?:[^"\\\\]|\\\\.)*")/m.exec(readFileSync(0, "utf8"))?.[1] ?? '""')
+      ? JSON.parse(/^Read the detached checkout at ("(?:[^"\\\\]|\\\\.)*")/m.exec(prompt)?.[1] ?? '""')
       : process.argv[process.argv.indexOf("--add-dir") + 1];
     if (!checkout || checkout === process.cwd() || !process.cwd().endsWith("/launch") ||
         process.env.AREV_FIXTURE_CHECKOUT_ENV || !readFileSync(checkout + "/bunfig.toml", "utf8").includes("Reviewed configuration")) process.exit(18);
@@ -364,7 +382,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
   `);
   chmodSync(executable, 0o755);
   const starts = () => existsSync(startsFile) ? readFileSync(startsFile, "utf8").split("\n").filter(Boolean).length : 0;
-  return { ...repo, userHome, out, head, arev, gh, sandbox, memoryHome, executable, bin, starts, hubCalls, hookMarker, envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile };
+  return { ...repo, userHome, out, base, head, arev, gh, sandbox, memoryHome, executable, bin, starts, hubCalls, hookMarker,
+    envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile, promptFile };
 }
 
 test("run records the exact PR packet, attests the host, and gates", () => {
@@ -2197,3 +2216,165 @@ test("an asynchronous spawn failure writes launched false and counts as launchFa
   expect(resultOf(directory)).toEqual([expect.objectContaining({ outcome: "spawn-failure", launched: false })]);
   expect(countAttempts(diagnostics(directory))).toMatchObject({ started: 0, launchFailed: 1 });
 });
+
+// Keep .env at the base so the eligible run really has no exclusions.
+function leanReviewer(subject: "eligible" | "excluded" | "no-source" = "eligible", host = "codex", mcp = false) {
+  const f = reviewer(mcp ? "mcp" : "json", "# Review\n", host, "", { XDG_DATA_HOME: "" }, [], subject);
+  const calls = join(f.sandbox, "lean-calls"), alean = join(f.bin, "alean");
+  const facts = { v: 1, kind: "lean.facts", status: "known", root: realpathSync(f.dir), head: f.head, base: f.base,
+    query: { verb: "pr-context", arg: f.base, scope: "changed-lines" }, floor: true, engine: "native 0.4.0",
+    skipped: { unsupported_language: 0, unsupported_kind: 0, size: 0, encoding: 0, python_indentation: 0 },
+    symbols: [{ name: "privateSymbol", kind: "fn", line: 1, end_line: 1, path: "file.ts", ambiguous: false }] };
+  writeFileSync(alean, `#!${process.execPath}
+    import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+    console.error("privateStderr");
+    console.log(${JSON.stringify(JSON.stringify(facts))});
+  `, { mode: 0o755 });
+  const starts = () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const run = (...args: string[]) => f.cli("run", "--host", host, "--implementer", "qwen", "--out", f.out, ...args);
+  const hints = () => readFileSync(f.promptFile, "utf8").split("\n").filter(line => line.startsWith("> "));
+  return { ...f, alean, leanStarts: starts, run, hints };
+}
+
+test("alean skips excluded or unsupported ranges and cannot run before pin, host or stop checks", () => {
+  for (const subject of ["excluded", "no-source"] as const) {
+    const f = leanReviewer(subject);
+    const result = f.run("--pr", "7", "--lean");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(subject === "excluded" ? "ineligible packet" : "no supported source");
+    expect(f.leanStarts()).toEqual([]);
+  }
+  const f = leanReviewer();
+  const mismatch = f.run("--pr", "7", "--lean", "--expect-head", "f".repeat(40));
+  expect(mismatch.status).toBe(1);
+  expect(mismatch.stderr).toContain("head mismatch");
+  for (let n = 1; n <= 5; n++) {
+    appendEvent(f.dir, recordEvent(earlierRecord(String(n).repeat(40), [earlierFinding(`bugs:stop-${n}`, "file.ts")])), { home: f.home });
+  }
+  const stop = f.run("--pr", "7", "--lean");
+  expect(stop.status).toBe(1);
+  expect(stop.stdout).toContain("Stop patching.");
+  rmSync(f.executable);
+  const noHost = f.run("--lean");
+  expect(noHost.status).toBe(1);
+  expect(noHost.stderr).toContain("No selected reviewer");
+  expect(f.leanStarts()).toEqual([]);
+  expect(f.starts()).toBe(0);
+}, 20_000);
+
+test("core alone never invokes alean even with a provider on PATH and an eligible range", () => {
+  const f = leanReviewer();
+  const core = new URL("../src/core.ts", import.meta.url).href;
+  const run = spawnSync(process.execPath, ["--no-env-file", "-e", `
+    import { buildPacket } from ${JSON.stringify(core)};
+    const { packet } = buildPacket(process.cwd(), { kind: "range", base: "${f.base}", head: "${f.head}" });
+    console.log(JSON.stringify(packet));
+  `], { cwd: f.dir, encoding: "utf8", env: { PATH: `${f.bin}:/usr/bin:/bin`, HOME: f.userHome, AGENTHUB_HOME: f.home } });
+  expect(run.status, run.stderr).toBe(0);
+  expect(JSON.parse(run.stdout)).toMatchObject({ units: [{ path: "file.ts" }], excluded: [] });
+  expect(f.leanStarts()).toEqual([]);
+});
+
+test("alean runs once for eligible PR and local ranges and gives MCP and printed reports the same hints", () => {
+  const codex = leanReviewer("eligible", "codex", true);
+  // The plugin launcher alone is on PATH. Its installed binary lives in the caller's data directory.
+  const installed = join(codex.userHome, ".local", "share", "alean", "bin");
+  mkdirSync(installed, { recursive: true });
+  renameSync(codex.alean, join(installed, "alean"));
+  writeFileSync(codex.alean, `#!/bin/sh
+test "$HOME" != "${codex.userHome}" || exit 4
+exec "$HOME/.local/share/alean/bin/alean" "$@"`, { mode: 0o755 });
+  const pi = leanReviewer("eligible", "pi");
+  for (const f of [codex, pi]) {
+    const result = f.run("--lean", ...(f === codex ? ["--pr", "7"] : []));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("arev run: alean available");
+    expect(f.leanStarts()).toEqual([["facts", "pr-context", f.base, "--rev", f.head, "--root", realpathSync(f.dir), "--changed-lines"]]);
+    expect(JSON.parse(readFileSync(f.argvFile, "utf8"))).toContain(f === codex ? "mcp_servers.arev.required=true" : "--no-mcp");
+    const text = result.stdout + result.stderr + readFileSync(f.promptFile, "utf8") + JSON.stringify(readLedger(f.dir, { home: f.home }));
+    expect(text).not.toMatch(/privateSymbol|privateStderr|lean\.facts/);
+  }
+  expect(codex.hints()).toEqual([expect.stringContaining("> alean hints (incomplete)"), "> unit 1 lines 1-1"]);
+  expect(pi.hints()).toEqual(codex.hints());
+}, 15_000);
+
+test("alean on and rollback match off for packet bytes, core coverage, records, stored decisions and gate results", () => {
+  const f = leanReviewer();
+  const decision = { v: 1, type: "decision", at: "2026-01-01T00:00:00.000Z", pr: 7, as: "narrow", rationale: "Limit the review to this change." } as const;
+  appendEvent(f.dir, decision, { home: f.home });
+  function review(arm: "off" | "on" | "rollback") {
+    const before = readLedger(f.dir, { home: f.home }).length;
+    const diag = privateDir(f.sandbox, arm + "-diagnostic");
+    const run = f.run("--pr", "7", "--diagnostic", diag, "--again", ...(arm === "on" ? ["--lean"] : []));
+    expect(run.status, run.stderr).toBe(0);
+    expect(f.hints().length > 0).toBe(arm === "on");
+    expect(run.stderr.includes("arev run: alean available")).toBe(arm === "on");
+    expect(f.leanStarts()).toHaveLength(arm === "off" ? 0 : 1);
+    const packet = readFileSync(join(f.out, "packet.json"));
+    renameSync(f.out, join(f.sandbox, arm));
+    const gate = gateReport(f.dir, { home: f.home, head: f.head, pr: 7 });
+    expect(gate.ok).toBe(true);
+    const gateCli = f.cli("gate", "--head", f.head, "--pr", "7", "--json");
+    expect(gateCli.status, gateCli.stderr).toBe(0);
+    const ledger = readLedger(f.dir, { home: f.home });
+    const decisions = ledger.filter(event => event.type === "decision");
+    expect(decisions).toEqual([decision]);
+    const events = ledger.slice(before);
+    expect(events.map(event => event.type)).toEqual(["packet", "record", "gate"]);
+    const record = events.find(event => event.type === "record")!.record;
+    expect(record.packet.id).toBe(JSON.parse(packet.toString()).id);
+    const counts = countAttempts(diagnostics(diag));
+    expect(counts).toMatchObject({ attempts: 1, started: 1, completed: 1 });
+    return { packet, gate, counts, decisions, coverage: coverageState(record, ledger), gateCli: JSON.parse(gateCli.stdout),
+      events: events.map(({ at, ...event }) => event) };
+  }
+  const off = review("off");
+  expect(review("on")).toEqual(off);
+  expect(review("rollback")).toEqual(off);
+}, 20_000);
+
+test("missing or failed alean leaves the review runnable and records no provider event", () => {
+  for (const missing of [true, false]) {
+    const f = leanReviewer();
+    if (missing) rmSync(f.alean);
+    else writeFileSync(f.alean, "#!/bin/sh\necho privateOutput\necho privateError >&2\nexit 2\n");
+    const result = f.run("--lean");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("arev run: alean unavailable");
+    expect(f.starts()).toBe(1);
+    const ledger = readLedger(f.dir, { home: f.home });
+    expect(ledger.map(event => event.type)).toEqual(["packet", "record"]);
+    expect(result.stdout + result.stderr + readFileSync(f.promptFile, "utf8") + JSON.stringify(ledger))
+      .not.toMatch(/privateOutput|privateError/);
+  }
+}, 15_000);
+
+test("SIGTERM during alean stops its child, cleans up and prevents reviewer launch", async () => {
+  const f = leanReviewer();
+  const pids = join(f.sandbox, "lean-pids");
+  writeFileSync(f.alean, `#!/bin/sh
+/bin/sleep 25 &
+echo "$$ $!" > "${pids}"
+wait`);
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../bin/arev.js"), "run", "--host", "codex",
+    "--implementer", "qwen", "--lean", "--out", f.out], { cwd: f.dir, env: {
+      PATH: `${f.bin}:/usr/bin:/bin`, HOME: f.userHome, XDG_DATA_HOME: "", AGENTHUB_HOME: f.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    stdout: "ignore", stderr: "ignore" });
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(pids) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+    expect(existsSync(pids)).toBe(true);
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(143);
+    expect(f.starts()).toBe(0);
+    expect(readLedger(f.dir, { home: f.home }).map(event => event.type)).toEqual(["packet"]);
+    expect(f.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    for (const pid of readFileSync(pids, "utf8").trim().split(" ").map(Number)) {
+      expect(() => process.kill(pid, 0)).toThrow();
+    }
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+  }
+}, 20_000);

@@ -174,6 +174,17 @@ test("alean skips launchers and resolved targets in either tree, even through di
   expect(existsSync(calls)).toBe(false);
 });
 
+test("alean accepts native releases from 0.4.0 up to but excluding 1.0.0", async () => {
+  const { facts, lookup } = setup();
+  for (const engine of ["native 0.4.0", "native 0.5.0", "native 0.10.12"]) {
+    expect((await lookup(JSON.stringify({ ...facts, engine }))).status, engine).toBe("available");
+  }
+  for (const engine of ["native 0.3.9", "native 1.0.0", "ripwire 0.5.0", "native 0.5", "native 0.5.0-rc.1",
+    "native 0.5.0+build", "native 0.05.0", "native 0.5.00", "native 0.5.0 ", ["native 0.5.0"]]) {
+    expect((await lookup(JSON.stringify({ ...facts, engine }))).status, JSON.stringify(engine)).toStartWith("unavailable");
+  }
+});
+
 test("alean rejects a wrong binding, old scope, invalid skips, contradictory fields or unsafe output as a whole", async () => {
   const { facts: f, row, lookup } = setup();
   const bad = [

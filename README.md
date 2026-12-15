@@ -562,9 +562,10 @@ installed reviewer explicitly.
 
 For optional navigation hints, add `--lean` to a local or PR run, for example
 `arev run --pr 7 --implementer dev --lean`. Omit it to restore the usual
-prompt and skip the lookup entirely. The option requires an installed
-`alean` with the `native 0.4.0` engine outside the source and reviewer
-worktrees. If the Claude Code plugin launcher is on `PATH`, arev checks
+prompt and skip the lookup entirely. Install `alean` outside the source and
+reviewer worktrees. arev accepts v1 facts from native engines in the range
+`0.4.0 <= X.Y.Z < 1.0.0`. Prerelease and build suffixes are unsupported.
+If the Claude Code plugin launcher is on `PATH`, arev checks
 the native executable in the alean data directory or later on `PATH` and
 links only that executable into a private home for the lookup.
 After pin, stop and host checks, arev skips the lookup for

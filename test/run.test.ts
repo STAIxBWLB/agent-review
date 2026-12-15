@@ -1933,7 +1933,7 @@ test.each(attemptCases)("a %s attempt on %s writes one result: %s (#242 AC1)", (
       files.some(item => item.stage === stage)));
     expect(new Set(files.map(item => item.attempt)).size).toBe(1);
     expect(resultOf(directory)).toEqual([{ v: 1, stage: "result", attempt: files[0]!.attempt, host, outcome, recorded,
-      ...(afterRecord === undefined ? {} : { afterRecord }), elapsedMs: expect.any(Number) }]);
+      ...(afterRecord === undefined ? {} : { afterRecord }), launched: true, elapsedMs: expect.any(Number) }]);
     const records = readLedger(dir, { home }).filter(event => event.type === "record");
     expect(records).toHaveLength(recorded ? 1 : 0);
     expect(starts()).toBe(1);
@@ -2001,7 +2001,7 @@ test("diagnostic bytes hold no path, repository, prompt, output or secret (#242 
   }
   for (const item of diagnostics(directory)) {
     for (const key of Object.keys(item)) {
-      expect(["v", "attempt", "stage", "at", "host", "outcome", "recorded", "afterRecord", "elapsedMs"]).toContain(key);
+      expect(["v", "attempt", "stage", "at", "host", "outcome", "recorded", "afterRecord", "launched", "elapsedMs"]).toContain(key);
     }
     expect(item.attempt).toMatch(/^[0-9a-f]{32}$/);
   }
@@ -2126,8 +2126,8 @@ test("a valid report whose recording fails is recording-error, not recorded, wit
 test("an error after the record with no cause of its own is kept as afterRecord unknown (#242)", () => {
   // No fixture can make arev fail between the record call and its later ledger read without racing it, so the rule
   // runCommand applies in its catch (a recorded run with no cause gets `unknown`) is pinned on the result it feeds.
-  const result = diagnosticResult("a".repeat(32), { host: "codex", started: true, recorded: "r", cause: "unknown", onLaunch: () => {} }, 5);
-  expect(result).toEqual({ v: 1, attempt: "a".repeat(32), host: "codex", outcome: "recorded", recorded: true, afterRecord: "unknown", elapsedMs: 5 });
+  const result = diagnosticResult("a".repeat(32), { host: "codex", started: true, launched: true, recorded: "r", cause: "unknown", onLaunch: () => {} }, 5);
+  expect(result).toEqual({ v: 1, attempt: "a".repeat(32), host: "codex", outcome: "recorded", recorded: true, afterRecord: "unknown", launched: true, elapsedMs: 5 });
   const source = readFileSync(new URL("../src/run.ts", import.meta.url), "utf8");
   expect(source).toContain('if (observed.recorded !== undefined && observed.cause === undefined) observed.cause = "unknown";');
 });
@@ -2168,4 +2168,32 @@ test("a JSON report with the right packet id but another subject head is refused
   expect(lines[0]).toBe("arev run: failure cause: invalid-report");
   expect(lines[1]).toBe(`arev: the report's packet subject head is not ${head}`);
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
+});
+
+// Issue #249: a spawn failure whose worktree removal also failed carries cleanup-failure as its outcome. No fixture makes
+// `git worktree remove` fail on arev's own fresh temporary checkout after an asynchronous spawn failure without racing
+// arev, so the path is checked on the result it writes and on the count: the launch flag, not the outcome, decides.
+test("a spawn failure followed by a cleanup failure counts as launchFailed, not started (#249)", () => {
+  const attempt = "c".repeat(32);
+  const observed = { host: "codex", started: true, launched: false, cause: "cleanup-failure" as const, onLaunch: () => {} };
+  const result = diagnosticResult(attempt, observed, 4);
+  expect(result).toEqual({ v: 1, attempt, host: "codex", outcome: "cleanup-failure", recorded: false, launched: false, elapsedMs: 4 });
+  const counts = countAttempts([{ v: 1, attempt, stage: "start", at: "2026-12-15T00:00:00.000Z" }, { ...result, stage: "result" }]);
+  expect(counts).toMatchObject({ attempts: 1, started: 0, launchFailed: 1, failed: 0, unknown: 0, incomplete: 0 });
+  // A launched attempt whose cleanup failed is still started and failed.
+  const ran = diagnosticResult(attempt, { ...observed, launched: true }, 4);
+  expect(countAttempts([{ ...ran, stage: "result" }])).toMatchObject({ started: 1, failed: 1, launchFailed: 0 });
+  // A result written before the flag existed keeps the outcome rule.
+  const { launched: _old, ...legacy } = ran;
+  expect(countAttempts([{ ...legacy, stage: "result" }])).toMatchObject({ started: 1, failed: 1 });
+});
+
+test("an asynchronous spawn failure writes launched false and counts as launchFailed (#249)", () => {
+  const { cli, out, sandbox, executable } = reviewer("json");
+  const directory = privateDir(sandbox);
+  writeFileSync(executable, "#!/nonexistent/arev-fixture-interpreter\n", { mode: 0o755 });
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory);
+  expect(result.status).toBe(1);
+  expect(resultOf(directory)).toEqual([expect.objectContaining({ outcome: "spawn-failure", launched: false })]);
+  expect(countAttempts(diagnostics(directory))).toMatchObject({ started: 0, launchFailed: 1 });
 });

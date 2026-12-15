@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `arev run --lean` optionally gives reviewers packet unit numbers and head line ranges from local alean 0.4.0. Reviews continue if hints are unavailable (#244).
 - The lean review evaluation scores the first completed report per cell and counts every retry in diagnostics and costs. A regression test isolates the effect of rule selection on packet identity (#254).
 - A `--diagnostic` result now records whether the reviewer process launched, so a spawn failure whose worktree removal also failed counts as a launch failure, not a started attempt (#249).
 - Document an optional, consumer-owned lean review rule (`docs/examples/lean-review.md`) that asks for simplifications as `compliance` advisories, and an offline protocol for evaluating it (`docs/lean-evaluation.md`). Nothing is installed by default (#243).

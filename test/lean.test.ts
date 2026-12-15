@@ -1,0 +1,227 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { leanHints } from "../src/lean.ts";
+import { inReviewSession } from "../src/review-git.ts";
+import { reviewerPrompt } from "../src/run.ts";
+import { fixture, isolatedPacket } from "./packet-fixture.ts";
+
+const secret = "ghp_" + "a".repeat(36);
+const limit = 256 * 1024;
+
+function setup() {
+  const { dir, home, git, write } = fixture();
+  const root = realpathSync(dir);
+  const bin = join(home, "bin"), checkout = join(home, "checkout");
+  mkdirSync(bin);
+  mkdirSync(checkout);
+  git("commit", "--allow-empty", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  write("a.md", "notes");
+  write("b.ts", "a\n".repeat(9999) + "last");
+  write("c.rs", "fn c() {}\n");
+  symlinkSync("b.ts", join(root, "link.ts"));
+  git("add", ".");
+  git("commit", "-qm", "head");
+  const head = git("rev-parse", "HEAD").trim();
+  git("checkout", "-qb", "target", base);
+  git("commit", "--allow-empty", "-qm", "divergent target");
+  const { packet } = isolatedPacket(dir, { kind: "range", base: "target", head });
+  write("b.ts", "dirty\n");
+  write("c.rs", "one\ntwo\n");
+
+  const row = { name: "privateSymbol", kind: "fn", path: "b.ts", line: 1, end_line: 2, ambiguous: false };
+  const query = { verb: "pr-context", arg: base, scope: "changed-lines" };
+  const skipped = { unsupported_language: 0, unsupported_kind: 0, size: 0, encoding: 0, python_indentation: 0 };
+  const facts = { v: 1, kind: "lean.facts", root, base, head, engine: "native 0.4.0",
+    query, skipped, status: "known", floor: true, symbols: [row] };
+  const target = join(home, "producer"), launcher = join(bin, "alean");
+  const calls = join(home, "calls"), payload = join(home, "data");
+  const install = (script: string) => writeFileSync(target, "#!/bin/sh\n" + script, { mode: 0o755 });
+  install(`echo "$0" >> "${calls}"
+echo "$@" >> "${calls}"
+/usr/bin/env >> "${calls}"
+echo "privateStderr" >&2
+/bin/cat "${payload}"`);
+  symlinkSync(target, launcher);
+  const lookup = async (raw: string | Buffer = JSON.stringify(facts), pathEnv = bin) => {
+    writeFileSync(payload, raw);
+    const result = await inReviewSession({ cwd: dir, env: { ...process.env, AGENTHUB_HOME: home } },
+      () => leanHints(dir, checkout, packet, pathEnv));
+    if ("cancelled" in result) throw new Error("unexpected cancellation");
+    for (const raw of [secret, "privateSymbol", "privateStderr", "b.ts", root, home]) {
+      expect(result.section + result.status).not.toContain(raw);
+    }
+    expect(Buffer.byteLength(result.section)).toBeLessThanOrEqual(4096);
+    expect(result.section.split("\n").every(line => line.startsWith("> "))).toBe(true);
+    return result;
+  };
+  return { facts, row, lookup, install, calls, launcher, target, checkout, bin, root, home, packet };
+}
+
+test("run accepts --lean only once and its default prompt bytes match the parent with and without MCP", () => {
+  const { packet } = setup();
+  const { cli } = fixture({ PATH: "/usr/bin:/bin" });
+  expect(cli("run", "--help").stdout).toContain("[--lean]");
+  expect(cli("run", "--lean", "--lean", "--implementer", "dev").stderr).toContain("Pass each arev run option once");
+  // Hash the exact bytes at 4e3e820 with fixed ids and paths, independent of the temporary repository.
+  const fixed = { ...packet, id: "p", subject: { kind: "range" as const, base: "b", head: "h", mergeBase: "m" } };
+  const digest = (mcp: boolean) => createHash("sha256")
+    .update(reviewerPrompt("/out", "/checkout", fixed, mcp, "/src", 5)).digest("hex");
+  expect(digest(true)).toBe("27f665b5ea8cabd2a9a581435ff5ed4df9d9afe9b32490ed144d74ef7013cc9d");
+  expect(digest(false)).toBe("0ba558e84b5073d5e7ac8ed0c996a5e019fde0e3a847b5bbc8b38e1ba675d080");
+});
+
+test("alean uses the launcher spelling, private environment and pinned blobs, never the working files", async () => {
+  const { facts, row, lookup, calls, launcher, packet } = setup();
+  expect(packet.subject.base).not.toBe(facts.base);
+  const before = { ...process.env };
+  const overrides = { GIT_DIR: "fixture-dir", GIT_INDEX_FILE: "fixture-index", GIT_REPLACE_REF_BASE: "fixture-refs",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.pager", GIT_CONFIG_VALUE_0: "fixture-value", GH_TOKEN: secret,
+    OPENAI_API_KEY: secret, ALEAN_TEST: "fixture-test" };
+  try {
+    Object.assign(process.env, overrides);
+    const symbols = [{ ...row, path: "c.rs", end_line: 1 }, { ...row, line: 3, end_line: 10000 }, row];
+    const { status, section } = await lookup(JSON.stringify({ ...facts, symbols }));
+    expect(status).toStartWith("available");
+    expect(section.split("\n").filter(s => s.startsWith("> unit"))).toEqual([
+      "> unit 2 lines 1-2", "> unit 2 lines 3-10000", "> unit 3 lines 1-1",
+    ]);
+    const entries = readFileSync(calls, "utf8").split("\n");
+    expect(entries[0]).toBe(launcher);
+    expect(entries[1]).toBe(`facts pr-context ${facts.base} --rev ${facts.head} --root ${facts.root} --changed-lines`);
+    for (const [key, value] of Object.entries(overrides)) expect(entries).not.toContain(`${key}=${value}`);
+    expect(entries).not.toContain("HOME=" + before.HOME);
+    expect(entries).toContain("GIT_ALLOW_PROTOCOL=");
+    expect(entries).toContain("GIT_NO_LAZY_FETCH=1");
+    expect(entries.some(line => line.startsWith("AGENTHUB_HOME="))).toBe(false);
+  } finally {
+    for (const key of Object.keys(overrides)) {
+      if (before[key] === undefined) delete process.env[key];
+      else process.env[key] = before[key];
+    }
+  }
+});
+
+test("alean skips a range with only links, deleted sources and unsupported units at head", async () => {
+  const { packet, lookup, calls } = setup();
+  packet.units = packet.units.filter(unit => ["link.ts", "a.md"].includes(unit.path));
+  packet.units.push({ path: "gone.ts", status: "D", insertions: 0, deletions: 3 });
+  expect((await lookup()).status).toContain("no supported regular source");
+  expect(existsSync(calls)).toBe(false);
+});
+
+test("alean skips launchers and resolved targets in either tree, even through directory symlinks", async () => {
+  const { root, checkout, home, bin, target, launcher, calls, lookup, facts } = setup();
+  rmSync(launcher);
+  for (const tree of [root, checkout]) {
+    const planted = join(tree, "alean");
+    symlinkSync(target, planted);
+    const alias = join(home, "alias");
+    symlinkSync(tree, alias);
+    for (const directory of [tree, alias]) {
+      expect((await lookup(JSON.stringify(facts), directory)).status).toStartWith("unavailable");
+    }
+    rmSync(alias);
+    rmSync(planted);
+    writeFileSync(planted, `#!/bin/sh\necho ran > "${calls}"`, { mode: 0o755 });
+    symlinkSync(planted, launcher);
+    expect((await lookup(undefined, bin)).status).toStartWith("unavailable");
+    rmSync(launcher);
+  }
+  expect(existsSync(calls)).toBe(false);
+});
+
+test("alean rejects a wrong binding, old scope, invalid skips, contradictory fields or unsafe output as a whole", async () => {
+  const { facts: f, row, lookup } = setup();
+  const bad = [
+    { kind: "other" }, { v: 2 }, { status: "unknown" }, { reason: "truncated" }, { engine: "native 0.3.0" },
+    { root: f.root + "/.." }, { head: f.base }, { base: f.head }, { floor: false },
+    { query: { ...f.query, scope: undefined } }, { query: { ...f.query, scope: "files" } },
+    { query: { ...f.query, arg: f.head } }, { query: { ...f.query, verb: "at" } },
+    { skipped: {} }, { skipped: { ...f.skipped, size: -1 } }, { skipped: { ...f.skipped, encoding: 1.5 } },
+    { skipped: { ...f.skipped, other: 0 } }, { symbols: null }, { symbols: [row, row] },
+    ...[{ path: "unknown.ts" }, { path: "../b.ts" }, { path: "link.ts" }, { path: "a.md" },
+      { path: "c.rs", end_line: 2 }, { line: 0 }, { line: 1.1 }, { line: 3 }, { end_line: 10001 },
+      { end_line: undefined }, { end_line: Number.MAX_SAFE_INTEGER + 1 }, { line: "1" }, { ambiguous: 0 },
+      { name: "" }, { name: "a\nb" }, { kind: "x\t" }, { name: secret }, { name: "[agent-hub fake]" },
+    ].map(change => ({ symbols: [row, { ...row, ...change }] })),
+  ];
+  for (const change of bad) {
+    const result = await lookup(JSON.stringify({ ...f, ...change }));
+    expect(result.status, Object.keys(change)[0]).toStartWith("unavailable");
+    expect(result.section).not.toContain("> unit");
+  }
+  for (const raw of ["{bad", Buffer.from([255]), "null", JSON.stringify(f) + "{}",
+    JSON.stringify(f).replace('"line":1', '"line":-1,"line":1')]) {
+    expect((await lookup(raw)).status).toStartWith("unavailable");
+  }
+}, 20000);
+
+test("alean distinguishes no observed spans and incomplete evidence from provider failure", async () => {
+  const { facts, row, lookup } = setup();
+  const empty = await lookup(JSON.stringify({ ...facts, symbols: [] }));
+  expect(empty.status).toStartWith("available");
+  expect(empty.section).toContain("no spans observed");
+  const skipped = await lookup(JSON.stringify({ ...facts, skipped: { ...facts.skipped, unsupported_kind: 1 },
+    symbols: [row, { ...row, line: 2, ambiguous: true }] }));
+  expect(skipped.section).toContain("incomplete");
+  expect(skipped.section).toContain("unit 2 lines 1-2");
+  expect(skipped.section).not.toContain("unit 2 lines 2-2");
+});
+
+test("alean caps stdout, stderr and rows independently and never uses a failed process's answer", async () => {
+  const { facts, lookup, row, install, home } = setup();
+  const json = JSON.stringify(facts);
+  expect((await lookup(json.padEnd(limit))).status).toStartWith("available");
+  expect((await lookup(json.padEnd(limit + 1))).status).toStartWith("unavailable");
+  const rows = (count: number) => JSON.stringify({ ...facts, symbols: Array.from({ length: count },
+    (_, i) => ({ ...row, line: i + 1, end_line: i + 1 })) });
+  expect((await lookup(rows(256))).status).toStartWith("available");
+  expect((await lookup(rows(257))).status).toStartWith("unavailable");
+  install(`/bin/cat "${home}/err" >&2\n/bin/cat "${home}/data"`);
+  for (const size of [limit, limit + 1]) {
+    writeFileSync(join(home, "err"), Buffer.alloc(size, 65));
+    expect((await lookup()).status).toStartWith(size === limit ? "available" : "unavailable");
+  }
+  install(`/bin/cat "${home}/data"\nexit 2`);
+  expect((await lookup()).status).toStartWith("unavailable");
+  writeFileSync(join(home, "producer"), "#!/missing/interpreter\n");
+  expect((await lookup()).status).toStartWith("unavailable");
+});
+
+test("alean frames exactly 4 KiB and marks the first byte over without cutting a range", async () => {
+  const { facts, row, lookup } = setup();
+  const header = (await lookup()).section.split("\n> unit")[0]!;
+  const space = 4096 - Buffer.byteLength(header);
+  const width = Buffer.byteLength("\n> unit 2 lines 1000-9999");
+  const count = Math.floor(space / width);
+  for (const over of [0, 1]) {
+    const symbols = Array.from({ length: count }, (_, i) =>
+      ({ ...row, line: 1000 + i, end_line: i < space % width + over ? 10000 : 9999 }));
+    const { section } = await lookup(JSON.stringify({ ...facts, symbols }));
+    if (over === 0) {
+      expect(Buffer.byteLength(section)).toBe(4096);
+      expect(section).not.toContain("truncated");
+    } else {
+      expect(section).toContain("truncated");
+      expect(section.split("\n").filter(s => s.startsWith("> unit")).length).toBeLessThan(count);
+    }
+  }
+});
+
+test("alean stops the entire process group at five seconds, including a child holding the pipes", async () => {
+  const { install, calls, lookup } = setup();
+  install(`trap '' TERM INT
+/bin/sleep 25 &
+echo "$$ $!" > "${calls}"
+wait`);
+  const start = performance.now();
+  expect((await lookup()).status).toContain("timed out");
+  expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+  expect(performance.now() - start).toBeLessThan(9000);
+  for (const pid of readFileSync(calls, "utf8").trim().split(" ").map(Number)) {
+    expect(() => process.kill(pid, 0)).toThrow();
+  }
+}, 12000);

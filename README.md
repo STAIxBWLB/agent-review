@@ -42,7 +42,7 @@ For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` 
 - `arev rules`: Read the rules that apply to paths
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
-- `arev run`: Run a read-only reviewer, record its report, and optionally keep the Kimi session or Pi event stream
+- `arev run`: Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
@@ -559,6 +559,27 @@ Without `--pr`,
 the run reviews HEAD against the origin default branch and starts the
 automatic host rotation at the first host. Pass `--host ID` to select an
 installed reviewer explicitly.
+
+For optional navigation hints, add `--lean` to a local or PR run, for example
+`arev run --pr 7 --implementer dev --lean`. Omit it to restore the usual
+prompt and skip the lookup entirely. The option requires an installed
+`alean` with the `native 0.4.0` engine outside the source and reviewer
+worktrees. After pin, stop and host checks, arev skips the lookup for
+packets with any exclusion or no supported regular head file (Rust,
+TypeScript, JavaScript, Python or Go).
+Otherwise it asks once for definitions spanning changed lines between the
+packet's merge base and head. The lookup runs locally with a five-second
+deadline, a 256 KiB limit on each output stream and a 256-row limit.
+
+The reviewer gets up to 4 KiB of one-based unit numbers from `packet.json`
+and inclusive head line ranges. A truncated list is marked. Treat the
+locations as leads only. Skips, ambiguity, deletions and different rename
+or copy detection can leave gaps. Inspect the diff to determine what
+changed, even if the list is empty. The packet and report attestations
+do not cover the hints. Coverage, findings and the gate still use the
+ordinary review. Standard error reports hint availability separately from
+review completion. Reviews continue if the tool is missing, incompatible
+or fails. Cancelling the lookup cancels the run.
 
 Supported reviewers submit one validated report over the scoped MCP stdio
 channel. The runner records the staged report after it verifies the checkout.

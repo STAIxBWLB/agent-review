@@ -435,3 +435,41 @@ test("arev host keeps its default output outside Git, and --worktree needs a rep
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Issue #247: the refused preview in text, and --json with no eligible host, on the same fake-PATH fixture.
+test("arev host --worktree text output names the refused run, its next step and exits 1 (#247)", () => {
+  const { root, repo, bin, started, tool, host } = previewRepo();
+  try {
+    tool(bin, "claude");
+    tool(bin, "codex");
+    tool(bin, "kimi");
+    const text = host(`${bin}:/usr/bin:/bin`, repo, "--pr", "1", "--worktree");
+    expect(text.code).toBe(1);
+    const lines = text.stdout.split("\n");
+    expect(lines[0]).toBe("host: codex");
+    expect(lines).toContain("run: refused for codex, missing arev for mcp");
+    expect(lines).toContain("next: put the installed arev command on PATH outside this worktree: arev run would refuse codex, never switch hosts");
+    expect(lines.indexOf("run: refused for codex, missing arev for mcp")).toBeLessThan(lines.findIndex(line => line.startsWith("next: ")));
+    expect(existsSync(started)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("arev host --worktree --json with no eligible host names none, the next step and exits 1 (#247)", () => {
+  const { root, repo, started, host } = previewRepo();
+  try {
+    const result = host("/usr/bin:/bin", repo, "--pr", "3", "--worktree", "--json");
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout)).toEqual({
+      reason: "blocked: no review host can run",
+      considered: [{ host: "claude", skipped: "unavailable" }, { host: "codex", skipped: "unavailable" }, { host: "kimi", skipped: "unavailable" }],
+      next: "put one of claude, codex, kimi and arev on PATH outside this worktree and drop it from --unavailable, then run arev host --worktree again",
+      preview: { started: "none", unknown: ["login", "quota", "kimi MCP flag", "host config home", "review completion"],
+        hosts: { claude: { executable: "missing" }, codex: { executable: "missing" }, kimi: { executable: "missing" } } },
+    });
+    expect(existsSync(started)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,18 +1,18 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
-import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, modelOf } from "./host.ts";
+import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, modelOf, runnerExecutables } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { assertReviewReportSafe, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
@@ -416,9 +416,18 @@ function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { pus
   };
 }
 
+/**
+ * Why a started reviewer produced no review, as arev itself observed it (issue #241 AC4). One closed list, also used by
+ * later work: arev never reads a login, quota or provider cause out of a reviewer's own text, so anything it cannot
+ * attribute is `unknown`. `cleanup-failure` after a recorded review keeps that record and does not rerun the host.
+ */
+export const RUN_FAILURE_CAUSES = ["spawn-failure", "timeout", "output-limit", "nonzero-exit", "unsupported-output",
+  "withheld-output", "invalid-report", "changed-checkout", "cleanup-failure", "unknown"] as const;
+export type RunFailureCause = typeof RUN_FAILURE_CAUSES[number];
+
 function runReviewer(
   executable: string, host: string, args: string[], launch: string, out: string, prompt: string, timeout: number,
-  pathEnv: string, homes: NodeJS.ProcessEnv,
+  pathEnv: string, homes: NodeJS.ProcessEnv, onSpawned: () => void = () => {},
 ) {
   const env = reviewerEnv(pathEnv, homes);
   const stdout = openSync(join(out, STDOUT_FILE), "wx", 0o600);
@@ -426,40 +435,44 @@ function runReviewer(
   try { stderr = openSync(join(out, STDERR_FILE), "wx", 0o600); }
   catch (error) { closeSync(stdout); throw error; }
 
-  return new Promise<{ code: number | null; reason?: string }>((done, reject) => {
+  return new Promise<{ code: number | null; reason?: string; cause?: RunFailureCause }>((done, reject) => {
     let child: ReturnType<typeof spawn>;
     try { child = spawn(executable, args, { cwd: launch, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (error) { closeSync(stdout); closeSync(stderr); reject(error); return; }
+    // From here a reviewer process was started; a later 'error' event is still that start failing (spawn-failure).
+    onSpawned();
     let reason: string | undefined;
+    let cause: RunFailureCause | undefined;
     let total = 0;
-    function stop(why: string) {
+    function stop(why: string, kind: RunFailureCause) {
       if (reason !== undefined) return;
       reason = why;
+      cause = kind;
       if (child.pid !== undefined) {
         try { process.kill(-child.pid, "SIGKILL"); }
         catch { child.kill("SIGKILL"); }
       }
     }
-    const timer = setTimeout(() => stop("the reviewer timed out"), timeout);
+    const timer = setTimeout(() => stop("the reviewer timed out", "timeout"), timeout);
     function capture(fd: number, chunk: Buffer) {
       if (reason !== undefined) return;
       try { writeSync(fd, chunk.subarray(0, Math.max(0, MAX_OUTPUT - total))); }
-      catch { stop("the reviewer output could not be saved"); }
+      catch { stop("the reviewer output could not be saved", "unknown"); }
       total += chunk.length;
-      if (total > MAX_OUTPUT) stop("the reviewer output exceeded 4 MiB");
+      if (total > MAX_OUTPUT) stop("the reviewer output exceeded 4 MiB", "output-limit");
     }
     // Pi's JSON stream repeats every file it reads in its tool events, so only the assistant message_end lines arev
     // reads are kept as they arrive: the 4 MiB cap, the secret screen and any kept copy apply to those alone (#210).
-    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line), () => stop("Pi's answer event exceeded 32 MiB")) : undefined;
+    const piLines = host === "pi" ? piLineFilter(line => capture(stdout, line), () => stop("Pi's answer event exceeded 32 MiB", "output-limit")) : undefined;
     child.stdout?.on("data", chunk => piLines ? piLines.push(chunk) : capture(stdout, chunk));
     child.stderr?.on("data", chunk => capture(stderr, chunk));
-    child.on("error", () => stop("the reviewer executable could not be started"));
+    child.on("error", () => stop("the reviewer executable could not be started", "spawn-failure"));
     child.on("close", code => {
       piLines?.end();
       clearTimeout(timer);
       closeSync(stdout);
       closeSync(stderr);
-      done({ code, reason });
+      done({ code, reason, cause });
     });
     child.stdin?.on("error", () => { /* A host may finish before it consumes stdin. */ });
     child.stdin?.end(host === "kimi" ? undefined : prompt);
@@ -615,13 +628,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     throw new Refusal(`Review is stopped for PR ${pr}`, `from your own terminal, run ${decisionCommand(pr)}`);
   }
   // Resolve relative PATH entries before changing cwd; the checkout cannot change which binary runs.
-  const pathEnv = (process.env.PATH ?? "").split(delimiter).filter(Boolean)
-    .map(path => resolve(cwd, path)).filter(path => !insideWorktree(root, path)).join(delimiter);
-  const executables = new Map<string, string>();
-  for (const host of KNOWN_HOSTS) {
-    const executable = hostExecutable(host, pathEnv, path => !insideWorktree(root, path));
-    if (executable !== undefined) executables.set(host, executable);
-  }
+  const { pathEnv, executables } = runnerExecutables(cwd, root, process.env.PATH ?? "");
   const choice = options.host === undefined
     ? chooseHost(Number(options.pr ?? 0), options.implementer,
       // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
@@ -699,12 +706,17 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   }
 
   let removalRefusal: Refusal | undefined;
+  // Set once the reviewer is started: every refusal from then on names one cause from RUN_FAILURE_CAUSES (#241).
+  let started = false;
+  let cause: RunFailureCause | undefined;
+  let recorded: string | undefined;
   let screening: Screening = { refused: [], warned: [] };
   let piEvents: string | undefined;
   let streamRefusal: Refusal | undefined;
   const retained = () => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
+    cause = "changed-checkout";
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}`,
       "inspect the retained checkout and save any changes before removing it");
@@ -730,7 +742,13 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
         host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
-        options.timeout, pathEnv, reviewerHomes);
+        options.timeout, pathEnv, reviewerHomes, () => { started = true; }).catch((error: unknown) => {
+        // spawn() itself threw: the start was attempted and failed. A synchronous throw before it (the output files,
+        // the arguments) never reaches here, so it prints no cause, as for any refusal before the start.
+        started = true;
+        cause = "spawn-failure";
+        throw error;
+      });
     } finally {
       try {
         try { screening = screenReviewerFiles(out); }
@@ -765,6 +783,7 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       finally {
         if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
+        if (removed.status !== 0) cause = "cleanup-failure";
         if (removed.status !== 0) throw new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
         if (removalRefusal === undefined) rmSync(temp, { recursive: true, force: true });
       }
@@ -773,8 +792,12 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     // The warning prints before the refusal check because the stderr redaction happened either way, and it names no
     // part of the redacted line: the kept file already holds the marker in its place.
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
-    if (streamRefusal !== undefined) throw streamRefusal;
+    if (streamRefusal !== undefined) {
+      cause = "cleanup-failure";
+      throw streamRefusal;
+    }
     if (screening.refused.length) {
+      cause = "withheld-output";
       // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
       // answer only when a redaction in it is the cause; any other entry is named as the screen reported it (#211).
       if (host === "pi" && !options["keep-session"]) {
@@ -802,15 +825,23 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
     // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
     const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
     // When arev stopped Pi itself (timeout, output cap), that is the cause, not the answer Pi left unfinished.
-    if (outcome.reason !== undefined) throw new Refusal(outcome.reason, retry);
+    if (outcome.reason !== undefined) {
+      cause = outcome.cause ?? "unknown";
+      throw new Refusal(outcome.reason, retry);
+    }
     if (stream?.failed !== undefined) {
+      // Pi named its own stop reason: arev does not attribute a provider, login or quota cause from it.
+      cause = "unknown";
       throw new Refusal(`Pi's final answer stopped (${stream.failed})`, retry);
     }
     if (outcome.reason !== undefined || outcome.code !== 0) {
+      // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
+      cause = typeof outcome.code === "number" ? "nonzero-exit" : "unknown";
       throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
     }
     if (stream !== undefined) {
       if (stream.text === undefined) {
+        cause = "unsupported-output";
         throw new Refusal("Pi's output has no final assistant message", "rerun arev run --host pi with a fresh --out directory");
       }
       writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
@@ -828,25 +859,53 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       }
     }
     const stat = lstatSync(file);
-    if (!stat.isFile() || stat.size > MAX_OUTPUT) throw new Refusal("The reviewer report is not a bounded regular file", retry);
+    if (!stat.isFile() || stat.size > MAX_OUTPUT) {
+      cause = "unsupported-output";
+      throw new Refusal("The reviewer report is not a bounded regular file", retry);
+    }
 
     const source = readFileSync(file, "utf8");
     let id: string;
+    const refusal = (error: unknown) =>
+      new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
+    // The report is validated against this run's packet before anything is written, so a refusal here is the report's
+    // own (#241): a refusal from the recording step after it can be a ledger, lock or I/O failure and stays unknown.
+    // A printed brief is parsed and recorded in one import step, so its failures cannot be split and stay unknown too.
+    let raw: unknown;
     try {
-      const raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
+      raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
+      if (raw !== undefined) {
+        assertReviewReportSafe(raw, shown(file));
+        parseReviewRecord(raw, { packet: bundle.packet, maxAdvisories: settings.advisoryCap, run });
+      }
+    } catch (error) {
+      cause = "invalid-report";
+      throw refusal(error);
+    }
+    try {
       id = raw === undefined
         ? importReviewFile(root, file, "brief", run).id
         : recordReview(root, raw, { label: file, run }).id;
     } catch (error) {
-      throw new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
+      cause = "unknown";
+      throw refusal(error);
     }
+    recorded = id;
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
     if (pr !== undefined) {
       for (const line of renderRoundSignal(readLedger(root), pr, settings.stopAfter)) console.log(line);
     }
-    if (removalRefusal !== undefined) throw removalRefusal;
+    if (removalRefusal !== undefined) {
+      cause = "cleanup-failure";
+      throw removalRefusal;
+    }
     return EXIT.ok;
   } catch (error) {
+    if (started) {
+      // The cause is printed beside the unchanged refusal text. A failure after the record keeps that review: the
+      // host completed its call, and nothing about it is stored or retried.
+      console.error(`arev run: failure cause: ${cause ?? "unknown"}${recorded === undefined ? "" : ` (review ${recorded} is recorded)`}`);
+    }
     if (removalRefusal !== undefined && error !== removalRefusal) {
       for (const line of errorLine("arev", removalRefusal.message, "", { tty: false, next: removalRefusal.next })) {
         console.error(line);

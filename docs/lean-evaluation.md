@@ -91,11 +91,16 @@ Keep each run independent:
 - counterbalance arm order across cases, so no arm always runs first;
 - plan two runs per arm and case.
 
-The adjudicators who score findings see each report with the arm, rule list and packet id removed.
+Remove the arm, rule list and packet id from the selected report before giving it to adjudicators.
 
 ## Scoring sheet
 
-Use one row per case, arm and run. Count findings per report after deduplication.
+Use one row per case, arm and run. Run attempts within that cell sequentially. Keep the attempt IDs in
+invocation order and link each to its report, if any. Score only the first completed report
+(`recorded: true`), even if cleanup or output failed after recording.
+Count later completions, including retries with `--again`, only in the attempt diagnostics and totals for
+time and tokens. Never combine reports or replace the first one. If the first completed report cannot
+be identified or retrieved, mark its scores `n/a`.
 
 | field | definition |
 |---|---|
@@ -149,15 +154,16 @@ abbreviates the diagnostics. Every omitted `AttemptCounts` field is zero.
 
 | arm | run | diagnostics | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
 |---|---|---|---|---|---|---|---|---|---|---|
-| all-on | 1 | attempts=1, started=1, completed=1, afterRecordErrors=1 (recorded, afterRecord=cleanup-failure) | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
+| all-on | 1 | attempts=2, started=2, completed=2, afterRecordErrors=1 (recorded, afterRecord=cleanup-failure then recorded) | 1 | 0 | 0 | 0 | 2/2 | no | 76 | n/a |
 | lean-off | 1 | attempts=1, started=1, completed=1 (recorded) | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
 | all-on | 2 | attempts=2, started=2, failed=1, completed=1 (nonzero-exit then recorded) | 1 | 1 | 0 | n/a | 2/2 | no | 95 | n/a |
 | lean-off | 2 | attempts=1, started=1, failed=1 (timeout) | n/a | n/a | n/a | n/a | n/a | n/a | 1800 | n/a |
 
 How each synthetic report was scored:
 
-- `all-on` run 1 reported the bug as blocking and one simplification, `compliance:duplicate-normalizer`, which
-  inspection confirmed. The review still counts despite the failure to remove the temporary checkout after recording.
+- `all-on` run 1 first reported the blocking bug and one confirmed simplification, `compliance:duplicate-normalizer`.
+  Cleanup failed after recording. A retry with `--again` missed the bug. The first report determines the score,
+  so the cell has zero missed defects. Both completions count toward the 76 seconds (41 + 35).
 - `all-on` run 2 took 95 seconds across the failed attempt and its retry (30 + 65). The completed report
   repeated the confirmed simplification under another id at the same location, which counts once. It also suggested
   removing the necessary guard, which counts as one false positive.

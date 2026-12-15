@@ -341,7 +341,7 @@ test("generated and denied paths under the lean scope are excluded, never ruled 
   expect(bundle.packet.rules.find(rule => rule.name === LEAN)!.appliesTo).toEqual(["src/a.ts"]);
 });
 
-test("without the mapping the lean example changes nothing; selecting it changes the rules and the packet id (#243 AC1)", () => {
+test("without the mapping the lean example leaves the packet rules and prompt unchanged (#243 AC1)", () => {
   const plain = leanRepo("");
   plain.write("src/a.ts", "export const a = 2;\n");
   const before = isolatedPacket(plain.dir, { kind: "workspace" });
@@ -356,9 +356,25 @@ test("without the mapping the lean example changes nothing; selecting it changes
     .replaceAll(bundle.packet.id, "<packet>").replaceAll(bundle.packet.subject.head, "<head>").replaceAll(bundle.packet.subject.base, "<base>");
   expect(prompt(inert)).toBe(prompt(before));
   expect(prompt(inert)).not.toContain("Lean review checklist");
-  const mapped = leanRepo(`src/** arev-review-rules=${LEAN}\n`, { [LEAN]: LEAN_EXAMPLE });
-  mapped.write("src/a.ts", "export const a = 2;\n");
-  const selected = isolatedPacket(mapped.dir, { kind: "workspace" });
-  expect(selected.packet.rules.map(rule => rule.name)).toEqual(["REVIEW.md", LEAN]);
-  expect(selected.packet.id).not.toBe(inert.packet.id);
+});
+
+test("selecting the lean rule changes the packet id for the same commits (#254)", () => {
+  const { dir, git, write } = leanRepo(`src/** arev-review-rules=${LEAN}\n`, { [LEAN]: LEAN_EXAMPLE });
+  write("src/a.ts", "export const a = 2;\n");
+  git("commit", "-qam", "head");
+  const request = { kind: "commit", commit: git("rev-parse", "HEAD").trim() } as const;
+  const { id, rules, ...inputs } = isolatedPacket(dir, request).packet;
+
+  // Withhold only the rule file so the mapping, commits and reviewed patch stay fixed.
+  const isDenied = platform.isDenied;
+  const deny = spyOn(platform, "isDenied").mockImplementation(path => path === LEAN || isDenied(path));
+  try {
+    const { id: otherId, rules: remaining, ...otherInputs } = isolatedPacket(dir, request).packet;
+    expect(otherInputs).toEqual(inputs);
+    expect(remaining.map(rule => rule.name)).toEqual(["REVIEW.md"]);
+    expect(rules).toEqual([...remaining, { name: LEAN, sha256: sha256(LEAN_EXAMPLE), appliesTo: ["src/a.ts"] }]);
+    expect(otherId).not.toBe(id);
+  } finally {
+    deny.mockRestore();
+  }
 });

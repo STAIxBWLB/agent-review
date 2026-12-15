@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The lean review evaluation scores the first completed report per cell and counts every retry in diagnostics and costs. A regression test isolates the effect of rule selection on packet identity (#254).
 - A `--diagnostic` result now records whether the reviewer process launched, so a spawn failure whose worktree removal also failed counts as a launch failure, not a started attempt (#249).
 - Document an optional, consumer-owned lean review rule (`docs/examples/lean-review.md`) that asks for simplifications as `compliance` advisories, and an offline protocol for evaluating it (`docs/lean-evaluation.md`). Nothing is installed by default (#243).
 - `arev run --diagnostic DIR` writes an opt-in, content-free start, launch and result file per attempt, so run attempts and failures can be counted apart from recorded verdicts. A recording failure after a valid JSON report is now named `recording-error` (#242).

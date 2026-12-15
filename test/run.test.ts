@@ -1635,8 +1635,8 @@ for (const mode of ["json", "mcp", "timeout", "unremovable-stderr", "mcp-dirty"]
     }
     expect(readdirSync(memoryHome)).toEqual([]);
     const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
-    expect(argv.slice(0, 15)).toEqual(["exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check",
-      "--ignore-user-config", "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories", "-C"]);
+    expect(argv.slice(0, 17)).toEqual(["exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check",
+      "--ignore-user-config", "-c", 'approval_policy="never"', "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories", "-C"]);
     expect(argv[argv.indexOf("-m") + 1]).toBe("fixture-model");
     expect(git("-C", dir, "status", "--porcelain")).toBe("");
     const worktrees = git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!;
@@ -1644,5 +1644,22 @@ for (const mode of ["json", "mcp", "timeout", "unremovable-stderr", "mcp-dirty"]
       expect(worktrees).toHaveLength(2);
       expect(existsSync(join(worktrees.at(-1)!.slice("worktree ".length), "changed-by-reviewer.txt"))).toBe(true);
     } else expect(worktrees).toHaveLength(1);
+  });
+}
+
+// The user config is ignored (#240), so the caller's reasoning effort is carried over, and only as a known effort word.
+for (const [written, carried] of [["xhigh", "xhigh"], ["low", "low"], [undefined, undefined], ["turbo", undefined],
+  ['high"\nmodel_provider = "x', undefined]] as const) {
+  test(`the codex reviewer carries model_reasoning_effort ${JSON.stringify(written)} as ${JSON.stringify(carried)}`, () => {
+    const { cli, out, userHome, argvFile } = reviewer("json");
+    const config = join(userHome, ".codex", "config.toml");
+    writeFileSync(config, 'model = "fixture-model"\n' + (written === undefined ? "" : `model_reasoning_effort = ${JSON.stringify(written)}\n`)
+      + readFileSync(config, "utf8").replace('model = "fixture-model"\n', ""));
+    const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+    expect(result.status, result.stderr).toBe(0);
+    const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+    const efforts = argv.filter(arg => arg.includes("model_reasoning_effort"));
+    expect(efforts).toEqual(carried === undefined ? [] : [`model_reasoning_effort="${carried}"`]);
+    if (carried !== undefined) expect(argv[argv.indexOf(efforts[0]!) - 1]).toBe("-c");
   });
 }

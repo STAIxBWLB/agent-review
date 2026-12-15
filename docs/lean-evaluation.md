@@ -48,7 +48,10 @@ and head `H`:
    - `lean-off` and `all-off`: add the same rule file with no mapping line.
      The unmapped file is inert: it is not a rule and not a review unit (#243 AC1 test).
 3. On top of `S`, apply `case.patch` as the arm's head commit `H'` (`git apply --index case.patch`, then commit).
-4. Review `H'` against `S` with `arev run` and `--expect-base S --expect-head H'`.
+4. Give each arm its own clone and point its origin default branch at `S`, so `arev run` without `--pr` takes `S` as
+   the base: `git update-ref refs/remotes/origin/HEAD S` (and the same for `origin/main` when it exists). Check out
+   `H'`. Then run `arev run --expect-base S --expect-head H'`. The pins only assert the base and head arev derived,
+   so the run refuses if the origin ref was not moved.
 
 The arms' base trees then differ in exactly one `.gitattributes` line, and their heads apply the identical patch. Before
 any review, check both of these across the arms of the case:
@@ -96,6 +99,8 @@ One row per case, arm and run. Counts are per report after deduplication.
 | preflight | `countAttempts` `preflight`: attempts refused before a launch, outside `started` |
 | launchFailed | `countAttempts` `launchFailed`: attempts whose reviewer could not be started, outside `started` |
 | causes | the cause of each failed attempt, in order, from its result file (`RUN_FAILURE_CAUSES` values) |
+| afterRecord | `countAttempts` `afterRecordErrors`: completed attempts whose cleanup or output failed after the record |
+| afterRecord causes | each such attempt's `afterRecord` cause, in order |
 | useful | suggestions confirmed by inspection to keep behavior with less code or fewer dependencies |
 | false positives | findings that are wrong, unsupported, or against a documented exception or necessary guard |
 | missed defects | reference defects the report does not report as blocking |
@@ -109,7 +114,8 @@ Rules:
 
 - Run every attempt with `arev run --diagnostic DIR`, using one `DIR` per case, arm and run, and fill the attempt
   columns from `countAttempts` (#242) over that directory. The counts are per attempt, so `started` = `completed` +
-  `failed` + `unknown`, and a failed attempt stays counted when a later retry completes.
+  `failed` + `unknown`, and a failed attempt stays counted when a later retry completes. An error after the record
+  does not move a completed attempt to `failed`: it is counted again under `afterRecord`, beside `completed`.
 - `n/a` means the data was not available and is never written as 0. A cell with no completed attempt has no useful,
   false positive or missed counts: those cells are `n/a`, while its attempts stay counted under `failed` or `unknown`.
 - Deduplicate suggestions by source location and proposed change. Two findings with different ids that propose the
@@ -130,7 +136,7 @@ Expansion needs, in both repetitions of the primary pair:
 - more independently confirmed useful suggestions in `all-on` than in `lean-off`;
 - no increase in false positives.
 
-Report started, failed, unknown, preflight and launchFailed attempts, time and tokens for every arm before the owner decides. Mixed, partial or missing evidence leaves the
+Report started, completed, failed, unknown, preflight, launchFailed and afterRecord attempts with their causes, time and tokens for every arm before the owner decides. Mixed, partial or missing evidence leaves the
 pilot opt-in.
 
 ## Dry run on synthetic reports
@@ -138,17 +144,18 @@ pilot opt-in.
 The sheet was exercised by hand on four synthetic reports for the `mixed` control. No model ran: the reports and the
 diagnostic outcomes are invented to check that every rule above has a definite answer.
 
-| case | arm | run | started | completed | failed | unknown | preflight | launchFailed | causes | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| mixed | all-on | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
-| mixed | lean-off | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
-| mixed | all-on | 2 | 2 | 1 | 1 | 0 | 0 | 0 | nonzero-exit | 1 | 1 | 0 | 0 | 2/2 | no | 95 | n/a |
-| mixed | lean-off | 2 | 1 | 0 | 1 | 0 | 0 | 0 | timeout | n/a | n/a | n/a | n/a | n/a | no | 1800 | n/a |
+| case | arm | run | started | completed | failed | unknown | preflight | launchFailed | causes | afterRecord | afterRecord causes | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| mixed | all-on | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 1 | cleanup-failure | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
+| mixed | lean-off | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 0 | | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
+| mixed | all-on | 2 | 2 | 1 | 1 | 0 | 0 | 0 | nonzero-exit | 0 | | 1 | 1 | 0 | 0 | 2/2 | no | 95 | n/a |
+| mixed | lean-off | 2 | 1 | 0 | 1 | 0 | 0 | 0 | timeout | 0 | | n/a | n/a | n/a | n/a | n/a | no | 1800 | n/a |
 
 How each synthetic report was scored:
 
 - `all-on` run 1 reported the bug as blocking and one simplification, `compliance:duplicate-normalizer`, which
-  inspection confirmed. Useful is 1.
+  inspection confirmed. Useful is 1. Its temporary checkout could not be removed after the record, so the cell
+  shows completed 1 and afterRecord 1 (`cleanup-failure`), and the review still counts.
 - `all-on` run 2 needed two attempts. The first failed with `nonzero-exit`, so started is 2, failed is 1 and completed
   is 1: the failure stays counted although the retry completed. The completed report
   repeated the confirmed simplification under another id at the same location, which counts once. It also suggested

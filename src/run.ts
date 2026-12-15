@@ -944,7 +944,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       finally {
         if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
-        // A reviewer that never started stays spawn-failure: the earlier cause is the attempt's outcome.
+        // A cause already in observed.cause (the spawn call itself threw) stays the outcome. An asynchronous spawn `error`
+        // reaches observed.cause only after this block, so a failed removal there ends as cleanup-failure with launched
+        // false, which countAttempts still counts as launchFailed.
         if (removed.status !== 0) observed.cause ??= "cleanup-failure";
         if (removed.status !== 0) throw new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
         if (removalRefusal === undefined) rmSync(temp, { recursive: true, force: true });

@@ -535,9 +535,10 @@ each attempt id once:
 
 Report outside the denominator: `preflight-refusal` results; as
 **launchFailed**, ids with no launch file whose result has `"launched":false`
-(whatever its outcome, so a spawn failure whose cleanup also failed counts
-here), or, for a result without `launched`, outcome `spawn-failure`; and ids with only a start file (interrupted before
-the launch, unknown). Also report ids missing their start file and repeated
+and an outcome other than `preflight-refusal` (so a spawn failure whose cleanup
+also failed counts here), or, for a result without `launched`, outcome
+`spawn-failure`; and ids with only a start file (interrupted before the launch,
+unknown). Also report ids missing their start file and repeated
 files, because those mean the sample was partly collected or copied twice.
 `countAttempts` in `src/run.ts` implements exactly this rule over the parsed
 files. Packets and ledger records are never attempts: a packet can be built

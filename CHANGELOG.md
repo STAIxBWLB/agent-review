@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.29.0
+
+Reviews can count their attempts and failures, keep user-level Codex
+integrations out of the reviewer, and optionally receive changed-line
+definition hints from a local alean.
+
 - `arev run --lean` now accepts v1 hints from native alean versions `0.4.0 <= X.Y.Z < 1.0.0`, restoring hints with alean 0.5.0 (#260).
 - `arev run --lean` optionally gives reviewers packet unit numbers and head line ranges from local alean 0.4.0. Reviews continue if hints are unavailable (#244).
 - The lean review evaluation scores the first completed report per cell and counts every retry in diagnostics and costs. A regression test isolates the effect of rule selection on packet identity (#254).

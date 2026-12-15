@@ -81,6 +81,11 @@ function fields(value: unknown, keys: string[]): value is Record<string, unknown
 }
 
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
+function supportedEngine(engine: unknown): boolean {
+  return typeof engine === "string" && /^native 0\.(?:[4-9]|[1-9]\d+)\.(?:0|[1-9]\d*)$/.test(engine);
+}
+
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 type GitRead = (args: string[], limit: number) => Promise<Buffer | undefined>;
 
@@ -90,7 +95,7 @@ async function decodeHints(raw: Buffer, root: string, { head, mergeBase }: Revie
   const facts: unknown = JSON.parse(source);
   if (!fields(facts, ["kind", "v", "status", "root", "head", "base", "query", "floor", "engine", "skipped", "symbols"]) ||
       facts.kind !== "lean.facts" || facts.v !== 1 || facts.status !== "known" || facts.root !== root ||
-      facts.head !== head || facts.base !== mergeBase || facts.floor !== true || facts.engine !== "native 0.4.0" ||
+      facts.head !== head || facts.base !== mergeBase || facts.floor !== true || !supportedEngine(facts.engine) ||
       !fields(facts.query, ["verb", "arg", "scope"]) || facts.query.verb !== "pr-context" ||
       facts.query.arg !== mergeBase || facts.query.scope !== "changed-lines" ||
       !fields(facts.skipped, SKIPS) || !Object.values(facts.skipped).every(count) ||

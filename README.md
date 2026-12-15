@@ -456,8 +456,11 @@ The record's `call` is the outcome the runner observed: it records only after
 the reviewer exits 0 within the timeout with a report it can read, so a run
 record always has `call.ok` true and ignores the reviewer's own `call` field.
 Codex waits for the run-scoped server and pre-approves only its four review
-tools. Its global approval policy and read-only sandbox still apply. A
-server startup failure stops the Codex run.
+tools. It ignores the user `config.toml` and turns off hooks, plugins, apps
+and memories, so no user-level integration starts. It carries only the
+user's top-level `model_reasoning_effort` when that is a known effort word.
+It runs read-only with `approval_policy="never"`. A server startup failure
+stops the Codex run.
 
 Claude starts in plan mode with user plugins and hooks disabled and the
 scoped MCP config supplied explicitly. The four run tools are marked

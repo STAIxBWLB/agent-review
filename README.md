@@ -259,7 +259,7 @@ default model and provider, unless the caller gives
 `arev run --host pi --model ID`; the ID takes letters, digits, dots, colons,
 slashes, `@`, dashes and underscores, with no spaces. Other hosts refuse
 `--model`, and arev never picks Pi without `--host pi`.
-The command reads no repository and writes no ledger.
+The command writes no ledger. Without `--worktree` it reads no repository.
 
 `arev host --worktree` is an opt-in preview from inside the repository. It
 uses the same executable lookup as `arev run`: relative `PATH` entries resolve
@@ -268,7 +268,8 @@ counted (`executable worktree only`). It also shows each host's reporting path:
 `mcp` when `arev` is on `PATH`, `missing arev for mcp` for Claude and Codex
 without it, and `printed report` for Pi. Kimi without `arev` prints its report
 only when it has no MCP config flag and is refused otherwise, which the preview
-labels unknown. It picks from the same hosts the runner picks from, so a chosen
+labels unknown, and Kimi with `arev` is `mcp or printed report (unknown)`.
+It picks from the same hosts the runner picks from, so a chosen
 host whose prerequisite is missing is not replaced: the preview says the run
 would be refused for it, gives the next step and exits 1. It starts no
 reviewer and no probe and writes nothing, so it lists what it did not test as
@@ -276,22 +277,12 @@ reviewer and no probe and writes nothing, so it lists what it did not test as
 review completes. The default output, without `--worktree`, is unchanged.
 Availability comes from arev alone: no hub, roster or provider is consulted.
 
-When `arev run` fails after it started the reviewer, it prints
-`arev run: failure cause: <cause>` before the refusal, with one of
-`spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`,
-`unsupported-output`, `withheld-output`, `invalid-report`, `changed-checkout`,
-`cleanup-failure` or `unknown`. arev names only what it observed itself, so a
-reviewer's own login or quota text is `unknown` or `nonzero-exit`.
-`nonzero-exit` is a numeric exit code, and an exit by a signal arev did not
-send is `unknown`. `invalid-report` is a JSON report refused against this run's
-packet before anything is written. A failure while recording it, or while
-importing a printed brief, is `unknown`. A cleanup
-failure after the review was recorded keeps the record and says so. A run never
-retries, switches an explicitly chosen host or remembers a failure.
-
 `--json` prints `host`, `model`, `reason`, `considered` and, when no host can
 run, `next` with the same instruction the lines carry. When no host can run it
-exits nonzero either way.
+exits nonzero either way. With `--worktree` the JSON adds a `preview` object:
+`started: "none"`, `hosts` (each host's `executable` and `reporting`),
+`unknown`, and `run: "refused"` when the chosen host would be refused. In that
+case `next` is also printed and the command exits 1.
 
 ## Library core
 
@@ -461,6 +452,19 @@ use the caller's working directory and the environment keys listed in
 and environment key names used by the shared server.
 
 ## Running a review
+
+When `arev run` fails after the reviewer process started, it prints
+`arev run: failure cause: <cause>` before the refusal, with one of
+`spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`,
+`unsupported-output`, `withheld-output`, `invalid-report`, `changed-checkout`,
+`cleanup-failure` or `unknown`. arev names only what it observed itself, so a
+reviewer's own login or quota text is `unknown` or `nonzero-exit`.
+`nonzero-exit` is a numeric exit code, and an exit by a signal arev did not
+send is `unknown`. `invalid-report` is a JSON report refused against this run's
+packet before anything is written. A failure while recording it, or while
+importing a printed brief, is `unknown`. A cleanup
+failure after the review was recorded keeps the record and says so. A run never
+retries, switches an explicitly chosen host or remembers a failure.
 
 Pass `--expect-base OID` and `--expect-head OID` to pin the commits the run
 reviews. Each flag accepts a full 40-character Git commit ID. With `--pr N`

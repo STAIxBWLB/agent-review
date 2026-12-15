@@ -14,7 +14,7 @@ test("selects a host by rotation, skipping the implementer and an unavailable ho
   // 448 % 3 = 1, so the rotation starts at codex: the implementer, skipped, then kimi - which is only reached past the
   // first host because the implementer was the first.
   expect(chooseHost(448, "codex", all, HOST_ORDER)).toMatchObject({ host: "kimi", reason: "implementer skip" });
-  // 453 % 3 = 0: claude first, the implementer, so codex follows it.
+  // 450 % 3 = 0: claude first, the implementer, so codex follows it.
   expect(chooseHost(450, "claude", all, HOST_ORDER)).toMatchObject({ host: "codex", reason: "implementer skip" });
   expect(chooseHost(449, "codex", all, HOST_ORDER)).toEqual({ host: "kimi", reason: "rotation", considered: [] });
   expect(chooseHost(449, "codex", new Set(["claude", "codex"]), HOST_ORDER)).toEqual({

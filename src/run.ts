@@ -427,7 +427,7 @@ export type RunFailureCause = typeof RUN_FAILURE_CAUSES[number];
 
 function runReviewer(
   executable: string, host: string, args: string[], launch: string, out: string, prompt: string, timeout: number,
-  pathEnv: string, homes: NodeJS.ProcessEnv,
+  pathEnv: string, homes: NodeJS.ProcessEnv, onSpawned: () => void = () => {},
 ) {
   const env = reviewerEnv(pathEnv, homes);
   const stdout = openSync(join(out, STDOUT_FILE), "wx", 0o600);
@@ -439,6 +439,8 @@ function runReviewer(
     let child: ReturnType<typeof spawn>;
     try { child = spawn(executable, args, { cwd: launch, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (error) { closeSync(stdout); closeSync(stderr); reject(error); return; }
+    // From here a reviewer process was started; a later 'error' event is still that start failing (spawn-failure).
+    onSpawned();
     let reason: string | undefined;
     let cause: RunFailureCause | undefined;
     let total = 0;
@@ -738,10 +740,15 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
-      started = true;
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
         host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
-        options.timeout, pathEnv, reviewerHomes).catch((error: unknown) => { cause = "spawn-failure"; throw error; });
+        options.timeout, pathEnv, reviewerHomes, () => { started = true; }).catch((error: unknown) => {
+        // spawn() itself threw: the start was attempted and failed. A synchronous throw before it (the output files,
+        // the arguments) never reaches here, so it prints no cause, as for any refusal before the start.
+        started = true;
+        cause = "spawn-failure";
+        throw error;
+      });
     } finally {
       try {
         try { screening = screenReviewerFiles(out); }

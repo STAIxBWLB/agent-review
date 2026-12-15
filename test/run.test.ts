@@ -26,7 +26,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -118,6 +118,9 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       // The probe is its own invocation, so what it received is written here rather than at the reviewer's later step.
       writeFileSync(${JSON.stringify(probeHomesFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
         .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
+      // Kimi's probe runs after arev checked --out and before it opens the reviewer files: taking one makes that
+      // open fail before any reviewer starts.
+      if (mode === "help-blocks-output") writeFileSync(out + "/reviewer.stdout", "");
       console.log("fixture help: --plan");
       process.exit(0);
     }
@@ -1850,4 +1853,13 @@ test("arev host --worktree names the host arev run picks and refuses when arev i
   expect(run.stderr).toContain("The arev executable is unavailable for reviewer MCP");
   expect(json.host).toBe("codex");
   expect(starts()).toBe(0);
+});
+
+test("a failure before the reviewer process starts prints no cause (#241 AC4)", () => {
+  const { cli, dir, home, out, starts } = reviewer("help-blocks-output", "# Review\n", "kimi");
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(causeOf(result.stderr)).toBeUndefined();
+  expect(starts()).toBe(0);
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });

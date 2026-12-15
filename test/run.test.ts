@@ -26,7 +26,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -321,6 +321,19 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       const find = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
         ? find(dir + "/" + entry.name) : entry.name === "ledger.jsonl" ? [dir + "/" + entry.name] : []);
       for (const ledger of find(${JSON.stringify(repo.home)} + "/review")) chmodSync(ledger, 0o200);
+    }
+    if (mode === "bad-packet-head") {
+      // Issue #247: the right packet id, with a packet subject head naming another commit.
+      writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet: { ...packet, subject: { ...packet.subject, head: "f".repeat(40) } },
+        reviewer, coverage, call, verdict: "approved", findings: [] }, null, 2));
+      process.exit(0);
+    }
+    if (mode === "bad-packet-ref") {
+      // Issue #247: a staged report whose packet reference has no id and names another head.
+      const { id: _dropped, ...rest } = packet;
+      writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet: { ...rest, subject: { ...packet.subject, head: "f".repeat(40) } },
+        reviewer, coverage, call, verdict: "approved", findings: [] }, null, 2));
+      process.exit(0);
     }
     if (mode === "mismatch") {
       writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
@@ -2129,4 +2142,30 @@ test("a spawn failure stays outside the started denominator even when cleanup al
   expect(result.outcome).toBe("spawn-failure");
   expect(countAttempts([{ v: 1, attempt, stage: "start", at: "2026-12-15T00:00:00.000Z" }, { ...result, stage: "result" }]))
     .toMatchObject({ attempts: 1, started: 0, launchFailed: 1 });
+});
+
+test("a JSON report with a malformed packet reference is refused by the run's packet check as invalid-report (#247)", () => {
+  const { cli, dir, home, out, head } = reviewer("bad-packet-ref");
+  const before = readLedger(dir, { home }).filter(event => event.type === "record").length;
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  const packetId = (JSON.parse(readFileSync(join(out, "packet.json"), "utf8")) as { id: string }).id;
+  expect(result.stderr.split("\n")).toEqual([
+    "arev run: failure cause: invalid-report",
+    `arev: the report's packet id is not the packet for head ${head} (${packetId})`,
+    `  → inspect ${join(out, "report.json")} and rerun arev run with a fresh output directory`,
+    "",
+  ]);
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
+});
+
+test("a JSON report with the right packet id but another subject head is refused as invalid-report (#247)", () => {
+  const { cli, dir, home, out, head } = reviewer("bad-packet-head");
+  const before = readLedger(dir, { home }).filter(event => event.type === "record").length;
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  const lines = result.stderr.split("\n");
+  expect(lines[0]).toBe("arev run: failure cause: invalid-report");
+  expect(lines[1]).toBe(`arev: the report's packet subject head is not ${head}`);
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
 });

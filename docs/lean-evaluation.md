@@ -59,7 +59,7 @@ any review, check both of these across the arms of the case:
 - `git diff --binary S H'` is byte-identical;
 - the packet's reviewable path list (`units[].path` in `packet.json`) is the same.
 
-If either differs, stop the case: do not run it. "The same code diff" in AC3 means this check, not the same commit ids.
+If either differs, or an arm's run refuses on a base or head mismatch, stop the case: do not run or score it. "The same code diff" in AC3 means this check, not the same commit ids.
 The packets may then differ only in the subject commit ids, hence the packet id, and in the lean rule entry, which is
 present in `all-on` and absent elsewhere. Record `S`, `H'`, every rule hash and the packet id for each arm.
 
@@ -107,8 +107,8 @@ One row per case, arm and run. Counts are per report after deduplication.
 | new blocking misses | missed defects that `lean-off` found in the same case and run pair |
 | coverage | units reviewed / units in the packet, from the record |
 | leaked content | any secret or excluded content in the report (yes/no) |
-| time | elapsed seconds from the diagnostic result |
-| tokens | tokens reported by the host, or `n/a` |
+| time | elapsed seconds summed over every attempt in the cell, from the diagnostic results |
+| tokens | tokens summed over every attempt in the cell, or `n/a` when any attempt lacks reported usage |
 
 Rules:
 
@@ -157,7 +157,7 @@ How each synthetic report was scored:
   inspection confirmed. Useful is 1. Its temporary checkout could not be removed after the record, so the cell
   shows completed 1 and afterRecord 1 (`cleanup-failure`), and the review still counts.
 - `all-on` run 2 needed two attempts. The first failed with `nonzero-exit`, so started is 2, failed is 1 and completed
-  is 1: the failure stays counted although the retry completed. The completed report
+  is 1: the failure stays counted although the retry completed. Its time, 95, is the sum of both attempts (30 + 65). The completed report
   repeated the confirmed simplification under another id at the same location, which counts once. It also suggested
   removing the necessary guard, which counts as one false positive.
 - `lean-off` run 2 timed out once: failed is 1 with cause `timeout`. Its quality cells are `n/a`, not 0.

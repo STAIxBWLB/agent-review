@@ -309,58 +309,42 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
     throw new PacketUsageError(`arev does not know the host ${echoIdentity(unknown)}: --hosts and --unavailable take ${KNOWN_HOSTS.join(", ")}.`);
   }
 
-  if (values.worktree) return previewCommand(cwd, Number(pr), implementer, order, unavailable, values.json === true);
-  const available = availableHosts(unavailable, process.env.PATH ?? "", order);
+  // `--worktree` (issue #241 AC2) answers from the runner's own lookup in this worktree, with each host's executable and
+  // reporting path. It starts no reviewer and no probe and writes nothing, so what it cannot test is listed as unknown,
+  // and it never says a review completed or will complete. Without it the output is byte-identical to before.
+  const pathValue = process.env.PATH ?? "";
+  const preview = values.worktree ? previewHosts(cwd, repositoryRoot(cwd), pathValue, order) : undefined;
+  const available = preview === undefined ? availableHosts(unavailable, pathValue, order)
+    : new Set([...preview.available].filter(host => !unavailable.has(host)));
   const choice = chooseHost(Number(pr), implementer, available, order);
   const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
   const next = choice.host === undefined
-    ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable, then run arev host again`
+    ? preview === undefined
+      ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable, then run arev host again`
+      : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable, then run arev host --worktree again`
     : undefined;
+  const untested = [...PREVIEW_UNKNOWN];
 
   if (values.json) {
-    console.log(JSON.stringify({ ...choice, ...(model === undefined ? {} : { model }), ...(next === undefined ? {} : { next }) }, null, 2));
+    console.log(JSON.stringify({ ...choice, ...(model === undefined ? {} : { model }), ...(next === undefined ? {} : { next }),
+      ...(preview === undefined ? {} : { preview: { started: "none", hosts: preview.hosts, unknown: untested } }) }, null, 2));
   } else {
     console.log(`host: ${choice.host ?? "none"}`);
     if (model !== undefined) console.log(`model: ${model}`);
     console.log(`reason: ${choice.reason}`);
     for (const item of choice.considered) console.log(`  ${item.host}: ${item.skipped}`);
+    if (preview !== undefined) {
+      console.log("preview: worktree-aware, no reviewer started");
+      for (const host of order) {
+        const entry = preview.hosts[host]!;
+        console.log(`  ${host}: executable ${entry.executable}${entry.reporting === undefined ? "" : `, reporting ${entry.reporting}`}`);
+      }
+      console.log(`unknown: ${untested.join(", ")}`);
+    }
     if (next !== undefined) console.log(`next: ${next}`);
   }
   return choice.host === undefined ? EXIT.fail : EXIT.ok;
 }
 
-/**
- * `arev host --worktree` (issue #241 AC2): the default choice computed from the runner's own lookup in this worktree,
- * with each host's executable and reporting path. It starts no reviewer and no probe and writes nothing, so what it
- * cannot test is listed as unknown, and it never says a review completed or will complete.
- */
-function previewCommand(cwd: string, pr: number, implementer: string, order: readonly string[], unavailable: ReadonlySet<string>, json: boolean): number {
-  const root = repositoryRoot(cwd);
-  const preview = previewHosts(cwd, root, process.env.PATH ?? "", order);
-  const available = new Set([...preview.available].filter(host => !unavailable.has(host)));
-  const choice = chooseHost(pr, implementer, available, order);
-  const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
-  const next = choice.host === undefined
-    ? `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable, then run arev host --worktree again`
-    : undefined;
-  const unknown = [...PREVIEW_UNKNOWN];
-  if (json) {
-    console.log(JSON.stringify({ ...choice, ...(model === undefined ? {} : { model }), ...(next === undefined ? {} : { next }),
-      preview: { started: "none", hosts: preview.hosts, unknown } }, null, 2));
-  } else {
-    console.log(`host: ${choice.host ?? "none"}`);
-    if (model !== undefined) console.log(`model: ${model}`);
-    console.log(`reason: ${choice.reason}`);
-    for (const item of choice.considered) console.log(`  ${item.host}: ${item.skipped}`);
-    console.log("preview: worktree-aware, no reviewer started");
-    for (const host of order) {
-      const entry = preview.hosts[host]!;
-      console.log(`  ${host}: executable ${entry.executable}${entry.reporting === undefined ? "" : `, reporting ${entry.reporting}`}`);
-    }
-    console.log(`unknown: ${unknown.join(", ")}`);
-    if (next !== undefined) console.log(`next: ${next}`);
-  }
-  return choice.host === undefined ? EXIT.fail : EXIT.ok;
-}

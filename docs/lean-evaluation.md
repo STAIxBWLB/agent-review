@@ -48,20 +48,29 @@ and head `H`:
    - `lean-off` and `all-off`: add the same rule file with no mapping line.
      The unmapped file is inert: it is not a rule and not a review unit (#243 AC1 test).
 3. On top of `S`, apply `case.patch` as the arm's head commit `H'` (`git apply --index case.patch`, then commit).
-4. Give each arm its own clone and point its origin default branch at `S`, so `arev run` without `--pr` takes `S` as
-   the base: `git update-ref refs/remotes/origin/HEAD S` (and the same for `origin/main` when it exists). Check out
-   `H'`. Then run `arev run --expect-base S --expect-head H'`. The pins only assert the base and head arev derived,
-   so the run refuses if the origin ref was not moved.
+4. Give each arm its own clone. Set `S` and `ARM_HEAD` to the full commit IDs of its setup and head (`H'`).
+   Point the clone's origin default branch at `S` with `git update-ref refs/remotes/origin/HEAD "$S"`
+   (and do the same for `origin/main` when it exists). Check out `H'`. The pins below verify the commits
+   that arev derives from the origin default branch and the checkout.
 
 The arms' base trees then differ in exactly one `.gitattributes` line, and their heads apply the identical patch. Before
 any review, check both of these across the arms of the case:
 
-- `git diff --binary S H'` is byte-identical;
+- `git diff --binary "$S" "$ARM_HEAD"` is byte-identical;
 - the packet's reviewable path list (`units[].path` in `packet.json`) is the same.
 
 If either differs, or an arm's run refuses on a base or head mismatch, stop the case: do not run or score it. "The same code diff" in AC3 means this check, not the same commit ids.
 The packets may then differ only in the subject commit ids, hence the packet id, and in the lean rule entry, which is
 present in `all-on` and absent elsewhere. Record `S`, `H'`, every rule hash and the packet id for each arm.
+
+Before the evaluation, set `ID` to the implementer's identity and `HOST` to the reviewer host. Keep both
+fixed for every arm, run and retry. For each case, arm and run, export a fresh `AGENTHUB_HOME` and set
+`DIR` to a fresh private diagnostic directory (mode 0700) outside the worktree. Reuse that directory
+for all attempts in the same cell.
+
+```sh
+arev run --implementer "$ID" --host "$HOST" --expect-base "$S" --expect-head "$ARM_HEAD" --diagnostic "$DIR"
+```
 
 For each run, record:
 
@@ -72,13 +81,12 @@ For each run, record:
 
 Hold these fixed across arms:
 
-- the host, model and launch settings (`arev run --host` with the same configuration);
+- the model and launch settings;
 - the prior-round context (none: every run is a first round on its head);
 - the timeout and review budget.
 
 Keep each run independent:
 
-- give each arm and run its own `AGENTHUB_HOME`, so no ledger, round or record is shared;
 - run with user plugins and hooks off: `arev run` already isolates Claude, Codex, Kimi and Pi, so do not add any;
 - counterbalance arm order across cases, so no arm always runs first;
 - plan two runs per arm and case.
@@ -87,37 +95,32 @@ The adjudicators who score findings see each report with the arm, rule list and 
 
 ## Scoring sheet
 
-One row per case, arm and run. Counts are per report after deduplication.
+Use one row per case, arm and run. Count findings per report after deduplication.
 
 | field | definition |
 |---|---|
 | case, arm, run | identifiers; the arm column is hidden from adjudicators until scoring is final |
-| started | `countAttempts` `started`: attempts with a confirmed reviewer launch, retries included |
-| completed | `countAttempts` `completed`: started attempts whose record call returned (approval or request for changes) |
-| failed | `countAttempts` `failed`: started attempts with a known failure cause |
-| unknown | `countAttempts` `unknown`: started attempts with no result or the cause `unknown` |
-| preflight | `countAttempts` `preflight`: attempts refused before a launch, outside `started` |
-| launchFailed | `countAttempts` `launchFailed`: attempts whose reviewer could not be started, outside `started` |
-| causes | the cause of each failed attempt, in order, from its result file (`RUN_FAILURE_CAUSES` values) |
-| afterRecord | `countAttempts` `afterRecordErrors`: completed attempts whose cleanup or output failed after the record |
-| afterRecord causes | each such attempt's `afterRecord` cause, in order |
+| diagnostics | every field returned by `countAttempts` for the cell, with each attempt's outcome and any `afterRecord` cause in attempt order |
 | useful | suggestions confirmed by inspection to keep behavior with less code or fewer dependencies |
 | false positives | findings that are wrong, unsupported, or against a documented exception or necessary guard |
 | missed defects | reference defects the report does not report as blocking |
 | new blocking misses | missed defects that `lean-off` found in the same case and run pair |
 | coverage | units reviewed / units in the packet, from the record |
 | leaked content | any secret or excluded content in the report (yes/no) |
-| time | elapsed seconds summed over every attempt in the cell, from the diagnostic results |
+| time | elapsed seconds summed over every attempt in the cell, or `n/a` if any elapsed time is missing |
 | tokens | tokens summed over every attempt in the cell, or `n/a` when any attempt lacks reported usage |
 
 Rules:
 
-- Run every attempt with `arev run --diagnostic DIR`, using one `DIR` per case, arm and run, and fill the attempt
-  columns from `countAttempts` (#242) over that directory. The counts are per attempt, so `started` = `completed` +
-  `failed` + `unknown`, and a failed attempt stays counted when a later retry completes. An error after the record
-  does not move a completed attempt to `failed`: it is counted again under `afterRecord`, beside `completed`.
-- `n/a` means the data was not available and is never written as 0. A cell with no completed attempt has no useful,
-  false positive or missed counts: those cells are `n/a`, while its attempts stay counted under `failed` or `unknown`.
+- Pass all parsed observations from the cell's `DIR` to [`countAttempts`](../src/run.ts) once. Its
+  `AttemptCounts` type defines the fields. See [Counting run attempts](../README.md#counting-run-attempts)
+  for their interpretation. Retain collection diagnostics such as `incomplete`, `missingStart` and
+  `duplicates`. Read causes from the result files and mark missing outcomes as `n/a`.
+- Check `started = completed + failed + unknown`. Keep earlier failures when a retry completes. A cleanup or
+  output error after recording leaves the attempt in `completed` and also counts in `afterRecordErrors`.
+  Keep its `afterRecord` cause.
+- Use `n/a` for unavailable data. If no attempt completed, retain the diagnostics and mark report-based
+  measures `n/a`. A new blocking miss requires a comparable `lean-off` report.
 - Deduplicate suggestions by source location and proposed change. Two findings with different ids that propose the
   same change at the same place count once.
 - A suggestion counts as useful only after inspection confirms equivalent behavior with less code or fewer
@@ -136,31 +139,29 @@ Expansion needs, in both repetitions of the primary pair:
 - more independently confirmed useful suggestions in `all-on` than in `lean-off`;
 - no increase in false positives.
 
-Report started, completed, failed, unknown, preflight, launchFailed and afterRecord attempts with their causes, time and tokens for every arm before the owner decides. Mixed, partial or missing evidence leaves the
-pilot opt-in.
+Before the owner decides, report the full scoring sheet for every cell, including diagnostics with causes,
+time and tokens. Mixed, partial or missing evidence leaves the pilot opt-in.
 
 ## Dry run on synthetic reports
 
-The sheet was exercised by hand on four synthetic reports for the `mixed` control. No model ran: the reports and the
-diagnostic outcomes are invented to check that every rule above has a definite answer.
+The four cells below use synthetic outcomes for the `mixed` control. No model ran. Only this hand-worked example
+abbreviates the diagnostics. Every omitted `AttemptCounts` field is zero.
 
-| case | arm | run | started | completed | failed | unknown | preflight | launchFailed | causes | afterRecord | afterRecord causes | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| mixed | all-on | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 1 | cleanup-failure | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
-| mixed | lean-off | 1 | 1 | 1 | 0 | 0 | 0 | 0 | | 0 | | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
-| mixed | all-on | 2 | 2 | 1 | 1 | 0 | 0 | 0 | nonzero-exit | 0 | | 1 | 1 | 0 | 0 | 2/2 | no | 95 | n/a |
-| mixed | lean-off | 2 | 1 | 0 | 1 | 0 | 0 | 0 | timeout | 0 | | n/a | n/a | n/a | n/a | n/a | no | 1800 | n/a |
+| arm | run | diagnostics | useful | false positives | missed defects | new blocking misses | coverage | leaked | time | tokens |
+|---|---|---|---|---|---|---|---|---|---|---|
+| all-on | 1 | attempts=1, started=1, completed=1, afterRecordErrors=1 (recorded, afterRecord=cleanup-failure) | 1 | 0 | 0 | 0 | 2/2 | no | 41 | n/a |
+| lean-off | 1 | attempts=1, started=1, completed=1 (recorded) | 0 | 0 | 0 | 0 | 2/2 | no | 37 | n/a |
+| all-on | 2 | attempts=2, started=2, failed=1, completed=1 (nonzero-exit then recorded) | 1 | 1 | 0 | n/a | 2/2 | no | 95 | n/a |
+| lean-off | 2 | attempts=1, started=1, failed=1 (timeout) | n/a | n/a | n/a | n/a | n/a | n/a | 1800 | n/a |
 
 How each synthetic report was scored:
 
 - `all-on` run 1 reported the bug as blocking and one simplification, `compliance:duplicate-normalizer`, which
-  inspection confirmed. Useful is 1. Its temporary checkout could not be removed after the record, so the cell
-  shows completed 1 and afterRecord 1 (`cleanup-failure`), and the review still counts.
-- `all-on` run 2 needed two attempts. The first failed with `nonzero-exit`, so started is 2, failed is 1 and completed
-  is 1: the failure stays counted although the retry completed. Its time, 95, is the sum of both attempts (30 + 65). The completed report
+  inspection confirmed. The review still counts despite the failure to remove the temporary checkout after recording.
+- `all-on` run 2 took 95 seconds across the failed attempt and its retry (30 + 65). The completed report
   repeated the confirmed simplification under another id at the same location, which counts once. It also suggested
   removing the necessary guard, which counts as one false positive.
-- `lean-off` run 2 timed out once: failed is 1 with cause `timeout`. Its quality cells are `n/a`, not 0.
+- `lean-off` run 2 timed out. Without that report, run 2 has no comparison for new blocking misses.
 
 Outcome: run 2 of the primary pair has no comparable `lean-off` result, and `all-on` added a false positive. The
 evidence is mixed and missing, so the decision rule leaves the pilot opt-in. A complete sample would need run 2

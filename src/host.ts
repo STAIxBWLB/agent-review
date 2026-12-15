@@ -13,13 +13,12 @@
  */
 import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
-import { secretShaped } from "./ledger.ts";
+import { comparablePath, secretShaped } from "./ledger.ts";
 import { PacketUsageError } from "./packet.ts";
-import { insideWorktree } from "./packet-cli.ts";
 import { PR_NUMBER } from "./record.ts";
 import { repositoryRoot } from "./review-git.ts";
 
@@ -148,7 +147,12 @@ export function availableHosts(unavailable: ReadonlySet<string>, pathEnv: string
  */
 export function runnerExecutables(cwd: string, root: string, pathValue: string, hosts: readonly string[] = KNOWN_HOSTS):
   { pathEnv: string; executables: Map<string, string> } {
-  const outside = (path: string) => !insideWorktree(root, path);
+  // The same comparison as packet-cli's insideWorktree, which a core module may not import.
+  const base = comparablePath(root);
+  const outside = (path: string) => {
+    const candidate = comparablePath(path);
+    return candidate !== base && !candidate.startsWith(base + sep);
+  };
   const pathEnv = pathValue.split(delimiter).filter(Boolean).map(path => resolve(cwd, path)).filter(outside).join(delimiter);
   const executables = new Map<string, string>();
   for (const host of hosts) {

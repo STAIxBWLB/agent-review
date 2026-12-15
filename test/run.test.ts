@@ -9,7 +9,7 @@ import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
 import { mainCheckout, repositoryRoot } from "../src/review-git.ts";
-import { RUN_FAILURE_CAUSES, countAttempts, reviewerPrompt, type DiagnosticObservation } from "../src/run.ts";
+import { RUN_FAILURE_CAUSES, countAttempts, diagnosticResult, reviewerPrompt, type DiagnosticObservation } from "../src/run.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
 const scratch: string[] = [];
@@ -26,7 +26,7 @@ function hostGit(): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = []) {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -314,6 +314,12 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       process.exit(0);
     }
 
+    if (mode === "ledger-unreadable") {
+      // The report is valid; the ledger it would be appended to can no longer be read, so recording fails (#242).
+      const find = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
+        ? find(dir + "/" + entry.name) : entry.name === "ledger.jsonl" ? [dir + "/" + entry.name] : []);
+      for (const ledger of find(${JSON.stringify(repo.home)} + "/review")) chmodSync(ledger, 0o200);
+    }
     if (mode === "mismatch") {
       writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
         verdict: "approved", findings: [{ id: "bugs:run-new", term: "bugs", severity: "blocking",
@@ -2033,10 +2039,12 @@ test("an interrupted run leaves no result and counts as unknown inside the denom
       GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: dir },
     stdout: "ignore", stderr: "ignore" });
   const deadline = Date.now() + 20_000;
-  while (!readdirSync(directory).some(name => name.endsWith(".launch.json")) && Date.now() < deadline) await Bun.sleep(50);
+  // Wait for the reviewer's own pid as well, so the detached reviewer is always reaped before the sandbox goes.
+  while ((!readdirSync(directory).some(name => name.endsWith(".launch.json")) || !existsSync(join(sandbox, "reviewer-pid")))
+    && Date.now() < deadline) await Bun.sleep(50);
   child.kill("SIGKILL");
   await child.exited;
-  try { process.kill(Number(readFileSync(join(sandbox, "reviewer-pid"), "utf8")), "SIGKILL"); } catch { /* already gone */ }
+  process.kill(Number(readFileSync(join(sandbox, "reviewer-pid"), "utf8")), "SIGKILL");
   const files = diagnostics(directory);
   expect(files.map(item => item.stage).sort()).toEqual(["launch", "start"]);
   expect(countAttempts(files)).toMatchObject({ attempts: 1, started: 1, unknown: 1, completed: 0, failed: 0 });
@@ -2066,4 +2074,31 @@ test("the counting rule: started is the denominator, each attempt counts once, a
     launchFailed: 1, incomplete: 1, missingStart: 1, duplicates: 2, afterRecordErrors: 1 });
   expect(countAttempts([])).toEqual({ attempts: 0, started: 0, completed: 0, failed: 0, unknown: 0, preflight: 0,
     launchFailed: 0, incomplete: 0, missingStart: 0, duplicates: 0, afterRecordErrors: 0 });
+});
+
+test("a valid report whose recording fails is recording-error, not recorded, with one launch and no record (#242)", () => {
+  const { cli, dir, home, out, sandbox, starts } = reviewer("ledger-unreadable");
+  const directory = privateDir(sandbox);
+  const ledger = ledgerPath(dir, { home });
+  try {
+    const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory);
+    expect(result.status).toBe(1);
+    expect(causeOf(result.stderr)).toBe("recording-error");
+    expect(resultOf(directory)).toEqual([expect.objectContaining({ outcome: "recording-error", recorded: false })]);
+    expect(resultOf(directory)[0]!.afterRecord).toBeUndefined();
+    expect(diagnostics(directory).filter(item => item.stage === "launch")).toHaveLength(1);
+    expect(starts()).toBe(1);
+  } finally {
+    chmodSync(ledger, 0o600);
+  }
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test("an error after the record with no cause of its own is kept as afterRecord unknown (#242)", () => {
+  // No fixture can make arev fail between the record call and its later ledger read without racing it, so the rule
+  // runCommand applies in its catch (a recorded run with no cause gets `unknown`) is pinned on the result it feeds.
+  const result = diagnosticResult("a".repeat(32), { host: "codex", started: true, recorded: "r", cause: "unknown", onLaunch: () => {} }, 5);
+  expect(result).toEqual({ v: 1, attempt: "a".repeat(32), host: "codex", outcome: "recorded", recorded: true, afterRecord: "unknown", elapsedMs: 5 });
+  const source = readFileSync(new URL("../src/run.ts", import.meta.url), "utf8");
+  expect(source).toContain('if (observed.recorded !== undefined && observed.cause === undefined) observed.cause = "unknown";');
 });

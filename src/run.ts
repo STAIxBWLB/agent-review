@@ -677,7 +677,7 @@ function openDiagnostic(root: string, directory: string) {
   };
 }
 
-function diagnosticResult(attempt: string, observed: RunObservation, elapsedMs: number): Omit<DiagnosticObservation, "stage"> {
+export function diagnosticResult(attempt: string, observed: RunObservation, elapsedMs: number): Omit<DiagnosticObservation, "stage"> {
   const recorded = observed.recorded !== undefined;
   const outcome: AttemptOutcome = recorded ? "recorded" : observed.started ? observed.cause ?? "unknown" : "preflight-refusal";
   return { v: 1, attempt, host: observed.host !== undefined && KNOWN_HOSTS.includes(observed.host) ? observed.host : "unknown",
@@ -1055,6 +1055,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     }
     return EXIT.ok;
   } catch (error) {
+    // A failure after the record with no cause of its own (reading the ledger again, the round signal) is still an
+    // error after the record: it is kept beside the recorded outcome as `unknown`, never dropped (#242).
+    if (observed.recorded !== undefined && observed.cause === undefined) observed.cause = "unknown";
     if (observed.started) {
       // The cause is printed beside the unchanged refusal text. A failure after the record keeps that review: the
       // host completed its call, and nothing about it is stored or retried.

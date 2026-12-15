@@ -564,7 +564,10 @@ For optional navigation hints, add `--lean` to a local or PR run, for example
 `arev run --pr 7 --implementer dev --lean`. Omit it to restore the usual
 prompt and skip the lookup entirely. The option requires an installed
 `alean` with the `native 0.4.0` engine outside the source and reviewer
-worktrees. After pin, stop and host checks, arev skips the lookup for
+worktrees. If the Claude Code plugin launcher is on `PATH`, arev checks
+the native executable in the alean data directory or later on `PATH` and
+links only that executable into a private home for the lookup.
+After pin, stop and host checks, arev skips the lookup for
 packets with any exclusion or no supported regular head file (Rust,
 TypeScript, JavaScript, Python or Go).
 Otherwise it asks once for definitions spanning changed lines between the

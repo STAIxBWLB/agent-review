@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { memoryGitArgv, memoryGitEnv } from "@staix/agent-mem/platform";
 import { frame, safeCopyText } from "./frame.ts";
@@ -7,6 +7,7 @@ import { hostExecutable } from "./host.ts";
 import { secretShaped, stringsIn } from "./ledger.ts";
 import { insideWorktree } from "./packet-cli.ts";
 import type { ReviewPacket } from "./packet.ts";
+import { reviewEnv } from "./review-git.ts";
 
 const STREAM_BYTES = 256 * 1024;
 const SECTION_BYTES = 4096;
@@ -152,9 +153,25 @@ async function lookup(root: string, packet: ReviewPacket, executable: string, cw
   return await decodeHints(raw, root, packet.subject, files, git) ?? unavailable("invalid or incompatible response");
 }
 
+// The 0.4.0 plugin launcher looks for another alean under the data home, then on PATH.
+// Expose just that executable in the private home, never the caller's home or search path.
+function linkNative(cwd: string, launcher: string, path: string, outside: (path: string) => boolean,
+  { HOME, XDG_DATA_HOME }: Readonly<NodeJS.ProcessEnv>) {
+  const data = XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME
+    : HOME && isAbsolute(HOME) ? join(HOME, ".local", "share") : undefined;
+  const bin = data && join(data, "alean", "bin");
+  const search = bin && !bin.includes(delimiter) && outside(bin) ? bin + delimiter + path : path;
+  const launcherDir = dirname(realpathSync(launcher));
+  const native = hostExecutable("alean", search, target => outside(target) && dirname(target) !== launcherDir);
+  if (!native) return;
+  const privateBin = join(cwd, ".local", "share", "alean", "bin");
+  mkdirSync(privateBin, { recursive: true, mode: 0o700 });
+  symlinkSync(native, join(privateBin, "alean"));
+}
+
 /** Run-only context. Caller cancellation must escape the optional-provider fallback. */
 export async function leanHints(root: string, checkout: string, packet: ReviewPacket, pathEnv: string,
-  main = root): Promise<Hints | { cancelled: number }> {
+  main = root, caller = reviewEnv()): Promise<Hints | { cancelled: number }> {
   if (packet.profile !== "code" || packet.subject.kind !== "range" || packet.excluded.length) {
     return unavailable("ineligible packet");
   }
@@ -170,9 +187,11 @@ export async function leanHints(root: string, checkout: string, packet: ReviewPa
     const trees = [root, main, checkout].map(tree => resolve(tree));
     const outside = (path: string) => isAbsolute(path) && trees.every(tree =>
       path !== tree && !path.startsWith(tree + sep) && !insideWorktree(tree, path));
-    const executable = hostExecutable("alean", pathEnv.split(delimiter).filter(outside).join(delimiter), outside);
+    const search = pathEnv.split(delimiter).filter(outside).join(delimiter);
+    const executable = hostExecutable("alean", search, outside);
     if (!executable) return unavailable("no safe executable");
     cwd = mkdtempSync(join(dirname(checkout), "lean-"));
+    linkNative(cwd, executable, search, outside, caller);
     const result = await lookup(root, packet, executable, cwd, controller.signal)
       .catch(() => unavailable("cannot run or decode response"));
     if (cancelled) return { cancelled };

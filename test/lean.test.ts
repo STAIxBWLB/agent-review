@@ -45,10 +45,10 @@ echo "$@" >> "${calls}"
 echo "privateStderr" >&2
 /bin/cat "${payload}"`);
   symlinkSync(target, launcher);
-  const lookup = async (raw: string | Buffer = JSON.stringify(facts), pathEnv = bin) => {
+  const lookup = async (raw: string | Buffer = JSON.stringify(facts), pathEnv = bin, dataHome?: string) => {
     writeFileSync(payload, raw);
     const result = await inReviewSession({ cwd: dir, env: { ...process.env, AGENTHUB_HOME: home } },
-      () => leanHints(dir, checkout, packet, pathEnv));
+      () => leanHints(dir, checkout, packet, pathEnv, root, { HOME: home, XDG_DATA_HOME: dataHome }));
     if ("cancelled" in result) throw new Error("unexpected cancellation");
     for (const raw of [secret, "privateSymbol", "privateStderr", "b.ts", root, home]) {
       expect(result.section + result.status).not.toContain(raw);
@@ -101,6 +101,47 @@ test("alean uses the launcher spelling, private environment and pinned blobs, ne
       if (before[key] === undefined) delete process.env[key];
       else process.env[key] = before[key];
     }
+  }
+});
+
+test("the plugin launcher reaches only the validated native alean through its private home", async () => {
+  const { home, bin, calls, target, lookup, root, checkout } = setup();
+  const plugin = join(home, "plugin", "bin"), marker = join(home, "plugin-starts");
+  mkdirSync(plugin, { recursive: true });
+  // Model the plugin's data-directory lookup. Only the launcher itself is on PATH in the first two cases.
+  writeFileSync(join(plugin, "alean"), `#!/bin/sh
+echo "$0" >> "${marker}"
+test "$HOME" != "${home}" && test -z "$XDG_DATA_HOME" && test "$PATH" = /usr/bin:/bin || exit 4
+native="$HOME/.local/share/alean/bin/alean"
+test -x "$native" || exit 3
+exec "$native" "$@"`, { mode: 0o755 });
+  const native = (data: string, source: string) => {
+    const dir = join(data, "alean", "bin");
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(source, join(dir, "alean"));
+  };
+  const xdg = join(home, "custom data");
+  native(xdg, target);
+  native(join(home, ".local", "share"), target);
+  for (const [data, path] of [[xdg, plugin], ["relative", plugin], [join(home, "absent"), plugin + ":" + bin]] as const) {
+    const hints = await lookup(undefined, path, data);
+    expect(hints.status).toBe("available");
+    expect(hints.section).toContain("unit 2 lines 1-2");
+    const env = readFileSync(calls, "utf8").split("\n");
+    expect(env[0]).toEndWith("/.local/share/alean/bin/alean");
+    expect(existsSync(env[0]!)).toBe(false);
+    rmSync(calls);
+  }
+  expect(readFileSync(marker, "utf8").trim().split("\n")).toEqual(Array(3).fill(join(plugin, "alean")));
+  for (const tree of [root, checkout]) {
+    native(tree, target);
+    expect((await lookup(undefined, plugin, tree)).status).toStartWith("unavailable");
+    const unsafe = join(tree, "planted");
+    writeFileSync(unsafe, `#!/bin/sh\necho ran > "${calls}"`, { mode: 0o755 });
+    const alias = join(home, "alias-" + (tree === root ? "source" : "checkout"));
+    native(alias, unsafe);
+    expect((await lookup(undefined, plugin, alias)).status).toStartWith("unavailable");
+    expect(existsSync(calls)).toBe(false);
   }
 });
 

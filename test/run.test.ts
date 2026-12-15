@@ -2219,7 +2219,7 @@ test("an asynchronous spawn failure writes launched false and counts as launchFa
 
 // Keep .env at the base so the eligible run really has no exclusions.
 function leanReviewer(subject: "eligible" | "excluded" | "no-source" = "eligible", host = "codex", mcp = false) {
-  const f = reviewer(mcp ? "mcp" : "json", "# Review\n", host, "", {}, [], subject);
+  const f = reviewer(mcp ? "mcp" : "json", "# Review\n", host, "", { XDG_DATA_HOME: "" }, [], subject);
   const calls = join(f.sandbox, "lean-calls"), alean = join(f.bin, "alean");
   const facts = { v: 1, kind: "lean.facts", status: "known", root: realpathSync(f.dir), head: f.head, base: f.base,
     query: { verb: "pr-context", arg: f.base, scope: "changed-lines" }, floor: true, engine: "native 0.4.0",
@@ -2278,6 +2278,13 @@ test("core alone never invokes alean even with a provider on PATH and an eligibl
 
 test("alean runs once for eligible PR and local ranges and gives MCP and printed reports the same hints", () => {
   const codex = leanReviewer("eligible", "codex", true);
+  // The plugin launcher alone is on PATH. Its installed binary lives in the caller's data directory.
+  const installed = join(codex.userHome, ".local", "share", "alean", "bin");
+  mkdirSync(installed, { recursive: true });
+  renameSync(codex.alean, join(installed, "alean"));
+  writeFileSync(codex.alean, `#!/bin/sh
+test "$HOME" != "${codex.userHome}" || exit 4
+exec "$HOME/.local/share/alean/bin/alean" "$@"`, { mode: 0o755 });
   const pi = leanReviewer("eligible", "pi");
   for (const f of [codex, pi]) {
     const result = f.run("--lean", ...(f === codex ? ["--pr", "7"] : []));
@@ -2292,8 +2299,10 @@ test("alean runs once for eligible PR and local ranges and gives MCP and printed
   expect(pi.hints()).toEqual(codex.hints());
 }, 15_000);
 
-test("alean on and rollback match off for packet bytes, core coverage, records, gate decisions and event counts", () => {
+test("alean on and rollback match off for packet bytes, core coverage, records, stored decisions and gate results", () => {
   const f = leanReviewer();
+  const decision = { v: 1, type: "decision", at: "2026-01-01T00:00:00.000Z", pr: 7, as: "narrow", rationale: "Limit the review to this change." } as const;
+  appendEvent(f.dir, decision, { home: f.home });
   function review(arm: "off" | "on" | "rollback") {
     const before = readLedger(f.dir, { home: f.home }).length;
     const diag = privateDir(f.sandbox, arm + "-diagnostic");
@@ -2306,15 +2315,18 @@ test("alean on and rollback match off for packet bytes, core coverage, records, 
     renameSync(f.out, join(f.sandbox, arm));
     const gate = gateReport(f.dir, { home: f.home, head: f.head, pr: 7 });
     expect(gate.ok).toBe(true);
-    const decision = f.cli("gate", "--head", f.head, "--pr", "7", "--json");
-    expect(decision.status, decision.stderr).toBe(0);
-    const events = readLedger(f.dir, { home: f.home }).slice(before);
+    const gateCli = f.cli("gate", "--head", f.head, "--pr", "7", "--json");
+    expect(gateCli.status, gateCli.stderr).toBe(0);
+    const ledger = readLedger(f.dir, { home: f.home });
+    const decisions = ledger.filter(event => event.type === "decision");
+    expect(decisions).toEqual([decision]);
+    const events = ledger.slice(before);
     expect(events.map(event => event.type)).toEqual(["packet", "record", "gate"]);
     const record = events.find(event => event.type === "record")!.record;
     expect(record.packet.id).toBe(JSON.parse(packet.toString()).id);
     const counts = countAttempts(diagnostics(diag));
     expect(counts).toMatchObject({ attempts: 1, started: 1, completed: 1 });
-    return { packet, gate, counts, coverage: coverageState(record, events), decision: JSON.parse(decision.stdout),
+    return { packet, gate, counts, decisions, coverage: coverageState(record, ledger), gateCli: JSON.parse(gateCli.stdout),
       events: events.map(({ at, ...event }) => event) };
   }
   const off = review("off");
@@ -2347,7 +2359,7 @@ echo "$$ $!" > "${pids}"
 wait`);
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "../bin/arev.js"), "run", "--host", "codex",
     "--implementer", "qwen", "--lean", "--out", f.out], { cwd: f.dir, env: {
-      PATH: `${f.bin}:/usr/bin:/bin`, HOME: f.userHome, AGENTHUB_HOME: f.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      PATH: `${f.bin}:/usr/bin:/bin`, HOME: f.userHome, XDG_DATA_HOME: "", AGENTHUB_HOME: f.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     stdout: "ignore", stderr: "ignore" });
   try {
     const deadline = Date.now() + 10_000;

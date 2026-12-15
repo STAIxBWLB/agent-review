@@ -637,6 +637,8 @@ export interface DiagnosticObservation {
   outcome?: AttemptOutcome;
   recorded?: boolean;
   afterRecord?: RunFailureCause;
+  /** Whether the reviewer's `spawn` event fired, apart from the outcome (issue #249). Absent in older results. */
+  launched?: boolean;
   elapsedMs?: number;
 }
 
@@ -681,7 +683,8 @@ export function diagnosticResult(attempt: string, observed: RunObservation, elap
   const recorded = observed.recorded !== undefined;
   const outcome: AttemptOutcome = recorded ? "recorded" : observed.started ? observed.cause ?? "unknown" : "preflight-refusal";
   return { v: 1, attempt, host: observed.host !== undefined && KNOWN_HOSTS.includes(observed.host) ? observed.host : "unknown",
-    outcome, recorded, ...(recorded && observed.cause !== undefined ? { afterRecord: observed.cause } : {}), elapsedMs };
+    outcome, recorded, ...(recorded && observed.cause !== undefined ? { afterRecord: observed.cause } : {}),
+    launched: observed.launched === true, elapsedMs };
 }
 
 /** The counts of an instrumented sample (issue #242), from its diagnostic files. */
@@ -731,10 +734,12 @@ export function countAttempts(observations: readonly DiagnosticObservation[]): A
     const result = stages.get("result");
     if (!stages.has("start")) counts.missingStart++;
     if (result?.outcome === "preflight-refusal") { counts.preflight++; continue; }
-    // A result past the launch proves one even when its launch file is missing; a spawn failure never launched.
-    const launched = stages.has("launch") || (result?.outcome !== undefined && result.outcome !== "spawn-failure");
+    // The result's own launch flag decides when it has one (issue #249): a spawn failure whose cleanup also failed carries
+    // cleanup-failure as its outcome but never launched. An older result without the flag falls back to its outcome.
+    const launched = stages.has("launch") || (result?.launched !== undefined ? result.launched
+      : result?.outcome !== undefined && result.outcome !== "spawn-failure");
     if (!launched) {
-      if (result?.outcome === "spawn-failure") counts.launchFailed++;
+      if (result?.outcome === "spawn-failure" || result?.launched === false) counts.launchFailed++;
       else counts.incomplete++;
       continue;
     }
@@ -752,6 +757,8 @@ export function countAttempts(observations: readonly DiagnosticObservation[]): A
 interface RunObservation {
   host?: string;
   started: boolean;
+  /** The OS confirmed the reviewer process: its `spawn` event fired (issue #249). */
+  launched?: boolean;
   cause?: RunFailureCause;
   recorded?: string;
   onLaunch: () => void;
@@ -896,7 +903,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
         host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
-        options.timeout, pathEnv, reviewerHomes, () => { observed.started = true; }, () => observed.onLaunch()).catch((error: unknown) => {
+        options.timeout, pathEnv, reviewerHomes, () => { observed.started = true; }, () => { observed.launched = true; observed.onLaunch(); }).catch((error: unknown) => {
         // spawn() itself threw: the start was attempted and failed. A synchronous throw before it (the output files,
         // the arguments) never reaches here, so it prints no cause, as for any refusal before the start.
         observed.started = true;

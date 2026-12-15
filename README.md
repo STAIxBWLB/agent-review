@@ -78,6 +78,37 @@ spelling is matched the way the packet matches it, so a folded or backslashed
 spelling counts too, and the output counts it as `withheld as denied` instead of
 echoing it.
 
+#### Optional lean review rule
+
+[`docs/examples/lean-review.md`](https://github.com/STAIxBWLB/agent-review/blob/main/docs/examples/lean-review.md)
+is an example scoped rule. It asks the reviewer whether a change duplicates existing code, adds a dependency it does
+not need, or adds an abstraction beyond the requested behavior. Each such suggestion is reported as a `compliance`
+advisory with a location, a replacement and the behavior to preserve. The questions follow the
+[alean review vocabulary](https://github.com/STAIxBWLB/agent-lean/blob/ba7ab039f1bff42651c820fbe512cadf1f2bf7ae/plugin/skills/review/SKILL.md).
+arev never runs alean and needs nothing extra.
+
+To adopt it, copy the file into your repository, for example as `docs/lean-review.md`. Then map it in
+`.gitattributes`:
+
+```gitattributes
+src/** arev-review-rules=docs/lean-review.md
+```
+
+Commit both files to your base branch. A rule applies from the merge base, so a pull request that adds the mapping or
+edits the rule does not review itself under it.
+
+Some limits apply:
+
+- If a path already has a rule, add the checklist to that rule instead. A second `arev-review-rules` value on the same
+  path displaces the first.
+- The root `REVIEW.md` and `AGENTS.md` count toward the limit of eight rule files.
+- Each rule is shown up to 32,000 bytes.
+- Your advisory cap, including zero, and the gate stay as they are.
+
+To remove it, delete the mapping line and the file on the base branch. arev does not install this rule in any
+repository, including this one. [`docs/lean-evaluation.md`](https://github.com/STAIxBWLB/agent-review/blob/main/docs/lean-evaluation.md)
+is the protocol for measuring whether it helps.
+
 `arev packet --pr N --out DIR` includes a framed `contract.md` with the PR title,
 body, and referenced issue bodies. A reviewer can read this file without
 GitHub access. A `#N` inside Markdown code is not a reference. A reference

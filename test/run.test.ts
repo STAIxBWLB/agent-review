@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
@@ -9,7 +9,7 @@ import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
 import { mainCheckout, repositoryRoot } from "../src/review-git.ts";
-import { RUN_FAILURE_CAUSES, reviewerPrompt } from "../src/run.ts";
+import { RUN_FAILURE_CAUSES, countAttempts, reviewerPrompt, type DiagnosticObservation } from "../src/run.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
 const scratch: string[] = [];
@@ -125,6 +125,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       process.exit(0);
     }
     appendFileSync(${JSON.stringify(startsFile)}, host + "\\n");
+    writeFileSync(${JSON.stringify(join(sandbox, "reviewer-pid"))}, String(process.pid));
     // Pi takes no --add-dir: it finds the checkout in the prompt it reads on stdin.
     // Pi in --mode json prints events: a tool result, then each answer as an assistant message_end naming its model.
     if (host === "pi") {
@@ -1862,4 +1863,207 @@ test("a failure before the reviewer process starts prints no cause (#241 AC4)", 
   expect(causeOf(result.stderr)).toBeUndefined();
   expect(starts()).toBe(0);
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+});
+
+// Issue #242: the opt-in per-attempt diagnostic.
+function diagnostics(directory: string): DiagnosticObservation[] {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory).sort().map(name => JSON.parse(readFileSync(join(directory, name), "utf8")) as DiagnosticObservation);
+}
+function privateDir(sandbox: string, name = "diag"): string {
+  const directory = join(sandbox, name);
+  mkdirSync(directory, { mode: 0o700 });
+  return directory;
+}
+const resultOf = (directory: string) => diagnostics(directory).filter(item => item.stage === "result");
+
+test("without --diagnostic arev run writes no diagnostic file anywhere (#242 AC5)", () => {
+  const { cli, out, sandbox } = reviewer("json");
+  const before = readdirSync(sandbox).sort();
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).not.toContain("diagnostic");
+  const walk = (path: string): string[] => lstatSync(path).isDirectory() ? readdirSync(path).flatMap(name => walk(join(path, name))) : [path];
+  expect(walk(sandbox).filter(path => /\.(start|launch|result)\.json$/.test(path))).toEqual([]);
+  expect(readdirSync(sandbox).filter(name => !before.includes(name)).sort()).toEqual(
+    ["out", "reviewer-argv.json", "reviewer-cwd", "reviewer-env.json", "reviewer-homes.json", "reviewer-pid", "reviewer-starts"]);
+});
+
+const attemptCases = [
+  ["json", "codex", [], "recorded", true, undefined],
+  ["failed", "codex", [], "nonzero-exit", false, undefined],
+  ["timeout", "codex", ["--timeout", "0.03"], "timeout", false, undefined],
+  ["invalid", "codex", [], "unknown", false, undefined],
+  ["mismatch", "codex", [], "invalid-report", false, undefined],
+  ["dirty", "codex", [], "changed-checkout", false, undefined],
+  ["removal-fails", "kimi", [], "recorded", true, "cleanup-failure"],
+  ["removal-and-review-fail", "kimi", [], "nonzero-exit", false, undefined],
+] as const;
+
+test.each(attemptCases)("a %s attempt on %s writes one result: %s (#242 AC1)", (mode, host, extra, outcome, recorded, afterRecord) => {
+  const { cli, dir, home, out, sandbox, starts, git } = reviewer(mode, "# Review\n", host);
+  const directory = privateDir(sandbox);
+  try {
+    const result = cli("run", "--host", host, "--implementer", "qwen", "--out", out, "--diagnostic", directory, ...extra);
+    expect(result.status).toBe(mode === "json" ? 0 : 1);
+    const files = diagnostics(directory);
+    expect(files.map(item => item.stage as string)).toEqual(["launch", "result", "start"].filter(stage =>
+      files.some(item => item.stage === stage)));
+    expect(new Set(files.map(item => item.attempt)).size).toBe(1);
+    expect(resultOf(directory)).toEqual([{ v: 1, stage: "result", attempt: files[0]!.attempt, host, outcome, recorded,
+      ...(afterRecord === undefined ? {} : { afterRecord }), elapsedMs: expect.any(Number) }]);
+    const records = readLedger(dir, { home }).filter(event => event.type === "record");
+    expect(records).toHaveLength(recorded ? 1 : 0);
+    expect(starts()).toBe(1);
+    const counts = countAttempts(files);
+    expect(counts).toMatchObject({ attempts: 1, started: 1, completed: recorded ? 1 : 0,
+      failed: !recorded && outcome !== "unknown" ? 1 : 0, unknown: outcome === "unknown" ? 1 : 0,
+      afterRecordErrors: afterRecord === undefined ? 0 : 1 });
+    for (const file of readdirSync(directory)) expect(statSync(join(directory, file)).mode & 0o777).toBe(0o600);
+  } finally {
+    if (mode === "dirty") {
+      const retained = git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!.at(-1)!.slice("worktree ".length);
+      git("worktree", "remove", "--force", retained);
+    }
+    for (const name of readdirSync(tmpdir()).filter(entry => entry.startsWith("arev-review-worktree-"))) {
+      try { chmodSync(join(tmpdir(), name, "kimi-home", "sessions", "nested"), 0o700); } catch { /* not this run's */ }
+    }
+  }
+});
+
+test("a missing executable and a preflight refusal stay outside the started denominator (#242 AC1)", () => {
+  const { cli, out, sandbox, starts } = reviewer("json");
+  const directory = privateDir(sandbox);
+  expect(cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out, "--diagnostic", directory).status).toBe(1);
+  expect(cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory).status).toBe(0);
+  rmSync(out, { recursive: true, force: true });
+  // The head already has a codex record: refused before any launch without --again.
+  expect(cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory).status).toBe(1);
+  const files = diagnostics(directory);
+  expect(resultOf(directory).map(item => [item.host, item.outcome])).toEqual(expect.arrayContaining([
+    ["unknown", "preflight-refusal"], ["codex", "recorded"], ["codex", "preflight-refusal"]]));
+  expect(files.filter(item => item.stage === "launch")).toHaveLength(1);
+  expect(countAttempts(files)).toMatchObject({ attempts: 3, started: 1, completed: 1, preflight: 2 });
+  expect(starts()).toBe(1);
+});
+
+test("approval and changes requested both complete, repeated identical attempts stay distinct, and a later gate changes nothing (#242 AC2)", () => {
+  for (const mode of ["json", "blocking"] as const) {
+    const { cli, out, sandbox } = reviewer(mode);
+    const directory = privateDir(sandbox);
+    for (const again of [[], ["--again"]]) {
+      rmSync(out, { recursive: true, force: true });
+      const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory, ...again);
+      expect(result.status, result.stderr).toBe(0);
+    }
+    const snapshot = readdirSync(directory).sort().map(name => readFileSync(join(directory, name), "utf8"));
+    expect(cli("gate", "--pr", "7").status).toBe(mode === "json" ? 0 : 1);
+    expect(readdirSync(directory).sort().map(name => readFileSync(join(directory, name), "utf8"))).toEqual(snapshot);
+    const results = resultOf(directory);
+    expect(results.map(item => item.outcome)).toEqual(["recorded", "recorded"]);
+    expect(new Set(results.map(item => item.attempt)).size).toBe(2);
+    expect(countAttempts(diagnostics(directory))).toMatchObject({ attempts: 2, started: 2, completed: 2 });
+  }
+});
+
+test("diagnostic bytes hold no path, repository, prompt, output or secret (#242 AC3)", () => {
+  const canary = "ghp_" + "q".repeat(36);
+  const { cli, dir, out, sandbox, userHome } = reviewer("secret-stdout", "# Review\n", "codex", "", {}, [`TOKEN=${canary}`]);
+  const directory = privateDir(sandbox);
+  cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory);
+  const bytes = readdirSync(directory).map(name => readFileSync(join(directory, name), "utf8")).join("");
+  expect(bytes.length).toBeGreaterThan(0);
+  for (const forbidden of [sandbox, dir, out, userHome, realpathSync(sandbox), "owner/repo", "github.com", "qwen",
+    "Contract fixture text", "Read the", "ghp_", canary, "fixture-model", "/"]) {
+    expect(bytes).not.toContain(forbidden);
+  }
+  for (const item of diagnostics(directory)) {
+    for (const key of Object.keys(item)) {
+      expect(["v", "attempt", "stage", "at", "host", "outcome", "recorded", "afterRecord", "elapsedMs"]).toContain(key);
+    }
+    expect(item.attempt).toMatch(/^[0-9a-f]{32}$/);
+  }
+});
+
+test("an unsafe --diagnostic destination is refused before any packet or reviewer work (#242 AC3)", () => {
+  const { cli, dir, home, out, sandbox, starts } = reviewer("json");
+  const open = join(sandbox, "open");
+  mkdirSync(open, { mode: 0o755 });
+  chmodSync(open, 0o755);
+  const file = join(sandbox, "file");
+  writeFileSync(file, "");
+  const link = join(sandbox, "link");
+  symlinkSync(privateDir(sandbox, "target"), link);
+  for (const [target, message] of [[join(dir, "diag"), "inside the source worktree"], [open, "is not private"],
+    [file, "is not a directory"], [link, "is not a directory"]] as const) {
+    const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", target);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(message);
+  }
+  expect(cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", "").status).toBe(2);
+  expect(existsSync(join(dir, "diag"))).toBe(false);
+  expect(readdirSync(join(sandbox, "target"))).toEqual([]);
+  expect(readLedger(dir, { home })).toEqual([]);
+  expect(starts()).toBe(0);
+});
+
+test("an unwritable destination warns and keeps the review result, its record and a single start (#242 AC4)", () => {
+  const { cli, dir, home, out, sandbox, starts } = reviewer("json");
+  const directory = privateDir(sandbox);
+  chmodSync(directory, 0o500);
+  try {
+    const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr.match(/run diagnostic could not be written/g)).toHaveLength(1);
+    expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(1);
+    expect(starts()).toBe(1);
+  } finally {
+    chmodSync(directory, 0o700);
+  }
+  expect(readdirSync(directory)).toEqual([]);
+});
+
+test("an interrupted run leaves no result and counts as unknown inside the denominator (#242 AC4)", async () => {
+  const { dir, home, out, sandbox, userHome } = reviewer("timeout");
+  const directory = privateDir(sandbox);
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../bin/arev.js"), "run", "--host", "codex",
+    "--implementer", "qwen", "--out", out, "--diagnostic", directory], { cwd: dir, env: { ...process.env,
+      PATH: `${join(sandbox, "bin")}:/usr/bin:/bin`, HOME: userHome, CODEX_HOME: "", CLAUDE_CONFIG_DIR: "",
+      KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "", AGENTHUB_HOME: home, GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: dir },
+    stdout: "ignore", stderr: "ignore" });
+  const deadline = Date.now() + 20_000;
+  while (!readdirSync(directory).some(name => name.endsWith(".launch.json")) && Date.now() < deadline) await Bun.sleep(50);
+  child.kill("SIGKILL");
+  await child.exited;
+  try { process.kill(Number(readFileSync(join(sandbox, "reviewer-pid"), "utf8")), "SIGKILL"); } catch { /* already gone */ }
+  const files = diagnostics(directory);
+  expect(files.map(item => item.stage).sort()).toEqual(["launch", "start"]);
+  expect(countAttempts(files)).toMatchObject({ attempts: 1, started: 1, unknown: 1, completed: 0, failed: 0 });
+});
+
+test("the counting rule: started is the denominator, each attempt counts once, and every gap is visible (#242 T1)", () => {
+  const at = "2026-12-15T00:00:00.000Z";
+  const start = (attempt: string): DiagnosticObservation => ({ v: 1, attempt, stage: "start", at });
+  const launch = (attempt: string): DiagnosticObservation => ({ v: 1, attempt, stage: "launch", at });
+  const result = (attempt: string, outcome: DiagnosticObservation["outcome"], extra: Partial<DiagnosticObservation> = {}): DiagnosticObservation =>
+    ({ v: 1, attempt, stage: "result", host: "codex", outcome, recorded: outcome === "recorded", elapsedMs: 1, ...extra });
+  const sample = [
+    start("a"), launch("a"), result("a", "recorded"),
+    start("b"), launch("b"), result("b", "recorded", { afterRecord: "cleanup-failure" }),
+    start("c"), result("c", "preflight-refusal", { host: "unknown" }),
+    start("d"), launch("d"), result("d", "timeout"),
+    start("e"), launch("e"), result("e", "nonzero-exit"),
+    start("f"), launch("f"),
+    start("g"),
+    start("h"), result("h", "spawn-failure"),
+    launch("i"), result("i", "invalid-report"),
+    start("j"), launch("j"), result("j", "unknown"),
+    // The same observation read twice, from a copied sample.
+    start("a"), result("a", "recorded"),
+  ];
+  expect(countAttempts(sample)).toEqual({ attempts: 10, started: 7, completed: 2, failed: 3, unknown: 2, preflight: 1,
+    launchFailed: 1, incomplete: 1, missingStart: 1, duplicates: 2, afterRecordErrors: 1 });
+  expect(countAttempts([])).toEqual({ attempts: 0, started: 0, completed: 0, failed: 0, unknown: 0, preflight: 0,
+    launchFailed: 0, incomplete: 0, missingStart: 0, duplicates: 0, afterRecordErrors: 0 });
 });

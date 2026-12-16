@@ -934,7 +934,8 @@ test("#273 other patches replace literal rename and copy sources before hashing 
   const unrelated = ["token", "fixture123"].join("=");
   write(shortPath, "rename payload\n");
   write(copied, "copy payload\n");
-  write("manifest.txt", `${shortPath} ${copied} ${shortPath}\n.env1\n`);
+  write("REVIEW.md", `Read ./${shortPath} and ./${copied} before editing.\n`);
+  write("manifest.txt", `./${shortPath}\n${shortPath} ${copied} ${shortPath}\n.env1\n`);
   git("add", ".");
   git("commit", "-qm", "base");
   git("mv", shortPath, "renamed.txt");
@@ -942,6 +943,7 @@ test("#273 other patches replace literal rename and copy sources before hashing 
   write("manifest.txt", `renamed.txt other.txt\n.env1\n${unrelated}\n`);
   git("add", ".");
   const scoped = isolatedPacket(dir, { kind: "files", paths: ["manifest.txt"] });
+  expect(scoped.diff).toContain("-<withheld>\n");
   expect(scoped.diff).toContain("-<withheld> <withheld> <withheld>");
   git("commit", "-qm", "head");
   const out = join(home, "out");
@@ -950,11 +952,16 @@ test("#273 other patches replace literal rename and copy sources before hashing 
   const packet = JSON.parse(readFileSync(join(out, "packet.json"), "utf8"));
   expect(packet.excluded).toEqual([{ path: "other.txt", reason: "denied" }, { path: "renamed.txt", reason: "denied" }]);
   const patch = readFileSync(join(out, "diff.patch"), "utf8");
-  for (const text of [patch, readFileSync(join(out, "brief.md"), "utf8")]) {
+  const brief = readFileSync(join(out, "brief.md"), "utf8");
+  for (const text of [patch, brief]) {
+    expect(text).toContain("-<withheld>\n");
     expect(text).toContain("-<withheld> <withheld> <withheld>");
     expect(text).toContain("+renamed.txt other.txt");
     expect(text).toContain(".env1");
     expect(text).toContain(unrelated);
+  }
+  for (const text of [brief, readFileSync(join(out, "rules.md"), "utf8")]) {
+    expect(text).toContain("> Read <withheld> and <withheld> before editing.");
   }
   expect(packet.diffSha256).toBe(createHash("sha256").update(patch).digest("hex"));
   for (const file of filesUnder(home)) {
@@ -994,8 +1001,9 @@ test("#273 displayed rules withhold the source while their digests identify the 
 test("#273 short sources match whole paths without rewriting code or longer names", () => {
   const { dir, git, write } = fixture();
   const code = "const mode = process.env.NODE_ENV;";
-  const names = ".env.local docs/.env.sample sub/.env id_rsa.pub credentials.json user-credentials my_credentials 인증credentials";
-  const rule = `${code}\n${names}\nRead '.env', id_rsa and credentials.\n`;
+  const names = ".env.local docs/.env.sample sub/.env id_rsa.pub credentials.json user-credentials my_credentials 인증credentials"
+    + " config/.env config/./.env ../.env ./.env.local";
+  const rule = `${code}\n${names}\nRead '.env', id_rsa and credentials. Load './.env'.\n`;
   write("REVIEW.md", rule);
   write("AGENTS.md", rule);
   write(".env", "config\n");
@@ -1018,6 +1026,7 @@ test("#273 short sources match whole paths without rewriting code or longer name
     expect(text).toContain(code);
     expect(text).toContain(names);
     expect(text).toContain("Read '<withheld>', <withheld> and <withheld>.");
+    expect(text).toContain("Load '<withheld>'.");
   }
   expect(bundle.packet.diffSha256).toBe(createHash("sha256").update(bundle.diff).digest("hex"));
 });

@@ -84,7 +84,8 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
     if (event.type === "resolve" && pending !== undefined && event.head === pending.head
-      && (event.pr === undefined || event.pr === pr) && pending.settled.has(event.finding)) {
+      // A delegated resolution always names its thread. Only legacy entries can infer a PR from the head.
+      && (event.pr === pr || (event.pr === undefined && !event.delegation)) && pending.settled.has(event.finding)) {
       pending.settled.set(event.finding, event.as === "accepted" || event.as === "false_positive");
     }
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;

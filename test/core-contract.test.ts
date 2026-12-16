@@ -19,6 +19,56 @@ test("package.json coreContract matches the runtime export", () => {
   expect(manifest.coreContract).toBe(core.CORE_CONTRACT);
 });
 
+test("#283 a host detects the additive API, verifies one frozen request and recognizes its receipt", () => {
+  const [major, minor] = manifest.coreContract.split(".").map(Number);
+  expect(major === 3 && minor! >= 2 && core.CORE_CONTRACT === manifest.coreContract).toBe(true);
+  expect(typeof core.applyConductorAction).toBe("function");
+  expect(typeof core.conductorSnapshot).toBe("function");
+  const { dir, home, git, write } = fixture();
+  write("REVIEW.md", "Review the change.\n");
+  git("add", "REVIEW.md");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  write("item.ts", "export const item = 0;\n");
+  git("add", "item.ts");
+  git("commit", "-qm", "head");
+  const head = git("rev-parse", "HEAD").trim();
+  const previous = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = home;
+  try {
+    const bundle = core.buildPacket(dir, { kind: "range", base, head });
+    core.appendPacketEvent(dir, bundle, core.packetSettings(dir, bundle));
+    const finding = "bugs:contract";
+    const record = core.recordReview(dir, {
+      v: 1, packet: { id: bundle.packet.id, subject: { head } },
+      reviewer: { id: "claude", modelFamily: "anthropic", started: "self", implementer: "codex", sameFamilyFallback: false },
+      coverage: { reviewed: ["item.ts"], skipped: [] },
+      findings: [{ id: finding, term: "bugs", severity: "blocking", disposition: "open", origin: "introduced", text: "Check item." }],
+      verdict: "changes_requested", call: { ok: true },
+    }, { label: "fixture" });
+    const { project, revision, events } = core.conductorSnapshot(dir);
+    const action = { project, revision, head, pr: "none", kind: "resolve", record: record.id, finding,
+      as: "fixed", evidence: ["item.ts:1"] } as const satisfies core.ConductorAction;
+    const verify = (request: core.ConductorAction, digest: string): core.ConductorConfirmation | undefined => {
+      expect(Object.isFrozen(request)).toBe(true);
+      if (request.kind !== "resolve" || !Bun.deepEquals(request, action)) return;
+      expect(Object.isFrozen(request.evidence)).toBe(true);
+      return { actor: "fixture-peer", instruction: "fixture-ref", digest };
+    };
+    expect(() => core.applyConductorAction(dir, { ...action, evidence: ["other:2"] }, verify)).toThrow(core.Refusal);
+    expect(core.readLedger(dir)).toEqual(events);
+    const result: core.ConductorResult = core.applyConductorAction(dir, action, verify);
+    expect(result.status).toBe("applied");
+    expect(result.event).toMatchObject({ type: "resolve", by: "agent", actor: "fixture-peer", finding,
+      delegation: { instruction: "fixture-ref", record: record.id, project, revision } });
+    expect(core.applyConductorAction(dir, action, verify)).toEqual({ ...result, status: "already_applied" });
+    expect(core.readLedger(dir)).toEqual([...events, result.event]);
+  } finally {
+    if (previous === undefined) delete process.env.AGENTHUB_HOME;
+    else process.env.AGENTHUB_HOME = previous;
+  }
+});
+
 const SNAPSHOT = new URL("./fixtures/core-contract.json", import.meta.url);
 const FIXED_DATE = "2026-01-01T00:00:00+0000";
 

@@ -58,6 +58,17 @@ test("issue #231: the last text is the description, not a record that only repea
   expect(windowed[0].text).toContain("It's bugs:shared");
 });
 
+test("#283 a delegated no-PR resolution stays local while historical head-only resolutions replay", () => {
+  const event = record(1, ["bugs:shared"]);
+  const resolution = { v: 1, type: "resolve", at, head: head(1), finding: "bugs:shared", as: "fixed" } as const;
+  const local = { ...resolution, by: "agent", actor: "pilot", delegation: {
+    project: "a", instruction: "local", revision: "a".repeat(64), digest: "b".repeat(64), record: "c".repeat(64),
+  } } as const;
+  const replay = (last: LedgerEvent) => recurrences([{ project: "a", events: [event, last] }], 1);
+  expect(replay(local)).toHaveLength(1);
+  expect(replay(resolution)).toEqual([]);
+});
+
 test("a false_positive resolution removes that PR from the count", () => {
   const { write, run } = setup();
   const fp: LedgerEvent = { v: 1, type: "resolve", at, head: head(3), pr: 3, finding: "bugs:shared", as: "false_positive", rationale: "no" };

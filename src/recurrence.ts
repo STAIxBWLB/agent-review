@@ -40,7 +40,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     const described = new Map<string, RecordFinding>();
     for (const event of events) {
       if (event.type === "resolve") {
-        const pr = event.pr ?? prOfHead.get(event.head);
+        const pr = event.delegation ? event.pr : event.pr ?? prOfHead.get(event.head);
         const state = pr === undefined ? undefined : states.get(`${pr}\0${event.finding}`);
         if (state) state.disposition = event.as;
         continue;

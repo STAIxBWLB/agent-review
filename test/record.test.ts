@@ -132,6 +132,108 @@ test("#283 unconfirmed CLI actions cannot supply a conductor or delegation", () 
   expect(readLedger(repo, { home })).toEqual(before);
 });
 
+test("#283 malformed, ambiguous and unconfirmed requests leave the same snapshot", () => {
+  const { repo, home, snapshot, target, apply, seed } = conductorFixture();
+  const action = { ...target(), kind: "decide", as: "continue", rationale: "Retry after inspection" } as const;
+  const before = snapshot();
+  for (const change of [{ pr: undefined }, { pr: "none" }, { pr: 0 }, { record: null }, { head: NEXT },
+    { record: action.record.slice(0, 12) }, { project: "another" }, { as: "approve" }, { finding: "extra" },
+    { rationale: "" }, { rationale: "x".repeat(2049) }, { rationale: "sk-" + "x".repeat(30) },
+    { actor: "pilot" }, { person: true }, { instruction: "untrusted" }]) {
+    expect(() => apply({ ...action, ...change } as core.ConductorAction, "invalid")).toThrow(Refusal);
+  }
+  for (const actor of ["", "user", "person", "bad\nactor", "x".repeat(65)]) {
+    expect(() => apply(action, "bad-actor", actor)).toThrow(Refusal);
+  }
+  for (const instruction of ["", "pasted message", "sk-" + "x".repeat(30), "x".repeat(129)]) {
+    expect(() => apply(action, instruction)).toThrow(Refusal);
+  }
+  expect(() => core.applyConductorAction(repo, action,
+    () => ({ actor: "pilot", instruction: "i1", digest: "0".repeat(64) }), { home })).toThrow(Refusal);
+  expect(snapshot()).toEqual(before);
+  // A competing writer gets there after preview but before the locked recheck.
+  expect(() => core.applyConductorAction(repo, action, (_, digest) => {
+    seed(NEXT);
+    return { actor: "pilot", instruction: "i2", digest };
+  }, { home })).toThrow(/ledger changed/);
+  expect(() => apply({ ...action, revision: snapshot().revision }, "i3")).toThrow(/latest/);
+  expect(snapshot().events.map(event => event.type)).toEqual(["record", "record"]);
+});
+
+test("#283 an ambiguous instruction or modified request cannot consume a receipt", () => {
+  const { repo, home, target, snapshot, apply } = conductorFixture();
+  const action = { ...target(), kind: "resolve", as: "fixed", finding: "bugs:missing-frame", evidence: ["src/a.ts:8"] } as const;
+  const { event } = apply(action, "specific");
+  expect(() => apply({ ...action, evidence: ["different"] }, "specific")).toThrow(/Conflicting/);
+  expect(() => apply({ ...action, ...target() }, "specific")).toThrow(/Conflicting/);
+  expect(snapshot().events).toHaveLength(2);
+  // A synthetic legacy import with a duplicate receipt must not yield an arbitrary success.
+  appendEvent(repo, event, { home });
+  const before = snapshot();
+  expect(() => apply(action, "specific")).toThrow(/ambiguous/);
+  expect(snapshot()).toEqual(before);
+});
+
+test("#283 host resolutions share the evidence, issue, blocking and coverage checks", () => {
+  const { snapshot, target, apply } = conductorFixture();
+  const action = { ...target(), kind: "resolve", as: "accepted", finding: "bugs:missing-frame" } as const;
+  const before = snapshot();
+  for (const change of [{}, { rationale: " " }, { as: "fixed" }, { as: "false_positive", evidence: [] },
+    { as: "deferred" }, { as: "deferred", issue: "bad" }, { as: "deferred", issue: "#23" },
+    { as: "fixed", evidence: ["test"], issue: "#23" }, { as: "fixed", evidence: [""] },
+    { finding: "coverage:src/a.ts", rationale: "Already read" }, { finding: "coverage:src/b.ts", as: "fixed", evidence: ["test"] }]) {
+    expect(() => apply({ ...action, ...change } as core.ConductorAction, "invalid")).toThrow(Refusal);
+  }
+  expect(snapshot()).toEqual(before);
+  apply({ ...target(), kind: "decide", as: "narrow", rationale: "Track parser separately" }, "d1");
+  const deferred = apply({ ...action, ...target(), as: "deferred", issue: "#23" }, "r1");
+  expect(deferred.event).toMatchObject({ by: "agent", as: "deferred", issue: "#23" });
+  for (const as of ["false_positive", "fixed"] as const) {
+    const result = apply({ ...action, ...target(), as, evidence: ["src/a.ts:8"] }, as);
+    expect(result.event).toMatchObject({ as, evidence: ["src/a.ts:8"], actor: "pilot", by: "agent" });
+  }
+});
+
+test("#283 show distinguishes host, terminal and ordinary agent events and scopes delegated resolutions", () => {
+  const { repo, home, seed, target, apply, snapshot } = conductorFixture();
+  const at = "2026-01-01T00:00:00Z", id = "bugs:missing-frame";
+  appendEvent(repo, { v: 1, type: "decision", at, pr: PR, as: "continue", rationale: "Terminal decision" }, { home });
+  appendEvent(repo, { v: 1, type: "resolve", at, head: HEAD, pr: PR, finding: id, by: "agent", as: "fixed", evidence: ["src/a.ts:1"] }, { home });
+  appendEvent(repo, { v: 1, type: "resolve", at, head: HEAD, pr: PR, finding: id, by: "person", as: "accepted", rationale: "Terminal" }, { home });
+  apply({ ...target(), kind: "decide", as: "redesign", rationale: "Review the boundary" }, "d2");
+  const pin = target();
+  apply({ ...pin, kind: "resolve", as: "accepted", finding: "coverage:src/b.ts", rationale: "Reviewed separately" }, "r2");
+  const show = (...args: string[]) => run(repo, home, "show", "--pr", String(PR), "--head", HEAD, ...args);
+  const view = JSON.parse(show("--json").stdout);
+  expect(view.decisions).toMatchObject([{ by: "person" }, { by: "agent", actor: "pilot", instruction: "d2", pr: PR, record: pin.record }]);
+  expect(view.resolutions).toMatchObject([{ by: "agent" }, { by: "person" }, { by: "agent", actor: "pilot", instruction: "r2", record: pin.record }]);
+  const plain = show().stdout;
+  expect(plain).toContain("decision continue for PR 7 by person");
+  expect(plain).toContain("decision redesign for PR 7 by agent pilot");
+  expect(plain).toContain("fixed by agent at");
+  expect(plain).toContain("accepted by person at");
+  expect(plain).toContain("accepted by agent pilot");
+  seed(HEAD, PR, [finding({ text: "replacement" })]);
+  expect(ledgerEventsView(snapshot().events, HEAD, PR, { includeCoverage: true }).openBlocking).toContain("coverage:src/b.ts");
+});
+
+test("#283 a delegated action targets the selected record, including an explicit no-PR thread", () => {
+  const { seed, target, apply, snapshot } = conductorFixture();
+  const local = seed(HEAD, null);
+  const id = "bugs:missing-frame";
+  const action = { ...target(), pr: "none", kind: "resolve", as: "accepted", finding: id, record: local,
+    rationale: "Local review only" } as const;
+  apply(action, "local");
+  expect(ledgerEventsView(snapshot().events, HEAD, "none").openBlocking).toEqual([]);
+  expect(ledgerEventsView(snapshot().events, HEAD, PR).openBlocking).toEqual([id]);
+  const next = seed(NEXT, PR, [finding({ id: "bugs:other" })]);
+  expect(() => apply({ ...action, ...target(), head: NEXT, record: next }, "older-only")).toThrow(/does not report/);
+  apply({ ...action, ...target(), head: NEXT, record: next, finding: "bugs:other" }, "newest");
+  expect(ledgerEventsView(snapshot().events, NEXT, PR).openBlocking).toEqual([id]);
+  seed(NEXT, PR, [finding({ id: "bugs:other", text: "Replacement" })]);
+  expect(ledgerEventsView(snapshot().events, NEXT, PR).openBlocking).toContain("bugs:other");
+});
+
 test("a report is recorded against the ledger's packet, not the copy it carries", () => {
   const record = parseReviewRecord(reportFor(HEAD), options);
   expect(record.packet).toEqual(packetFor(HEAD));

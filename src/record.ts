@@ -7,6 +7,7 @@
  * here. `arev show` replays the ledger through the ported finding lifecycle (`src/findings.ts`), which is what carries
  * an unresolved blocking finding to later heads and settles it once an explicit disposition names it.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { types } from "node:util";
@@ -16,11 +17,18 @@ import { blocksApproval, findingTally, ledgerFindingsForHead, positionalFindingI
 import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
-import { decisionCommand, repeatedDecision } from "./review-rounds.ts";
-import { FINDING_CATEGORIES, MAX_REPORT_BYTES, Refusal, keepDescription, recordIncomplete, appendEvent, appendEventAt, canonicalJson, ledgerPath, lineShaped, readLedger, readLedgerSnapshotAt, recordId, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock, withLedgerLockAt, type FindingCategory, type LedgerEvent, type PacketBlock, type RecordFinding, type ReviewRecordV1, type RubricScore } from "./ledger.ts";
+import { decisionCommand, repeatedDecision, roundSignal } from "./review-rounds.ts";
+import {
+  FINDING_CATEGORIES, MAX_REPORT_BYTES, RESOLVE_DISPOSITIONS, REVIEW_DECISIONS, Refusal, keepDescription,
+  recordIncomplete, appendEvent, appendEventAt, canonicalJson, eventShaped, ledgerPath, lineShaped, readLedger,
+  readLedgerSnapshotAt, recordId, reviewHome, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock,
+  withLedgerLockAt, type Delegation, type FindingCategory, type LedgerEvent, type PacketBlock, type RecordFinding,
+  type ReviewDecision, type ReviewRecordV1, type RubricScore,
+} from "./ledger.ts";
 import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
-import { reviewGit } from "./review-git.ts";
-import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP } from "./review-md.ts";
+import { commitOid, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
+import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP, parseReviewMd } from "./review-md.ts";
+import { readRules } from "./rules.ts";
 
 export const COVERAGE_PREFIX = "coverage:";
 
@@ -39,7 +47,7 @@ export function coverageState(record: ReviewRecordV1, events: readonly LedgerEve
         if (finding.id.startsWith(COVERAGE_PREFIX)) authoredIds.add(finding.id);
       }
     } else if (event.type === "resolve" && event.as === "accepted" && event.head === head && event.pr === pr &&
-        !authoredIds.has(event.finding)) {
+        !authoredIds.has(event.finding) && (!event.delegation || event.delegation.record === recordId(record))) {
       acceptedById.set(event.finding, event);
     }
   }
@@ -451,6 +459,26 @@ export interface EvidenceState {
   status: "needs_evidence" | "evidence_attached" | Exclude<RecordFinding["disposition"], "open">;
 }
 
+interface Attribution {
+  by: "person" | "agent";
+  actor?: string;
+  instruction?: string;
+  record?: string | null;
+}
+
+function attribution(event: ActionEvent, by: Attribution["by"]): Attribution {
+  const { actor, delegation } = event;
+  return { by,
+    ...(typeof actor === "string" ? { actor: receiptActor.test(actor) ? shown(actor) : "<withheld>" } : {}),
+    ...(delegation ? {
+      instruction: typeof delegation.instruction === "string" && instructionRef.test(delegation.instruction)
+        ? shown(delegation.instruction) : "<withheld>",
+      record: delegation.record === null ? null : typeof delegation.record === "string" && PACKET_ID.test(delegation.record)
+        ? delegation.record : "<withheld>",
+    } : {}),
+  };
+}
+
 export interface ReviewView {
   head?: string;
   /** The review thread the view was scoped to, so a caller that passed `--pr N` reads which thread it got. */
@@ -467,7 +495,8 @@ export interface ReviewView {
   incomplete?: "no coverage";
   findings: (ReviewFinding & { kind?: string; text?: string; evidence?: string[]; issue?: string })[];
   evidenceStates?: EvidenceState[];
-  resolutions?: { findingId: string; head: string; as: "fixed" | "false_positive" | "accepted" | "deferred"; by: "person" | "agent"; issue?: string }[];
+  resolutions?: (Attribution & { findingId: string; head: string; as: ResolveOptions["as"]; issue?: string })[];
+  decisions?: (Attribution & { pr: number; head?: string; as: ReviewDecision })[];
   counts: ReviewFindingTally;
   openBlocking: string[];
 }
@@ -681,7 +710,10 @@ export function ledgerEventsView(
     ?? (lastPacket?.type === "packet" ? lastPacket.packet.subject.head : undefined);
   // The thread is the target head's own: the selector when the caller named one, else the only thread that head is
   // reviewed in, refused by name when a head carries two. Every selection below is scoped to it.
-  const thread = target === undefined ? selected ?? undefined : threadAtHead(events, target, pr);
+  // A stopped run has no packet at its new head. An explicit PR can still show the decision there.
+  const stoppedHead = typeof pr === "number" && events.some(event => event.type === "decision" &&
+    event.pr === pr && event.delegation?.record === null && event.head === target);
+  const thread = target === undefined || stoppedHead ? selected ?? undefined : threadAtHead(events, target, pr);
   const atTarget = (event: LedgerEvent): boolean => {
     const subject = subjectOf(event);
     return subject !== undefined && subject.head === target && threadOf(subject) === thread;
@@ -697,6 +729,7 @@ export function ledgerEventsView(
 
   const sets: ReviewFindingSet[] = [];
   const resolutions: NonNullable<ReviewView["resolutions"]> = [];
+  const decisions: NonNullable<ReviewView["decisions"]> = [];
   const latest = new Map<string, RecordFinding>(), shownRecord = new Map<string, RecordFinding>(), evidence = new Map<string, string[]>();
   const issues = new Map<string, string>();
   for (const [index, event] of events.entries()) {
@@ -711,14 +744,19 @@ export function ledgerEventsView(
         if (finding.evidence?.length) evidence.set(finding.id, [...finding.evidence]);
         else evidence.delete(finding.id);
       }
+    } else if (event.type === "decision" && thread !== undefined && event.pr === thread && isDecision(event.as)) {
+      decisions.push({ pr: thread, as: event.as, ...attribution(event, event.by === "agent" ? "agent" : "person"),
+        ...(typeof event.head === "string" && FULL_OID.test(event.head) ? { head: event.head } : {}) });
     } else if (event.type === "resolve") {
       // A resolve names the thread it was made in (`arev resolve` writes it from the head it settles), so a resolve in
       // one PR is not replayed in another even when both report the same id. The thread with no PR has no branch to
       // follow, so it is that head's own.
       if (!inThread(event.pr, event.head, thread, target)) continue;
+      if (event.delegation && (event.head !== target || recordEvent?.type !== "record" ||
+          event.delegation.record !== recordEvent.id)) continue;
       if ((event.by === "person" || event.by === "agent") &&
           (event.as === "fixed" || event.as === "false_positive" || event.as === "accepted" || event.as === "deferred")) {
-        resolutions.push({ findingId: shown(event.finding), head: shown(event.head), as: event.as, by: event.by,
+        resolutions.push({ findingId: shown(event.finding), head: shown(event.head), as: event.as, ...attribution(event, event.by),
           ...(event.as === "deferred" && event.issue !== undefined ? { issue: shown(event.issue) } : {}) });
       }
       const reported = latest.get(event.finding);
@@ -800,6 +838,7 @@ export function ledgerEventsView(
     findings,
     ...(evidenceStates.length === 0 ? {} : { evidenceStates }),
     ...(resolutions.length === 0 ? {} : { resolutions }),
+    ...(decisions.length === 0 ? {} : { decisions }),
     counts: findingTally(findings),
     openBlocking: findings.filter(blocksApproval).map(finding => finding.id),
   };
@@ -972,14 +1011,18 @@ export function resolveFinding(cwd: string, id: string, options: ResolveOptions)
     head => resolveHead(cwd, head), event => appendEvent(cwd, event)));
 }
 
-/** CLI and MCP require evidence for fixed. Core and confirmed console callers keep their existing contracts. */
-export function resolveFindingFromCommand(cwd: string, id: string, options: ResolveOptions) {
+function requireFixedEvidence(id: string, options: ResolveOptions) {
   if (options.as === "fixed" && !options.evidence?.length) {
     const name = echoName(id);
     const visibleId = name === id ? name : "<id>";
     throw new Refusal("--as fixed needs --evidence",
       `run arev resolve ${visibleId} --as fixed --evidence <commit or path:line>`);
   }
+}
+
+/** CLI and MCP require evidence for fixed. Core and confirmed console callers keep their existing contracts. */
+export function resolveFindingFromCommand(cwd: string, id: string, options: ResolveOptions) {
+  requireFixedEvidence(id, options);
   return resolveFinding(cwd, id, options);
 }
 
@@ -1002,18 +1045,20 @@ export function resolveFindingAt(file: string, id: string, options: Omit<Resolve
     return snapshot.events;
   };
   return withLedgerLockAt(file, options, () => resolveFindingCore(id, { ...options, person: true }, read, head => head,
-    event => appendEventAt(file, { actor: options.actor, ...event }, options), true));
+    event => appendEventAt(file, { actor: options.actor, ...event }, options), "console"));
 }
 
 function resolveFindingCore(id: string, options: ResolveOptions, read: () => LedgerEvent[],
   resolve: (head: string) => string, append: (event: Extract<LedgerEvent, { type: "resolve" }>) => void,
-  consoleRationaleRequired = false,
+  source: "core" | "console" | "conductor" = "core",
 ) {
+  const consoleRationaleRequired = source === "console";
+  if (source === "conductor") requireFixedEvidence(id, options);
   const { as, rationale, head: headFlag, pr } = options;
   const coveragePath = id.startsWith(COVERAGE_PREFIX) ? id.slice(COVERAGE_PREFIX.length) : undefined;
   const visibleId = shown(id) === "<withheld>" ? "<withheld>" : echoName(id);
   const evidence = (options.evidence ?? []).map((ref, index) => cliText(ref, MAX_REF, `--evidence[${index}]`));
-  if (as === "accepted" && !options.person) {
+  if (as === "accepted" && !options.person && source !== "conductor") {
     if (coveragePath !== undefined) {
       throw new Refusal("Accepting skipped coverage needs a person's interactive terminal",
         'get the coverage id from arev show and run arev resolve "<coverage-id>" --as accepted --rationale "<reason>" at your terminal');
@@ -1072,6 +1117,9 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
     }
   }
   const reportedFinding = records.some(event => event.record.findings.some(finding => finding.id === id));
+  if (source === "conductor" && reportedFinding && !records.at(-1)?.record.findings.some(finding => finding.id === id)) {
+    throw new Refusal("The selected record does not report this finding.", "Refresh the review and select a finding on that record.");
+  }
   if (coveragePath !== undefined && !reportedFinding) {
     if (as !== "accepted") {
       throw new Refusal("Skipped coverage can only be accepted", "record a new review that covers the path, or have a person use --as accepted with --rationale");
@@ -1153,6 +1201,160 @@ export function resolveCommand(cwd: string, args: readonly string[]): number {
   }
 }
 
+const isDecision = (value: unknown): value is ReviewDecision => REVIEW_DECISIONS.some(choice => choice === value);
+function decisionEvent(pr: number, as: ReviewDecision, rationale: string): Extract<LedgerEvent, { type: "decision" }> {
+  return { v: 1, type: "decision", at: new Date().toISOString(), pr, as, rationale: cliText(rationale, MAX_TEXT, "--rationale") };
+}
+
+type ConductorTarget = { project: string; revision: string; head: string };
+export type ConductorAction = Readonly<ConductorTarget & (
+  | ({ kind: "decide"; pr: number; as: ReviewDecision; rationale: string } &
+      ({ record: string } | { record: null; base: string }))
+  | { kind: "resolve"; pr: ThreadSelector; record: string; finding: string; as: ResolveOptions["as"];
+      rationale?: string; evidence?: readonly string[]; issue?: string }
+)>;
+export interface ConductorConfirmation { actor: string; instruction: string; digest: string }
+type ActionEvent = Extract<LedgerEvent, { type: "decision" | "resolve" }>;
+type DelegatedEvent = ActionEvent & { by: "agent"; actor: string; head: string; delegation: Delegation };
+export interface ConductorResult { status: "applied" | "already_applied"; event: DelegatedEvent }
+
+/** The snapshot is read from an existing AREV ledger. Its revision hashes the exact bytes including newlines. */
+export function conductorSnapshot(cwd: string, options: { home?: string } = {}) {
+  const home = reviewHome(options.home);
+  const file = ledgerPath(cwd, { home });
+  try {
+    return { project: reviewProjectId(cwd), ...readLedgerSnapshotAt(file, { home }) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return refuse("No review ledger exists for this repository.", "Record a review before requesting an action.");
+  }
+}
+
+const actionRefusal = (message: string): never =>
+  refuse(message, "Refresh the review snapshot and confirm the exact action in the configured conductor session.");
+const receiptActor = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const instructionRef = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** Copy only closed data before calling the host. The caller cannot change the request during confirmation. */
+function exactAction(raw: ConductorAction): ConductorAction {
+  const common = ["kind", "project", "revision", "head", "pr", "record", "as", "rationale"];
+  const row = closed(raw, [...common, "base", "finding", "issue", "evidence"], "conductor action");
+  if (!row || Object.values(row).includes(undefined)) return actionRefusal("Expected one complete conductor action.");
+  const action = { ...row } as ConductorAction;
+  if (typeof action.project !== "string" || !action.project || typeof action.revision !== "string" || !PACKET_ID.test(action.revision) ||
+      typeof action.head !== "string" || !FULL_OID.test(action.head) ||
+      !(action.pr === "none" || (Number.isSafeInteger(action.pr) && action.pr > 0)) ||
+      (action.record !== null && (typeof action.record !== "string" || !PACKET_ID.test(action.record)))) {
+    return actionRefusal("The action needs an exact project, snapshot, thread, full head and record selector.");
+  }
+  if (action.kind === "decide") {
+    closed(row, action.record === null ? [...common, "base"] : common, "decision");
+    if (typeof action.pr !== "number" || !isDecision(action.as) || typeof action.rationale !== "string" ||
+        (action.record === null && (typeof action.base !== "string" || !FULL_OID.test(action.base)))) {
+      return actionRefusal("A decision requires a PR, choice, rationale and a record or stopped PR base.");
+    }
+  } else if (action.kind === "resolve") {
+    closed(row, [...common, "finding", "issue", "evidence"], "resolution");
+    if (!action.record || !RESOLVE_DISPOSITIONS.includes(action.as) || typeof action.finding !== "string" ||
+        !action.finding.trim() || /[\p{Cc}\p{Cf}]/u.test(action.finding) ||
+        Buffer.byteLength(action.finding) > MAX_PATH + COVERAGE_PREFIX.length ||
+        (action.issue !== undefined && (typeof action.issue !== "string" || !issueRef(action.issue)))) {
+      return actionRefusal("A resolution requires a recorded finding, valid disposition and valid issue if supplied.");
+    }
+    if (action.evidence !== undefined) {
+      const evidence = rows(action.evidence, MAX_EVIDENCE);
+      if (!evidence) return actionRefusal("Expected a bounded list of evidence references.");
+      evidence.forEach(ref => cliText(ref, MAX_REF, "evidence"));
+      Object.assign(action, { evidence: Object.freeze([...evidence]) });
+    }
+  } else return actionRefusal("Unknown conductor action.");
+  if (action.rationale !== undefined) cliText(action.rationale, MAX_TEXT, "rationale");
+  if (eventShaped(action)) return actionRefusal("The action matches a secret pattern.");
+  return Object.freeze(action);
+}
+
+function checkTarget(cwd: string, events: LedgerEvent[], action: ConductorAction) {
+  const thread = action.pr === "none" ? undefined : action.pr;
+  const records = events.filter((event): event is Extract<LedgerEvent, { type: "record" }> =>
+    event.type === "record" && inThread(threadOf(event.record.packet.subject), event.record.packet.subject.head, thread, action.head));
+  if (action.record !== null) {
+    const latest = records.at(-1);
+    if (!latest || latest.id !== action.record || latest.record.packet.subject.head !== action.head ||
+        recordId(latest.record) !== action.record) {
+      actionRefusal("The selected record and head are not the latest in this review thread.");
+    }
+    return;
+  }
+  // A stopped run refuses before recording its new head. The host verifies the live PR pins. Use the same
+  // merge-base rules as the run and require a latched stop for this PR in the locked snapshot.
+  if (records.some(event => event.record.packet.subject.head === action.head)) {
+    actionRefusal("This PR head has a review. Supply its full record id.");
+  }
+  let mergeBase: string;
+  try {
+    if (commitOid(cwd, action.base) !== action.base || commitOid(cwd, action.head) !== action.head) {
+      return actionRefusal("The PR pins must name full commits.");
+    }
+    mergeBase = mergeBaseOid(cwd, action.base, action.head);
+  } catch {
+    return actionRefusal("The PR commits or their merge base are unavailable locally.");
+  }
+  const { stopAfter } = parseReviewMd(readRules(repositoryRoot(cwd), mergeBase, []).rules);
+  if (!roundSignal(events, action.pr, stopAfter).latched) actionRefusal("Only a stopped PR can omit the review record.");
+}
+
+/** Trusted host boundary. The host authenticates the peer and verifies the direct instruction against this exact
+ * request, including the live PR pins. No CLI, MCP handler or ledger field provides that authority. */
+export function applyConductorAction(cwd: string, raw: ConductorAction,
+  confirm: (action: ConductorAction, digest: string) => ConductorConfirmation | undefined,
+  options: { home?: string } = {},
+): ConductorResult {
+  const action = exactAction(raw);
+  const home = reviewHome(options.home), file = ledgerPath(cwd, { home });
+  if (action.project !== reviewProjectId(cwd)) actionRefusal("The action belongs to another repository.");
+  const digest = createHash("sha256").update(canonicalJson(action)).digest("hex");
+  const receipt = closed(typeof confirm === "function" ? confirm(action, digest) : undefined,
+    ["actor", "instruction", "digest"], "conductor confirmation");
+  const actor = receipt?.actor, instruction = receipt?.instruction;
+  if (receipt?.digest !== digest || typeof actor !== "string" || !receiptActor.test(actor) ||
+      /^(person|user|agent)$/i.test(actor) || typeof instruction !== "string" || !instructionRef.test(instruction) ||
+      eventShaped(receipt)) return actionRefusal("No valid host confirmation for this action.");
+  return withLedgerLockAt(file, { home }, () => {
+    if (action.project !== reviewProjectId(cwd) || ledgerPath(cwd, { home }) !== file) {
+      return actionRefusal("The review repository changed during confirmation.");
+    }
+    const { events, revision } = readLedgerSnapshotAt(file, { home });
+    const prior = events.filter((event): event is ActionEvent =>
+      (event.type === "decision" || event.type === "resolve") && event.delegation?.instruction === instruction);
+    if (prior.length) {
+      const applied = prior[0]!;
+      if (prior.length !== 1 || applied.actor !== actor || applied.by !== "agent" ||
+          applied.delegation?.digest !== digest || applied.delegation.record !== action.record ||
+          applied.delegation.project !== action.project || applied.delegation.revision !== action.revision ||
+          applied.head !== action.head || applied.pr !== (action.pr === "none" ? undefined : action.pr) ||
+          applied.as !== action.as || (action.kind === "decide" ? applied.type !== "decision" :
+            applied.type !== "resolve" || applied.finding !== action.finding)) {
+        return actionRefusal("Conflicting or ambiguous use of this instruction.");
+      }
+      return { status: "already_applied", event: applied as DelegatedEvent };
+    }
+    if (revision !== action.revision) return actionRefusal("The ledger changed after confirmation.");
+    checkTarget(cwd, events, action);
+    const delegation: Delegation = { instruction, digest, revision, project: action.project, record: action.record,
+      ...(action.record === null ? { base: action.base } : {}) };
+    const append = (event: ActionEvent): ConductorResult => {
+      const attributed = { ...event, by: "agent" as const, actor, head: action.head, delegation };
+      appendEventAt(file, attributed, { home, revision });
+      return { status: "applied", event: attributed };
+    };
+    if (action.kind === "decide") return append(decisionEvent(action.pr, action.as, action.rationale));
+    let result: ConductorResult | undefined;
+    resolveFindingCore(action.finding, { ...action, person: false }, () => events, head => head,
+      event => { result = append(event); }, "conductor");
+    return result!;
+  });
+}
+
 export function decideCommand(cwd: string, args: readonly string[]): number {
   const parsed = parseArgs(args, { value: ["--pr", "--as", "--rationale"], boolean: [] });
   if (!parsed || parsed.positionals.length !== 0) return usageError("decide needs --pr N, --as and --rationale TEXT");
@@ -1162,7 +1364,7 @@ export function decideCommand(cwd: string, args: readonly string[]): number {
     return usageError("decide needs a positive integer for --pr");
   }
   const as = parsed.flags["--as"]?.at(-1);
-  if (as !== "redesign" && as !== "narrow" && as !== "split" && as !== "continue") {
+  if (!isDecision(as)) {
     return usageError("decide needs --as redesign, narrow, split or continue");
   }
   const rationale = parsed.flags["--rationale"]?.at(-1)?.trim();
@@ -1172,9 +1374,12 @@ export function decideCommand(cwd: string, args: readonly string[]): number {
       throw new Refusal("Only the person can record a review decision in an interactive terminal",
         `from your own terminal, run ${decisionCommand(pr)}`);
     }
-    const clean = cliText(rationale, MAX_TEXT, "--rationale");
-    const repeated = repeatedDecision(readLedger(cwd), pr, as);
-    appendEvent(cwd, { v: 1, type: "decision", at: new Date().toISOString(), pr, as, rationale: clean });
+    const event = decisionEvent(pr, as, rationale);
+    const repeated = withLedgerLock(ledgerPath(cwd), () => {
+      const prior = repeatedDecision(readLedger(cwd), pr, as);
+      appendEvent(cwd, event);
+      return prior;
+    });
     console.log(`Recorded ${as} for PR ${pr}. Review rounds will restart.`);
     if (repeated !== undefined) {
       console.log(`PR ${pr} already had this decision from ${shown(repeated)}, and no review was recorded after it.`);
@@ -1217,8 +1422,13 @@ export function showCommand(cwd: string, args: readonly string[]): number {
       const oneLine = finding.text ?? "";
       console.log(`  ${finding.severity === "important" ? "!" : "-"} ${finding.id} ${finding.disposition}${finding.issue ? ` (${finding.issue})` : ""}${finding.path ? ` ${finding.path}` : ""}${oneLine ? `: ${oneLine.replace(/\s+/g, " ").slice(0, 160)}` : ""}`);
     }
+    const who = (entry: Attribution) => `${entry.by}${entry.actor ? " " + entry.actor : ""}` +
+      (entry.instruction ? ` (instruction ${entry.instruction}, record ${entry.record ?? "none"})` : "");
+    for (const decision of view.decisions ?? []) {
+      console.log(`  decision ${decision.as} for PR ${decision.pr} by ${who(decision)}${decision.head ? " at " + decision.head : ""}`);
+    }
     for (const resolution of view.resolutions ?? []) {
-      console.log(`  resolve ${resolution.findingId} ${resolution.as}${resolution.issue ? ` ${resolution.issue}` : ""} by ${resolution.by} at ${resolution.head}`);
+      console.log(`  resolve ${resolution.findingId} ${resolution.as}${resolution.issue ? ` ${resolution.issue}` : ""} by ${who(resolution)} at ${resolution.head}`);
     }
     for (const entry of view.evidenceStates ?? []) console.log(`  evidence ${entry.findingId} ${entry.status}`);
     if (view.openBlocking.length) console.log(`gate: fails while these are open: ${view.openBlocking.join(", ")}`);

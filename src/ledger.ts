@@ -28,14 +28,25 @@ export interface ReviewSource {
   report: Record<string, unknown>;
 }
 
-export type ReviewDecision = "redesign" | "narrow" | "split" | "continue";
+export const REVIEW_DECISIONS = ["redesign", "narrow", "split", "continue"] as const;
+export type ReviewDecision = typeof REVIEW_DECISIONS[number];
+
+/** A receipt for one host-confirmed action. The instruction is an opaque reference, never the person's message. */
+export interface Delegation {
+  instruction: string;
+  digest: string;
+  project: string;
+  revision: string;
+  record: string | null;
+  base?: string;
+}
 
 export type LedgerEvent =
   | { v: 1; type: "packet"; at: string; packet: PacketBlock; review?: { advisory_cap?: number }; copy?: { manifestSha256: string } }
   | { v: 1; type: "record"; at: string; id: string; record: ReviewRecordV1; source?: ReviewSource }
-  | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted" | "deferred"; pr?: number; evidence?: string[]; rationale?: string; issue?: string; actor?: string; by?: "person" | "agent" }
+  | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted" | "deferred"; pr?: number; evidence?: string[]; rationale?: string; issue?: string; actor?: string; by?: "person" | "agent"; delegation?: Delegation }
   | { v: 1; type: "evidence.attached"; at: string; findingId: string; packetId: string; head: string; referenceSha256: string; identifier: string; passageSha256?: string }
-  | { v: 1; type: "decision"; at: string; pr: number; as: ReviewDecision; rationale: string }
+  | { v: 1; type: "decision"; at: string; pr: number; as: ReviewDecision; rationale: string; head?: string; by?: "agent"; actor?: string; delegation?: Delegation }
   | { v: 1; type: "gate"; at: string; head: string; base?: string; ok: boolean; record?: string; open?: string[] }
   | { v: 1; type: "post"; at: string; head: string; record: string; status: "success" };
 

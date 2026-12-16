@@ -1,4 +1,4 @@
-export const CORE_CONTRACT = "3.1.0";
+export const CORE_CONTRACT = "3.2.0";
 
 export {
   parseReviewFindings, blocksApproval, findingsForHead, findingTally, findingFollowUps,
@@ -19,8 +19,12 @@ export {
 export {
   readLedger, ledgerPath, reviewHome, reviewProjectId, recordId, Refusal,
   type ReviewRecordV1, type RecordFinding, type FindingDisposition, type FindingOrigin, type LedgerEvent,
+  type Delegation, type ReviewDecision,
 } from "./ledger.ts";
-export { recordReview, parseReviewRecord, resolveFinding, coverageState, COVERAGE_PREFIX } from "./record.ts";
+export {
+  recordReview, parseReviewRecord, resolveFinding, coverageState, COVERAGE_PREFIX,
+  conductorSnapshot, applyConductorAction, type ConductorAction, type ConductorConfirmation, type ConductorResult,
+} from "./record.ts";
 export { gateReport, type GateResult } from "./gate.ts";
 export { chooseHost, HOST_ORDER, type HostChoice } from "./host.ts";
 export { roundSignal, type RoundSignal } from "./review-rounds.ts";

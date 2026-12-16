@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as core from "@staix/agent-review/core";
+import { inReviewSession } from "../src/review-git.ts";
+import { previousRounds } from "../src/review-rounds.ts";
 import { decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
 import { FINDING_CATEGORIES, Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
@@ -232,6 +234,24 @@ test("#283 a delegated action targets the selected record, including an explicit
   expect(ledgerEventsView(snapshot().events, NEXT, PR).openBlocking).toEqual([id]);
   seed(NEXT, PR, [finding({ id: "bugs:other", text: "Replacement" })]);
   expect(ledgerEventsView(snapshot().events, NEXT, PR).openBlocking).toContain("bugs:other");
+});
+
+test("#283 previous rounds carry an omitted finding without a superseded delegated disposition", () => {
+  const { repo, home, seed, snapshot, target, apply } = conductorFixture();
+  const id = "bugs:missing-frame";
+  const summary = () => inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
+    previousRounds(repo, { kind: "range", base: BASE, mergeBase: BASE, head: NEXT, pr: PR }, () => false).join("\n"));
+  apply({ ...target(), kind: "resolve", as: "accepted", finding: id, rationale: "Reviewed this change" }, "accept-1");
+  seed(NEXT, 8, []);
+  expect(summary()).toContain(`${id} (blocking, accepted)`);
+
+  seed(NEXT, PR, []);
+  expect(ledgerEventsView(snapshot().events, NEXT, PR).openBlocking).toContain(id);
+  expect(summary()).toContain(`${id} (blocking, open)`);
+  appendEvent(repo, { v: 1, type: "resolve", at: "2026-01-02T00:00:00Z", head: NEXT, pr: PR,
+    finding: id, as: "fixed", evidence: ["src/a.ts:1"] }, { home });
+  seed(BASE, PR, []);
+  expect(summary()).toContain(`${id} (blocking, fixed)`);
 });
 
 test("a report is recorded against the ledger's packet, not the copy it carries", () => {

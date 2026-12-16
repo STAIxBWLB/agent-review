@@ -50,6 +50,14 @@ export type LedgerEvent =
   | { v: 1; type: "gate"; at: string; head: string; base?: string; ok: boolean; record?: string; open?: string[] }
   | { v: 1; type: "post"; at: string; head: string; record: string; status: "success" };
 
+/** Legacy resolutions follow each reader's thread rules. A delegation also pins the exact selected record. */
+export function delegationMatchesRecord(event: Extract<LedgerEvent, { type: "resolve" }>, selected: LedgerEvent | undefined): boolean {
+  if (!event.delegation) return true;
+  if (selected?.type !== "record" || typeof event.delegation.record !== "string" || event.delegation.record !== selected.id) return false;
+  const { head, pr } = selected.record.packet.subject;
+  return event.head === head && event.pr === pr;
+}
+
 /**
  * `ReviewRecordV1.packet`: the packet the report was written against, as `arev packet` built it. `src/packet.ts` owns
  * the full shape, so this names only the fields a record reads (`id`, `subject.head`, the unit paths) and stores the

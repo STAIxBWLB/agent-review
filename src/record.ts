@@ -19,7 +19,7 @@ import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
 import { decisionCommand, repeatedDecision, roundSignal } from "./review-rounds.ts";
 import {
-  FINDING_CATEGORIES, MAX_REPORT_BYTES, RESOLVE_DISPOSITIONS, REVIEW_DECISIONS, Refusal, keepDescription,
+  FINDING_CATEGORIES, MAX_REPORT_BYTES, RESOLVE_DISPOSITIONS, REVIEW_DECISIONS, Refusal, delegationMatchesRecord, keepDescription,
   recordIncomplete, appendEvent, appendEventAt, canonicalJson, eventShaped, ledgerPath, lineShaped, readLedger,
   readLedgerSnapshotAt, recordId, reviewHome, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock,
   withLedgerLockAt, type Delegation, type FindingCategory, type LedgerEvent, type PacketBlock, type RecordFinding,
@@ -691,8 +691,8 @@ export function inThread(subjectThread: number | undefined, subjectHead: string,
  * The ledger is one file per project, so a resolve in one PR would otherwise settle the same finding id in another.
  *
  * Within a thread, records are finding sets keyed by their head; a resolve is an explicit disposition for its id at the
- * head it was recorded at, carrying the severity and term of the latest report of it, so settling a blocking finding once
- * settles it for later heads of the same PR too. A resolve naming an id no report of the thread carried is ignored.
+ * head it was recorded at, carrying the severity and term of the latest report of it. Ordinary resolutions carry to later
+ * heads of the PR. Delegated ones apply only to the selected record. An id no report of the thread carried is ignored.
  */
 export function ledgerEventsView(
   events: readonly LedgerEvent[], head?: string, pr?: ThreadSelector, options: { includeSettled?: boolean; includeCoverage?: boolean } = {},
@@ -752,8 +752,7 @@ export function ledgerEventsView(
       // one PR is not replayed in another even when both report the same id. The thread with no PR has no branch to
       // follow, so it is that head's own.
       if (!inThread(event.pr, event.head, thread, target)) continue;
-      if (event.delegation && (event.head !== target || recordEvent?.type !== "record" ||
-          event.delegation.record !== recordEvent.id)) continue;
+      if (!delegationMatchesRecord(event, recordEvent)) continue;
       if ((event.by === "person" || event.by === "agent") &&
           (event.as === "fixed" || event.as === "false_positive" || event.as === "accepted" || event.as === "deferred")) {
         resolutions.push({ findingId: shown(event.finding), head: shown(event.head), as: event.as, ...attribution(event, event.by),

@@ -69,6 +69,23 @@ test("#283 a delegated no-PR resolution stays local while historical head-only r
   expect(replay(resolution)).toEqual([]);
 });
 
+test("#283 recurrence scopes a delegated resolution to the latest record even on the same head", () => {
+  const first = record(1, ["bugs:shared"]) as Extract<LedgerEvent, { type: "record" }>;
+  first.record.findings[0]!.category = "encoding";
+  first.id = recordId(first.record);
+  const resolution = { v: 1, type: "resolve", at, head: head(1), pr: 1, finding: "bugs:shared", as: "false_positive" } as const;
+  const delegated = { ...resolution, by: "agent", actor: "pilot", delegation: {
+    project: "a", instruction: "review-1", revision: "a".repeat(64), digest: "b".repeat(64), record: first.id,
+  } } as const;
+  const replay = (...later: LedgerEvent[]) => recurrences([{ project: "a", events: [first, ...later] }], 1);
+  expect(replay(delegated, record(2, []))).toEqual([]);
+  const replacement = record(1, []);
+  const carried = replay(delegated, replacement);
+  expect(carried).toEqual(replay());
+  expect(carried.map(item => item.id)).toEqual(["bugs:shared", "category:encoding"]);
+  expect(replay(resolution, replacement)).toEqual([]);
+});
+
 test("a false_positive resolution removes that PR from the count", () => {
   const { write, run } = setup();
   const fp: LedgerEvent = { v: 1, type: "resolve", at, head: head(3), pr: 3, finding: "bugs:shared", as: "false_positive", rationale: "no" };

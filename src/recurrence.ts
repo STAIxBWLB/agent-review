@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { FINDING_CATEGORIES, keepDescription, readLedgerAt, Refusal, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { FINDING_CATEGORIES, delegationMatchesRecord, keepDescription, readLedgerAt, Refusal, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import { projectLedgers, unreadProjectEntries } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { COVERAGE_PREFIX } from "./record.ts";
@@ -24,15 +24,21 @@ function atOrAfter(at: string, cutoff: string): boolean {
 
 /**
  * Semantic ids whose latest state is open or accepted in at least `min` distinct PRs. Each ledger is replayed in file order per (PR, id):
- * a record sets the state it reports and a later resolve overrides it, so the last event wins (a false_positive later accepted counts again).
+ * a record sets the state it reports and a later resolve overrides it. A delegated override requires the PR's latest
+ * record, even when that record omits the finding. A false_positive later accepted counts again.
  * Issue #232: a category counts the same way as `category:<name>`, once per PR, from every finding that is not false_positive.
  */
 export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[], min: number, since?: string): Recurrence[] {
   const found = new Map<string, Recurrence & { at: string }>();
   for (const { project, events } of ledgers) {
     const prOfHead = new Map<string, number>();
+    const lastRecord = new Map<number, Extract<LedgerEvent, { type: "record" }>>();
     for (const event of events) {
-      if (event.type === "record" && event.record.packet.subject.pr !== undefined) prOfHead.set(event.record.packet.subject.head, event.record.packet.subject.pr);
+      if (event.type !== "record") continue;
+      const { head, pr } = event.record.packet.subject;
+      if (pr === undefined) continue;
+      prOfHead.set(head, pr);
+      lastRecord.set(pr, event);
     }
     interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; text: string; category?: FindingCategory; at: string }
     const states = new Map<string, State>();
@@ -40,8 +46,9 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     const described = new Map<string, RecordFinding>();
     for (const event of events) {
       if (event.type === "resolve") {
-        const pr = event.delegation ? event.pr : event.pr ?? prOfHead.get(event.head);
-        const state = pr === undefined ? undefined : states.get(`${pr}\0${event.finding}`);
+        const pr = event.pr ?? prOfHead.get(event.head);
+        if (pr === undefined || !delegationMatchesRecord(event, lastRecord.get(pr))) continue;
+        const state = states.get(`${pr}\0${event.finding}`);
         if (state) state.disposition = event.as;
         continue;
       }

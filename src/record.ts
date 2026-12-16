@@ -651,7 +651,7 @@ function threadAtHead(events: readonly LedgerEvent[], head: string, selector?: T
  * head of it is in scope; the thread with no PR has no branch to follow, so it is exactly its own head's review - and
  * never a head where a numbered PR also recorded, because those two threads share the SHA and nothing else.
  */
-function inThread(subjectThread: number | undefined, subjectHead: string, thread: number | undefined, target: string | undefined): boolean {
+export function inThread(subjectThread: number | undefined, subjectHead: string, thread: number | undefined, target: string | undefined): boolean {
   if (subjectThread !== thread) return false;
   return thread !== undefined || subjectHead === target;
 }
@@ -1052,30 +1052,37 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
   // more than one. The resolve states it on the event, and it refuses an id that thread never reported, so one PR's
   // resolve cannot settle another PR's finding.
   const thread = threadAtHead(events, head, pr);
+  const records = events.filter((event): event is Extract<LedgerEvent, { type: "record" }> =>
+    event.type === "record" && inThread(threadOf(event.record.packet.subject), event.record.packet.subject.head, thread, head));
   if (options.record !== undefined) {
     if (!RECORD_SELECTOR.test(options.record)) {
       throw new Refusal("Invalid record id. Supply at least 8 hexadecimal characters.", "run arev show --json to get the record id");
     }
-    const latest = events.findLast((event): event is Extract<LedgerEvent, { type: "record" }> =>
-      event.type === "record" && event.record.packet.subject.head === head &&
-      threadOf(event.record.packet.subject) === thread);
-    const matches = matchingReviewRecords(events, options.record, head, thread ?? "none");
-    const next = "run arev show --json for the selected head and PR, then retry with its record id";
-    if (latest === undefined) throw new Refusal("No review record exists for the selected head and PR.", next);
-    if (matches.length !== 1 || matches[0]?.id !== latest.id) {
-      const cause = matches.length > 1 ? "The record prefix is ambiguous" : "The requested record is not the latest";
-      throw new Refusal(`${cause}; the latest record is ${shown(latest.id)}`, next);
+    // A numbered PR follows its latest review across head changes. A no-PR thread already selects just this head.
+    const latest = records.at(-1);
+    if (latest === undefined) throw new Refusal("No review record exists for the selected head and PR.",
+      `run arev show --pr ${thread ?? "none"} --head ${shown(head)}`);
+    const latestHead = latest.record.packet.subject.head;
+    const matches = matchingReviewRecords(records, options.record);
+    if (latestHead !== head || matches.length !== 1 || matches[0]?.id !== latest.id) {
+      const cause = latestHead !== head ? "The selected head is stale"
+        : matches.length > 1 ? "The record prefix is ambiguous" : "The requested record is not the latest";
+      throw new Refusal(`${cause}. The latest record is ${shown(latest.id)} at head ${shown(latestHead)}.`,
+        `arev show --pr ${thread ?? "none"} --head ${shown(latestHead)}`);
     }
   }
-  const records = events.filter((event): event is Extract<LedgerEvent, { type: "record" }> =>
-    event.type === "record" && inThread(threadOf(event.record.packet.subject), event.record.packet.subject.head, thread, head));
   const reportedFinding = records.some(event => event.record.findings.some(finding => finding.id === id));
   if (coveragePath !== undefined && !reportedFinding) {
     if (as !== "accepted") {
       throw new Refusal("Skipped coverage can only be accepted", "record a new review that covers the path, or have a person use --as accepted with --rationale");
     }
-    if (!records.some(event => event.record.coverage.skipped.some(skip => skip.path === coveragePath))) {
-      throw new Refusal("No record in the selected review thread lists that skipped path", "run arev show for that head and PR to list the open coverage ids");
+    const selected = records.findLast(event => event.record.packet.subject.head === head);
+    const coverage = selected && coverageState(selected.record, events);
+    if (!coverage || ![...coverage.open, ...coverage.accepted].some(skip => skip.path === coveragePath)) {
+      const listed = records.some(event => event.record.coverage.skipped.some(skip => skip.path === coveragePath));
+      throw new Refusal(listed ? "The selected head's latest review does not list that path as a reviewable skip"
+        : "No record in the selected review thread lists that skipped path",
+        `run arev show --pr ${thread ?? "none"} --head ${shown(head)} to list the open coverage ids`);
     }
   } else if (!reportedFinding) {
     throw new Refusal(thread === undefined
@@ -1165,8 +1172,9 @@ export function decideCommand(cwd: string, args: readonly string[]): number {
       throw new Refusal("Only the person can record a review decision in an interactive terminal",
         `from your own terminal, run ${decisionCommand(pr)}`);
     }
+    const clean = cliText(rationale, MAX_TEXT, "--rationale");
     const repeated = repeatedDecision(readLedger(cwd), pr, as);
-    appendEvent(cwd, { v: 1, type: "decision", at: new Date().toISOString(), pr, as, rationale });
+    appendEvent(cwd, { v: 1, type: "decision", at: new Date().toISOString(), pr, as, rationale: clean });
     console.log(`Recorded ${as} for PR ${pr}. Review rounds will restart.`);
     if (repeated !== undefined) {
       console.log(`PR ${pr} already had this decision from ${shown(repeated)}, and no review was recorded after it.`);

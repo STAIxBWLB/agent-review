@@ -197,6 +197,8 @@ function evaluateGate(cwd: string, options: GateOptions) {
   const mergeBase = fileSet ? undefined : currentMergeBase(cwd, head, baseRef);
   const base = fileSet ? packet?.subject.commit : recordEvent ? ruleBase(recordEvent.record) : undefined;
   const open: string[] = [];
+  // Keep terminal commands separate from the open conditions returned by core and saved in the ledger.
+  const textConditions = new Map<number, string>();
   const pr = subject?.pr ?? (typeof options.pr === "number" ? options.pr : undefined);
   // A record's base owns its gate settings. For an unreviewed head, use the current merge base for the stop item.
   const rulesCommit = recordEvent ? base : pr === undefined ? undefined : mergeBase;
@@ -256,7 +258,13 @@ function evaluateGate(cwd: string, options: GateOptions) {
     }
     if (view.openBlocking.length) open.push(`blocking findings are open: ${view.openBlocking.join(", ")}`);
     for (const { path } of coverage?.open ?? []) {
-      open.push(`${COVERAGE_PREFIX}${shown(path)} was skipped; review it in a new record, or have a person accept the skip with arev resolve --as accepted --rationale`);
+      const id = COVERAGE_PREFIX + shown(path);
+      const reason = `${id} was skipped; review it in a new record, or have a person accept the skip with`;
+      if (pr === undefined || Number.isSafeInteger(pr) && pr > 0) {
+        const quoted = "'" + id.replaceAll("'", "'\\''") + "'";
+        textConditions.set(open.length, `${reason}\n    arev resolve ${quoted} --pr ${pr ?? "none"} --head ${head} --as accepted --rationale '<reason>'`);
+      }
+      open.push(`${reason} arev resolve --as accepted --rationale`);
     }
     if (!record.call.ok) open.push(`the reviewer call failed${record.call.error ? `: ${record.call.error}` : ""}`);
     // `--light` belongs to the record (spec #1, Decisions 2026-11-26): the reviewer states it, the gate reads it.
@@ -280,7 +288,7 @@ function evaluateGate(cwd: string, options: GateOptions) {
     open,
     ...(deferred.length === 0 ? {} : { deferred }),
   };
-  return { result, record: recordEvent?.record, findings: view.findings };
+  return { result, record: recordEvent?.record, findings: view.findings, textConditions };
 }
 
 function printOpenAdvisories({ result, record, findings }: ReturnType<typeof evaluateGate>): void {
@@ -462,6 +470,12 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
       ...(prFlag === undefined ? {} : { pr: prFlag === "none" ? "none" : Number(prFlag) }),
     });
     const { result } = evaluation;
+    const printFailure = (title: string) => {
+      console.log(title);
+      for (const [index, condition] of result.open.entries()) {
+        console.log(`  ${evaluation.textConditions.get(index) ?? condition}`);
+      }
+    };
     if (parsed.flags["--post"] !== undefined && result.subjectKind === "file-set") {
       throw new Refusal("A file-set review cannot post a GitHub commit status", "run arev gate without --post for this file set");
     }
@@ -524,7 +538,7 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
       // No status is ever posted for a head the gate did not pass, and a failing gate posts nothing.
       if (!result.ok || result.record === undefined) {
         if (parsed.flags["--json"] !== undefined) console.log(JSON.stringify(result, null, 2));
-        else for (const line of [`gate: fails at ${result.head}`, ...result.open.map(condition => `  ${condition}`)]) console.log(line);
+        else printFailure(`gate: fails at ${result.head}`);
         return EXIT.fail;
       }
       postStatus(result.head, result.record, repository!, cwd, retry);
@@ -539,7 +553,7 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
       if (result.ok) {
         console.log("gate: passes");
         if (parsed.flags["--post"] === undefined) printOpenAdvisories(evaluation);
-      } else for (const line of ["gate: fails", ...result.open.map(condition => `  ${condition}`)]) console.log(line);
+      } else printFailure("gate: fails");
       if (parsed.flags["--post"] !== undefined && result.ok && result.record) {
         console.log(`posted ${STATUS_CONTEXT} success on ${result.head} for record ${result.record}`);
       }

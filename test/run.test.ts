@@ -560,6 +560,8 @@ printf '%s\\n' '${JSON.stringify(metadata)}'
     `--expect-${kind}`, expected);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(`PR ${kind} mismatch (expected ${expected}, got ${actual}).`);
+  expect(result.stderr).toContain("gh pr view 7 --json baseRefOid,headRefOid");
+  expect(result.stderr).toContain(`--expect-${kind}`);
   expect(result.stderr).not.toContain(metadata.title);
   expect(result.stderr).not.toContain(metadata.body);
   expect(result.stdout).toBe("");
@@ -728,6 +730,28 @@ test("AC2: run refuses a latched PR before spawning even the Kimi capability pro
   expect(existsSync(f.runCwdFile)).toBe(false);
   expect(existsSync(f.out)).toBe(false);
   expect(readLedger(f.dir, { home: f.home }).map(event => event.type)).toEqual(Array(6).fill("record"));
+});
+
+test.each([
+  ["no PR to PR", undefined, 7],
+  ["PR to no PR", 7, undefined],
+  ["different PR", 8, 7],
+] as const)("run treats the same host and head in another thread as a first review (%s)", (_, previous, requested) => {
+  const { cli, dir, head, home, out } = reviewer("json");
+  const prior = earlierRecord(head, []);
+  prior.reviewer.id = "codex";
+  if (previous === undefined) delete prior.packet.subject.pr;
+  else prior.packet.subject.pr = previous;
+  appendEvent(dir, recordEvent(prior), { home });
+  const thread = requested === undefined ? [] : ["--pr", String(requested)];
+  const args = ["run", ...thread, "--host", "codex", "--implementer", "qwen", "--out", out];
+  const first = cli(...args);
+  expect(first.status, first.stderr).toBe(0);
+  const repeat = cli(...args);
+  expect(repeat.status).toBe(1);
+  expect(repeat.stderr).toContain("--again");
+  const records = readLedger(dir, { home }).filter(event => event.type === "record");
+  expect(records.map(event => event.record.packet.subject.pr)).toEqual([previous, requested]);
 });
 
 test("run refuses the same host and head unless --again is passed", () => {

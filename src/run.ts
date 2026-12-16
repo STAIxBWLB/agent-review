@@ -14,7 +14,7 @@ import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { assertReviewReportSafe, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { assertReviewReportSafe, inThread, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
@@ -808,8 +808,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   observed.host = host;
   const homes = hostConfigHomes(cwd, root, host);
 
-  if (!options.again && events.some(event =>
-    event.type === "record" && event.record.packet.subject.head === head && event.record.reviewer.id === host)) {
+  if (!options.again && events.some(event => {
+    if (event.type !== "record" || event.record.reviewer.id !== host) return false;
+    const subject = event.record.packet.subject;
+    return subject.head === head && inThread(subject.pr, subject.head, pr, head);
+  })) {
     throw new Refusal(`Host ${host} already recorded a review for head ${head}.`,
       "use the existing record, or pass --again to rerun this reviewer");
   }

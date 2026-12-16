@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildPacket, coverageGap, repositoryPath, type ReviewPacket } from "../src/packet.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
-import { Refusal } from "../src/ledger.ts";
+import { appendEvent, recordId, Refusal, type ReviewRecordV1 } from "../src/ledger.ts";
 
 function portedFixture() {
   const repo = fixture();
@@ -886,4 +887,154 @@ test("buildPacket refuses a secret-shaped value in serialized rule metadata", ()
 
 test("arev packet --out refuses serialized rule metadata ahead of an existing packet.json", () => {
   expectRefusalBeforeWrite(sensitiveRuleNameFixture(), shortPath, "a value in this packet matches a secret pattern");
+});
+
+test("#273 previous rounds omit withheld paths even when Git lists both sides of a rename", () => {
+  const bin = mkdtempSync(join(tmpdir(), "arev-gh-"));
+  try {
+    const { dir, home, git, write, cli } = fixture({ PATH: `${bin}:${process.env.PATH}` });
+    git("remote", "add", "origin", "https://github.com/owner/repo.git");
+    write(shortPath, "first\n");
+    write(".env.old", "second\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD").trim();
+    const record: ReviewRecordV1 = {
+      v: 1, packet: { id: "a".repeat(64), subject: { head: base, pr: 7 } },
+      reviewer: { id: "claude", modelFamily: "anthropic", started: "manual", sameFamilyFallback: false },
+      coverage: { reviewed: [], skipped: [] }, findings: [], verdict: "approved", call: { ok: true },
+    };
+    appendEvent(dir, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: recordId(record), record }, { home });
+    git("mv", shortPath, "one.txt");
+    git("mv", ".env.old", "two.txt");
+    write("visible.txt", "visible\n");
+    git("add", ".");
+    git("commit", "-qm", "head");
+    const head = git("rev-parse", "HEAD").trim();
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\necho '{"baseRefOid":"${base}","headRefOid":"${head}"}'\n`, { mode: 0o755 });
+    for (const renames of ["false", "true"]) {
+      git("config", "diff.renames", renames);
+      if (renames === "false") expect(git("diff", "--name-only", base, head)).toContain(shortPath);
+      const result = cli("packet", "--pr", "7", "--json");
+      expect(result.status, result.stderr).toBe(0);
+      const { brief } = JSON.parse(result.stdout);
+      const paths = brief.split("Paths changed since the last reviewed head:")[1];
+      expect(paths).toContain("> visible.txt");
+      expect(brief).not.toContain(shortPath);
+      expect(brief).not.toContain(".env.old");
+    }
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("#273 other patches replace literal rename and copy sources before hashing and framing", () => {
+  const { dir, home, git, write, cli } = fixture();
+  const copied = ".env[1]+";
+  const unrelated = ["token", "fixture123"].join("=");
+  write(shortPath, "rename payload\n");
+  write(copied, "copy payload\n");
+  write("manifest.txt", `${shortPath} ${copied} ${shortPath}\n.env1\n`);
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", shortPath, "renamed.txt");
+  copyFileSync(join(dir, copied), join(dir, "other.txt"));
+  write("manifest.txt", `renamed.txt other.txt\n.env1\n${unrelated}\n`);
+  git("add", ".");
+  const scoped = isolatedPacket(dir, { kind: "files", paths: ["manifest.txt"] });
+  expect(scoped.diff).toContain("-<withheld> <withheld> <withheld>");
+  git("commit", "-qm", "head");
+  const out = join(home, "out");
+  const result = cli("packet", "--commit", "HEAD", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  const packet = JSON.parse(readFileSync(join(out, "packet.json"), "utf8"));
+  expect(packet.excluded).toEqual([{ path: "other.txt", reason: "denied" }, { path: "renamed.txt", reason: "denied" }]);
+  const patch = readFileSync(join(out, "diff.patch"), "utf8");
+  for (const text of [patch, readFileSync(join(out, "brief.md"), "utf8")]) {
+    expect(text).toContain("-<withheld> <withheld> <withheld>");
+    expect(text).toContain("+renamed.txt other.txt");
+    expect(text).toContain(".env1");
+    expect(text).toContain(unrelated);
+  }
+  expect(packet.diffSha256).toBe(createHash("sha256").update(patch).digest("hex"));
+  for (const file of filesUnder(home)) {
+    const text = readFileSync(file, "utf8");
+    expect(text).not.toContain(shortPath);
+    expect(text).not.toContain(copied);
+  }
+});
+
+test("#273 displayed rules withhold the source while their digests identify the original blobs", () => {
+  const { dir, home, git, write, cli } = fixture();
+  const rule = "Keep .env.old in the inventory.\n";
+  write("REVIEW.md", rule);
+  write("AGENTS.md", rule);
+  write(".env.old", "moved\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", ".env.old", "plain.txt");
+  git("commit", "-qm", "head");
+  const out = join(home, "out");
+  const result = cli("packet", "--commit", "HEAD", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  const sha256 = createHash("sha256").update(rule).digest("hex");
+  const packet = JSON.parse(readFileSync(join(out, "packet.json"), "utf8"));
+  for (const name of ["REVIEW.md", "AGENTS.md"]) {
+    expect(packet.rules).toContainEqual({ name, sha256, appliesTo: [] });
+  }
+  for (const name of ["brief.md", "rules.md"]) {
+    const text = readFileSync(join(out, name), "utf8");
+    expect(text).toContain("> Keep <withheld> in the inventory.");
+    expect(text).not.toContain(".env.old");
+  }
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  expect(bundle.instructions).toEqual({ sha256, text: "Keep <withheld> in the inventory." });
+});
+
+test("#273 short sources match whole paths without rewriting code or longer names", () => {
+  const { dir, git, write } = fixture();
+  const code = "const mode = process.env.NODE_ENV;";
+  const names = ".env.local docs/.env.sample sub/.env id_rsa.pub credentials.json user-credentials my_credentials 인증credentials";
+  const rule = `${code}\n${names}\nRead '.env', id_rsa and credentials.\n`;
+  write("REVIEW.md", rule);
+  write("AGENTS.md", rule);
+  write(".env", "config\n");
+  write("id_rsa", "key fixture\n");
+  write("credentials", "account fixture\n");
+  write("manifest.txt", ".env\nid_rsa\ncredentials\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", ".env", ".env.example");
+  git("mv", "id_rsa", "public.txt");
+  git("mv", "credentials", "account.txt");
+  write("manifest.txt", ".env.example\npublic.txt\naccount.txt\n");
+  write("config.ts", `${code}\n// ${names}\nconst file = ".env";\n`);
+  git("add", ".");
+  git("commit", "-qm", "head");
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  expect(bundle.diff).toContain(`+${code}\n+// ${names}\n+const file = "<withheld>";`);
+  expect(bundle.diff).toContain("-<withheld>\n-<withheld>\n-<withheld>\n+.env.example");
+  for (const text of [bundle.brief, bundle.rules, bundle.instructions?.text]) {
+    expect(text).toContain(code);
+    expect(text).toContain(names);
+    expect(text).toContain("Read '<withheld>', <withheld> and <withheld>.");
+  }
+  expect(bundle.packet.diffSha256).toBe(createHash("sha256").update(bundle.diff).digest("hex"));
+});
+
+test("#273 ordinary renames keep the manifest patch and rules intact", () => {
+  const { dir, git, write } = fixture();
+  const rule = "Keep old.txt in the inventory.";
+  write("REVIEW.md", rule + "\n");
+  write("old.txt", "moved\n");
+  write("manifest.txt", "old.txt\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", "old.txt", "renamed.txt");
+  write("manifest.txt", "renamed.txt\n");
+  git("commit", "-qam", "head");
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  expect(bundle.diff).toBe(git("diff", "--full-index", "-M", "HEAD~1", "HEAD"));
+  expect(bundle.brief).toContain("> -old.txt");
+  expect(bundle.rules).toContain(rule);
 });

@@ -7,7 +7,7 @@ import { isDenied } from "@staix/agent-mem/platform";
 import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
-import { appendEvent, githubRepository, lineShaped, Refusal, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { appendEvent, eventShaped, githubRepository, lineShaped, Refusal, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { advisoryCapGuidance, previousRounds } from "./review-rounds.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
@@ -754,6 +754,17 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
 }
 
 export function buildPacket(cwd: string, request: PacketRequest, options: PacketBuildOptions = {}): PacketBundle {
+  const bundle = buildUnscreenedPacket(cwd, request, options);
+  // The ledger refuses a packet event that matches a secret pattern, so a packet that would be refused there is refused
+  // here, before any caller (CLI --out, core or MCP) can write or show it.
+  if (eventShaped(bundle.packet)) {
+    throw new Refusal("a value in this packet matches a secret pattern",
+      "rename or remove the sensitive input in the reviewed change, then run arev packet again");
+  }
+  return bundle;
+}
+
+function buildUnscreenedPacket(cwd: string, request: PacketRequest, options: PacketBuildOptions): PacketBundle {
   if (request.kind === "file-set") return buildFileProfile(cwd, request, options);
   const root = repositoryRoot(cwd);
   let contract: ContractArtifact | undefined;
@@ -850,16 +861,8 @@ function sensitivePath(path: string): boolean {
 }
 
 function sensitivePathRefusal(): Refusal {
-  return new Refusal("a changed path matches a secret pattern, so no packet was built",
-    "rename the sensitive file in the reviewed change and rebuild the packet");
-}
-
-/** Screen a packet the way its ledger event is screened, so a caller can refuse before writing any of its files. */
-export function screenPacket(packet: ReviewPacket): void {
-  if ([...stringsIn(packet)].some(secretShaped) || lineShaped(JSON.stringify(packet))) {
-    throw new Refusal("the packet matches a secret pattern, so no packet files were written",
-      "rename or remove the sensitive input in the reviewed change and rebuild the packet");
-  }
+  return new Refusal("a changed path in this packet matches a secret pattern",
+    "rename the file in the reviewed change, then run arev packet again");
 }
 
 function buildPacketFromIndex(

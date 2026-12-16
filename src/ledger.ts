@@ -409,6 +409,14 @@ export function* stringsIn(value: unknown): Generator<string> {
   }
 }
 
+/**
+ * The ledger's secret screen for an event or any value an event carries: every decoded string with `secretShaped`, and
+ * the serialized line with `lineShaped`. Shared so a packet can be refused before it is written anywhere.
+ */
+export function eventShaped(value: unknown, line: string = JSON.stringify(value)): boolean {
+  return [...stringsIn(value)].some(secretShaped) || lineShaped(line);
+}
+
 function ledgerEventLine(event: LedgerEvent): string {
   const line = JSON.stringify(event);
   const cap = eventCap(event.type);
@@ -418,7 +426,7 @@ function ledgerEventLine(event: LedgerEvent): string {
   // needs whitespace for (`token<TAB>: <value>`) stops matching there. Every string is screened as it was written with
   // the full list, and the line with `lineShaped`: the line is where a key and its value sit together, and also where
   // two unrelated fields sit together, so the URL class - which a decoded string may need in full - is left out of it.
-  if ([...stringsIn(event)].some(secretShaped) || lineShaped(line)) {
+  if (eventShaped(event, line)) {
     throw new Refusal(`the ${event.type} event matches a secret pattern and was not written`,
       "remove the secret value from the report or rationale and retry");
   }

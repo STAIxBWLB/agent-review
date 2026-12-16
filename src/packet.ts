@@ -855,9 +855,9 @@ function buildUnscreenedPacket(cwd: string, request: PacketRequest, options: Pac
   }
 }
 
-/** A path the ledger screen would refuse: as a decoded string, or as it sits quoted in a JSON line. */
+/** Screen either side as a packet path. The following field delimiter can complete a keyword match. */
 function sensitivePath(path: string): boolean {
-  return secretShaped(path) || lineShaped(JSON.stringify(path));
+  return secretShaped(path) || lineShaped(JSON.stringify({ path, status: "R" }));
 }
 
 function sensitivePathRefusal(): Refusal {

@@ -155,8 +155,15 @@ function namesHead(event: LedgerEvent, head: string): boolean {
   return false;
 }
 
+type GateOptions = { head?: string; pr?: number | "none"; home?: string };
+
 /** Evaluate a branch review, or a file-set review selected by its content head. */
-export function gateReport(cwd: string, options: { head?: string; pr?: number | "none"; home?: string } = {}): GateResult {
+export function gateReport(cwd: string, options: GateOptions = {}): GateResult {
+  return evaluateGate(cwd, options).result;
+}
+
+// Keep the CLI's finding details on the same ledger snapshot, outside the public gate result.
+function evaluateGate(cwd: string, options: GateOptions) {
   const events = readLedger(cwd, { home: options.home });
   const head = options.head ?? defaultGateHead(cwd, events);
   if (!FULL_OID.test(head)) throw new Refusal(`--head must be a full commit SHA${shownHead(head)}`, "pass the full 40-character head SHA");
@@ -258,7 +265,7 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     }
   }
 
-  return {
+  const result: GateResult = {
     head,
     ...(base === undefined ? {} : { base }),
     ...(mergeBase === undefined ? {} : { mergeBase }),
@@ -273,6 +280,22 @@ export function gateReport(cwd: string, options: { head?: string; pr?: number | 
     open,
     ...(deferred.length === 0 ? {} : { deferred }),
   };
+  return { result, record: recordEvent?.record, findings: view.findings };
+}
+
+function printOpenAdvisories({ result, record, findings }: ReturnType<typeof evaluateGate>): void {
+  // The view also includes earlier reports at this head. Only list ids in the gated record.
+  const open = new Set(findings.filter(f => f.severity === "nit" && f.disposition === "open").map(f => f.id));
+  let first: string | undefined;
+  for (const { id } of record?.findings ?? []) {
+    if (!open.has(id)) continue;
+    const visible = typeof id === "string" && /^[A-Za-z0-9._:-]{1,96}$/.test(id) ? shown(id) : "<withheld>";
+    console.log(`advisory open ${visible}`);
+    if (visible !== "<withheld>" && !visible.startsWith("-")) first ??= visible;
+  }
+  if (first && (result.pr === undefined || Number.isSafeInteger(result.pr) && result.pr > 0)) {
+    console.log(`arev resolve ${first} --as fixed|false_positive|accepted|deferred --pr ${result.pr ?? "none"} --head ${result.head}`);
+  }
 }
 
 /**
@@ -434,10 +457,11 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
     return usageError("Invalid PR number. Pass a positive integer to --pr, or none for a review with no PR.");
   }
   try {
-    const result = gateReport(cwd, {
+    const evaluation = evaluateGate(cwd, {
       ...(parsed.flags["--head"]?.at(-1) === undefined ? {} : { head: parsed.flags["--head"]!.at(-1)! }),
       ...(prFlag === undefined ? {} : { pr: prFlag === "none" ? "none" : Number(prFlag) }),
     });
+    const { result } = evaluation;
     if (parsed.flags["--post"] !== undefined && result.subjectKind === "file-set") {
       throw new Refusal("A file-set review cannot post a GitHub commit status", "run arev gate without --post for this file set");
     }
@@ -512,8 +536,10 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
       console.log(`head ${result.head}${result.base ? ` base ${result.base}` : ""}`);
       console.log(`record ${result.record ?? "(none)"}${result.verdict ? ` verdict ${result.verdict}` : ""}`);
       for (const { finding, issue } of result.deferred ?? []) console.log(`deferred ${finding}${issue === undefined ? "" : ` ${issue}`}`);
-      if (result.ok) console.log("gate: passes");
-      else for (const line of ["gate: fails", ...result.open.map(condition => `  ${condition}`)]) console.log(line);
+      if (result.ok) {
+        console.log("gate: passes");
+        if (parsed.flags["--post"] === undefined) printOpenAdvisories(evaluation);
+      } else for (const line of ["gate: fails", ...result.open.map(condition => `  ${condition}`)]) console.log(line);
       if (parsed.flags["--post"] !== undefined && result.ok && result.record) {
         console.log(`posted ${STATUS_CONTEXT} success on ${result.head} for record ${result.record}`);
       }

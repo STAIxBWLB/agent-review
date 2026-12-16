@@ -47,16 +47,19 @@ export function projectLedgers(review: string): ProjectLedger[] {
 }
 
 /**
- * The discovery errors that stand for a project ledger nobody could read. Only a symlink entry inside a project whose
- * ledger was discovered is left out, as a stray link beside that ledger. A directory that could not be read is always
- * kept, since a project id is a relative path and a child project can sit under a parent one, and so is a link whose id
- * the caller already knows as a project. A caller that knows project ids (an export cursor) reports every known id it
- * did not discover itself, so a link above a known project names that project, not the link.
+ * An export cursor identifies missing projects by their full ids. Suppress an intermediate discovery error when
+ * those ids account for it, unless the directory itself was also a project. Without cursor evidence, keep directory
+ * errors (there may be a nested project) but ignore stray links beside a discovered ledger.
  */
 export function unreadProjectEntries(
   entries: readonly ProjectLedger[], known: ReadonlySet<string> = new Set(),
 ): (ProjectLedger & { error: Refusal })[] {
   const discovered = entries.flatMap(entry => entry.file === undefined ? [] : [entry.project]);
-  return entries.filter((entry): entry is ProjectLedger & { error: Refusal } => entry.error !== undefined &&
-    !(entry.stray && !known.has(entry.project) && discovered.some(project => entry.project.startsWith(`${project}/`))));
+  const projects = [...known];
+  return entries.filter((entry): entry is ProjectLedger & { error: Refusal } => {
+    if (entry.error === undefined) return false;
+    if (known.has(entry.project)) return true;
+    if (projects.some(project => project.startsWith(`${entry.project}/`))) return false;
+    return !entry.stray || !discovered.some(project => entry.project.startsWith(`${project}/`));
+  });
 }

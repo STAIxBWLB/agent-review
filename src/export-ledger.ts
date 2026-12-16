@@ -164,6 +164,8 @@ export function exportLedgerJsonl(
           throw new Refusal("A ledger export cursor offset is outside the ledger or off a line boundary.",
             "run the export again without --cursor");
         }
+        // Remember even an unstarted child so a later discovery failure cannot hide it as a stray link.
+        offsets.set(project, offset);
         if (rows.length >= options.limit) return;
         for (const { raw, end } of completeLines(fd, offset, size)) {
           const row = eventRow(raw, project, options.withText);

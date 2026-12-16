@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ledgerPath, recordId, type LedgerEvent, type ReviewRecordV1 } from "../src/ledger.ts";
 import { fixture } from "./packet-fixture.ts";
@@ -257,6 +257,37 @@ test("export --all keeps a nested project the cursor knows as unread, beside its
   expect(next.trailer).toMatchObject({ unread: [child], incomplete: true });
   // Without a cursor that names it, the same link is a stray entry inside a read project.
   expect(f.read("--all").trailer).toMatchObject({ unread: [], incomplete: false });
+});
+
+test("export remembers an opened child even when its parent fills the page (#277)", () => {
+  const f = ledgerFixture();
+  const child = `${projectId}/lib`;
+  f.write(projectId, record(7));
+  f.write(child, record(8));
+  const first = f.read("--all", "--limit", "1");
+  expect(first.rows.map(row => row.projectId)).toEqual([projectId]);
+  const moved = join(f.outside.dir, "lib");
+  renameSync(join(f.review, child), moved);
+  symlinkSync(moved, join(f.review, child));
+  const next = f.read("--all", "--limit", "1", "--cursor", first.trailer.nextCursor);
+  expect(next.trailer).toMatchObject({ exported: 0, unread: [child], incomplete: true });
+  expect(JSON.parse(Buffer.from(first.trailer.nextCursor, "base64url").toString()).offsets[child]).toBe(0);
+  expect(next.trailer.nextCursor).toBe(first.trailer.nextCursor);
+});
+
+test("export names the projects behind an unreadable ancestor and preserves their offsets (#277)", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  f.write(otherProject, record(8));
+  const first = f.read("--all");
+  const owner = join(f.review, "github.com/owner"), moved = join(f.outside.dir, "owner");
+  renameSync(owner, moved);
+  symlinkSync(moved, owner);
+  // A common prefix ending inside a path component does not make the link an ancestor.
+  symlinkSync(moved, join(f.review, "github.com/own"));
+  const next = f.read("--all", "--cursor", first.trailer.nextCursor);
+  expect(next.trailer).toMatchObject({ exported: 0, incomplete: true, unread: ["github.com/own", projectId, otherProject] });
+  expect(next.trailer.nextCursor).toBe(first.trailer.nextCursor);
 });
 
 test("export --all keeps cursor-known projects below an intermediate link, or behind a directory ledger, as unread (#269)", () => {

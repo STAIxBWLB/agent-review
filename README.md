@@ -485,7 +485,9 @@ head and base.
   reflects subsequent finding resolutions.
 - For any export target, `--record ID` selects one record by full ID or a
   unique prefix of at least eight hex characters, scoped by any head or PR
-  selector. Explicit exports use that record's findings and later dispositions.
+  selector. Explicit exports use that record's findings and later dispositions
+  in its thread. A delegated resolution applies only to the record it names,
+  even when another review shares the same head and finding ID.
 - `arev export --to markdown` prints the recorded review and finding lifecycle.
 
 - `arev export --to ares [--head SHA] [--pr N|none] [--record ID]` emits one

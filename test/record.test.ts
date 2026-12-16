@@ -236,6 +236,40 @@ test("#283 a delegated action targets the selected record, including an explicit
   expect(ledgerEventsView(snapshot().events, NEXT, PR).openBlocking).toContain("bugs:other");
 });
 
+test("#283 explicit record exports apply a delegated resolution only to its selected record", () => {
+  const { repo, home, seed, snapshot, target, apply } = conductorFixture();
+  const id = "bugs:missing-frame";
+  const earlier = target().record;
+  const sameHead = seed(NEXT, PR, [finding({ text: "First review of the new head" })]);
+  const selected = seed(NEXT);
+  const exported = (record: string, to = "ares") => {
+    const result = run(repo, home, "export", "--to", to, "--record", record);
+    expect(result.code, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  const evidence = "src/a.ts:8";
+  apply({ ...target(), head: NEXT, record: selected, kind: "resolve", as: "fixed", finding: id,
+    evidence: [evidence], rationale: "Verified in the final review" }, "export-1");
+
+  expect(ledgerEventsView(snapshot().events, HEAD, PR).openBlocking).toContain(id);
+  for (const record of [earlier, sameHead]) {
+    const receipt = JSON.parse(exported(record));
+    expect(receipt.findings[0]).toMatchObject({ id, disposition: "open" });
+    expect(receipt.findings[0].evidence).toBeUndefined();
+    expect(receipt.findings[0].rationale).toBeUndefined();
+  }
+  expect(JSON.parse(exported(selected)).findings[0]).toMatchObject({
+    id, disposition: "fixed", evidence: [`> ${evidence}`], rationale: "> Verified in the final review",
+  });
+  expect(JSON.parse(exported(earlier, "hub")).findings[0].disposition).toBe("open");
+  expect(exported(sameHead, "markdown")).toContain(`${id} (bugs, blocking, open)`);
+
+  // Ordinary resolutions still follow the PR across heads.
+  appendEvent(repo, { v: 1, type: "resolve", at: "2026-01-02T00:00:00Z", head: NEXT, pr: PR,
+    finding: id, as: "false_positive", evidence: ["src/a.ts:9"] }, { home });
+  expect(JSON.parse(exported(earlier)).findings[0].disposition).toBe("false_positive");
+});
+
 test("#283 previous rounds carry an omitted finding without a superseded delegated disposition", () => {
   const { repo, home, seed, snapshot, target, apply } = conductorFixture();
   const id = "bugs:missing-frame";

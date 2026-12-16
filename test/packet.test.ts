@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { coverageGap, repositoryPath, type ReviewPacket } from "../src/packet.ts";
+import { buildPacket, coverageGap, repositoryPath, type ReviewPacket } from "../src/packet.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
+import { Refusal } from "../src/ledger.ts";
 
 function portedFixture() {
   const repo = fixture();
@@ -727,4 +728,162 @@ test("an empty Git diff driver name cannot change the packet", () => {
   expect(clean.diff).toContain("+updated text");
   git("config", "diff..binary", "true");
   expect(isolatedPacket(dir, request)).toEqual(clean);
+});
+
+function filesUnder(root: string): string[] {
+  const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .map(name => join(root, name)).filter(path => statSync(path).isFile());
+}
+
+test("a secret-shaped rename source is withheld as denied from every packet file and the ledger", () => {
+  const secret = "AKIAIOSFODNN7EXAMPLQ";
+  const { dir, home, git, write, cli } = fixture();
+  const body = "ordinary text that stays the same across the move\n".repeat(8);
+  write(`${secret}.txt`, body);
+  write("ordinary-old.txt", "an ordinary file that is renamed\n".repeat(8));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", `${secret}.txt`, "plain.txt");
+  git("mv", "ordinary-old.txt", "ordinary-new.txt");
+  git("add", ".");
+  git("commit", "-qm", "head");
+
+  const bundle = isolatedPacket(dir, { kind: "range", base: git("rev-parse", "HEAD~1").trim(), head: git("rev-parse", "HEAD").trim() });
+  expect(bundle.packet.excluded).toEqual(expect.arrayContaining([{ path: "plain.txt", reason: "denied" }]));
+  expect(bundle.brief).not.toContain(secret);
+  expect(bundle.diff).not.toContain(secret);
+  // AC3: an ordinary rename is unchanged.
+  expect(bundle.packet.units.map(unit => unit.path)).toContain("ordinary-new.txt");
+  expect(bundle.diff).toContain("rename from ordinary-old.txt");
+
+  const out = join(home, "out");
+  const run = cli("packet", "--from", "HEAD~1", "--to", "HEAD", "--out", out);
+  expect(run.stderr).not.toContain(secret);
+  expect(run.status).toBe(0);
+  expect(run.stdout).not.toContain(secret);
+  const files = filesUnder(home);
+  expect(files.some(path => path.endsWith("brief.md"))).toBe(true);
+  for (const path of files) expect(readFileSync(path, "utf8")).not.toContain(secret);
+});
+
+// Six characters and the closing quote fall one short of the threshold until the next field delimiter.
+const shortPath = ["password", "abc123"].join("=");
+
+const sensitivePaths = [
+  ["decoded", "AKIAIOSFODNN7EXAMPLQ.txt"],
+  ["serialized", shortPath],
+] as const;
+
+test.each(sensitivePaths)("a secret-shaped rename and copy source is withheld as denied (%s)", (_, source) => {
+  const { dir, home, git, write, cli } = fixture();
+  const body = "copied text that Git pairs with its untouched source\n".repeat(10);
+  write(source, body);
+  git("add", ".");
+  git("commit", "-qm", "base");
+  // Deleting the source and adding two files from it makes Git report one rename and one copy of the same source.
+  rmSync(join(dir, source));
+  write("moved.txt", body);
+  write("copy.txt", body);
+  git("add", "-A");
+  git("commit", "-qm", "head");
+  const changes = git("diff", "-M", "-C", "--find-copies-harder", "--name-status", "HEAD~1", "HEAD");
+  expect(changes.trim().split("\n").map(row => row[0]).sort()).toEqual(["C", "R"]);
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  expect(bundle.packet.excluded).toEqual(expect.arrayContaining([
+    { path: "copy.txt", reason: "denied" }, { path: "moved.txt", reason: "denied" },
+  ]));
+  expect(bundle.brief).not.toContain(source);
+  expect(bundle.diff).not.toContain(source);
+  const out = join(home, "out");
+  const run = cli("packet", "--commit", "HEAD", "--out", out);
+  expect(run.status).toBe(0);
+  expect(run.stdout + run.stderr).not.toContain(source);
+  expect(readdirSync(out).sort()).toEqual(["brief.md", "diff.patch", "packet.json", "rules.md"]);
+  const files = filesUnder(home);
+  expect(files.some(path => path.endsWith("ledger.jsonl"))).toBe(true);
+  for (const path of files) expect(readFileSync(path, "utf8")).not.toContain(source);
+});
+
+test("a secret-shaped rename destination is refused without leaking", () => {
+  const secret = "AKIAIOSFODNN7EXAMPLQ";
+  const { home, git, write, cli } = fixture();
+  write("plain.txt", "ordinary text that stays the same across the move\n".repeat(8));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", "plain.txt", `${secret}.txt`);
+  git("commit", "-qm", "head");
+  const out = join(home, "out");
+  const result = cli("packet", "--from", "HEAD~1", "--to", "HEAD", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stdout + result.stderr).not.toContain(secret);
+  expect(result.stderr).toContain("a changed path in this packet matches a secret pattern");
+  expect(result.stderr).toContain("rename the file in the reviewed change, then run arev packet again");
+  expect(existsSync(out)).toBe(false);
+  for (const path of filesUnder(home)) expect(readFileSync(path, "utf8")).not.toContain(secret);
+});
+
+test("the core buildPacket refuses a secret-shaped destination, including one only the JSON line screen catches", () => {
+  for (const name of ["AKIAIOSFODNN7EXAMPLQ.txt", `${shortPath}4`, shortPath]) {
+    const { dir, git, write } = fixture();
+    write("plain.txt", "ordinary text that stays the same across the move\n".repeat(8));
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("mv", "plain.txt", name);
+    git("commit", "-qm", "head");
+    let caught: unknown;
+    try { buildPacket(dir, { kind: "commit", commit: "HEAD" }); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(Refusal);
+    expect(String(caught)).toContain("a changed path in this packet matches a secret pattern");
+    expect(String(caught)).not.toContain(name);
+  }
+});
+
+function expectRefusalBeforeWrite({ home, cli }: ReturnType<typeof fixture>, secret: string, refusal: string) {
+  const out = join(home, "out");
+  mkdirSync(out);
+  writeFileSync(join(out, "packet.json"), "sentinel\n");
+  const result = cli("packet", "--from", "HEAD~1", "--to", "HEAD", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain(refusal);
+  expect(result.stderr).not.toContain("Cannot write packet files");
+  expect(result.stdout + result.stderr).not.toContain(secret);
+  expect(readdirSync(out)).toEqual(["packet.json"]);
+  expect(readFileSync(join(out, "packet.json"), "utf8")).toBe("sentinel\n");
+  for (const path of filesUnder(home)) expect(readFileSync(path, "utf8")).not.toContain(secret);
+}
+
+test.each(sensitivePaths)("arev packet --out refuses a secret-shaped destination before writing packet.json (%s)", (_, name) => {
+  const repo = fixture();
+  const { git, write } = repo;
+  write("plain.txt", "ordinary text that stays the same across the move\n".repeat(8));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", "plain.txt", name);
+  git("commit", "-qm", "head");
+  expectRefusalBeforeWrite(repo, name, "a changed path in this packet matches a secret pattern");
+});
+
+function sensitiveRuleNameFixture() {
+  // Only plain.txt changes. The rule name enters the serialized packet through merge-base metadata.
+  const repo = fixture();
+  const { git, write } = repo;
+  write(".gitattributes", `plain.txt arev-review-rules=docs/${shortPath}\n`);
+  write(`docs/${shortPath}`, "# Review\n");
+  write("plain.txt", "before\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("plain.txt", "after\n");
+  git("commit", "-qam", "head");
+  return repo;
+}
+
+test("buildPacket refuses a secret-shaped value in serialized rule metadata", () => {
+  const { dir } = sensitiveRuleNameFixture();
+  expect(() => buildPacket(dir, { kind: "commit", commit: "HEAD" }))
+    .toThrow("a value in this packet matches a secret pattern");
+});
+
+test("arev packet --out refuses serialized rule metadata ahead of an existing packet.json", () => {
+  expectRefusalBeforeWrite(sensitiveRuleNameFixture(), shortPath, "a value in this packet matches a secret pattern");
 });

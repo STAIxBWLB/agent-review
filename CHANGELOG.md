@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A passing `arev gate` now lists open advisories and shows how to resolve one for the selected PR and head. Advisory findings still allow the gate to pass (#267).
+- `arev packet` now withholds a rename or copy whose source path matches a secret pattern: the change is listed as excluded with reason `denied`, and the source name no longer reaches `brief.md` or `diff.patch`. A secret-shaped destination is refused before the packet is built, and `--out` screens the packet before writing any file (#266).
 
 ## 0.30.0
 

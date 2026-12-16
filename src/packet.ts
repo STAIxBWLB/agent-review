@@ -7,7 +7,7 @@ import { isDenied } from "@staix/agent-mem/platform";
 import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
-import { appendEvent, githubRepository, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { appendEvent, eventShaped, githubRepository, lineShaped, Refusal, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { advisoryCapGuidance, previousRounds } from "./review-rounds.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
@@ -754,6 +754,17 @@ function buildFileProfile(cwd: string, request: FileProfileRequest, options: Pac
 }
 
 export function buildPacket(cwd: string, request: PacketRequest, options: PacketBuildOptions = {}): PacketBundle {
+  const bundle = buildUnscreenedPacket(cwd, request, options);
+  // The ledger refuses a packet event that matches a secret pattern, so a packet that would be refused there is refused
+  // here, before any caller (CLI --out, core or MCP) can write or show it.
+  if (eventShaped(bundle.packet)) {
+    throw new Refusal("a value in this packet matches a secret pattern",
+      "rename or remove the sensitive input in the reviewed change, then run arev packet again");
+  }
+  return bundle;
+}
+
+function buildUnscreenedPacket(cwd: string, request: PacketRequest, options: PacketBuildOptions): PacketBundle {
   if (request.kind === "file-set") return buildFileProfile(cwd, request, options);
   const root = repositoryRoot(cwd);
   let contract: ContractArtifact | undefined;
@@ -844,6 +855,16 @@ export function buildPacket(cwd: string, request: PacketRequest, options: Packet
   }
 }
 
+/** Screen either side as a packet path. The following field delimiter can complete a keyword match. */
+function sensitivePath(path: string): boolean {
+  return secretShaped(path) || lineShaped(JSON.stringify({ path, status: "R" }));
+}
+
+function sensitivePathRefusal(): Refusal {
+  return new Refusal("a changed path in this packet matches a secret pattern",
+    "rename the file in the reviewed change, then run arev packet again");
+}
+
 function buildPacketFromIndex(
   root: string, subject: PacketSubject, scopes: string[], gitOptions: string[],
   indexFile?: string, workspace?: WorkspaceInventory,
@@ -917,14 +938,18 @@ function buildPacketFromIndex(
   const trackedCounts = parseNumstat(checkedOutput(
     diff([...RENAME_OPTIONS, "--numstat", "-z"], []), "the changed-file counts",
   ));
-  const attrs = readAttributes(root, subject.mergeBase, groups.filter(group => !group.paths.some(path => isDenied(path))).flatMap(group => group.paths));
+  // A secret-shaped side is withheld like a deny-listed one, so a rename or copy source never reaches the brief or patch.
+  // A secret-shaped destination is the path the packet would carry, so the packet is refused before it is returned.
+  const withheldSide = (side: string) => isDenied(side) || sensitivePath(side);
+  if (groups.some(group => sensitivePath(group.paths.at(-1)!))) throw sensitivePathRefusal();
+  const attrs = readAttributes(root, subject.mergeBase, groups.filter(group => !group.paths.some(withheldSide)).flatMap(group => group.paths));
   const units: PacketUnit[] = [], excluded: PacketExcluded[] = [];
   const ruleTargets: { path: string; sides: string[] }[] = [];
   const patches: string[] = [];
   let patchBytes = 0;
   for (const group of groups) {
     const path = group.paths.at(-1)!;
-    if (group.paths.some(side => isDenied(side))) {
+    if (group.paths.some(withheldSide)) {
       excluded.push({ path, reason: "denied" });
       continue;
     }

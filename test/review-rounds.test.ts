@@ -96,6 +96,13 @@ function resolve(head: string, finding: string, as: "accepted" | "false_positive
   return { v: 1, type: "resolve", at, head: head.repeat(40), finding, as, ...(pr === null ? {} : { pr }) };
 }
 
+test("#283 an explicitly delegated no-PR resolution does not settle a numbered PR sharing its head", () => {
+  const local = { ...resolve("1", "bugs:a", "accepted", null), by: "agent", actor: "pilot",
+    delegation: { project: "fixture", instruction: "local-1", digest: "d".repeat(64), revision: "e".repeat(64), record: "f".repeat(64) } } as const;
+  const events = [rec("1", ["bugs:a"]), local, rec("2", ["bugs:b"])];
+  expect(roundSignal(events, 7, 2)).toMatchObject({ changesRequested: 2, latched: true });
+});
+
 test("#205 AC1: a head whose blockers were all accepted before the next record is not a round", () => {
   const events = [rec("1", ["bugs:a", "bugs:b"]), resolve("1", "bugs:a", "accepted"), resolve("1", "bugs:b", "false_positive", null),
     rec("2", ["bugs:c"])];

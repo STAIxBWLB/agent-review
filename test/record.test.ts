@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import * as core from "@staix/agent-review/core";
 import { decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
 import { FINDING_CATEGORIES, Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
@@ -78,6 +79,58 @@ const nextOf = (report: unknown): string | undefined => {
 };
 const recordAt = (head: string, findings: unknown[], verdict?: string, call: unknown = { ok: true }, pr: number | null = PR) =>
   parseReviewRecord(reportFor(head, { findings, ...(verdict === undefined ? {} : { verdict }), call }), { packet: packetFor(head, pr) });
+
+function conductorFixture() {
+  const { repo, home } = fixture();
+  const seed = (head: string, pr: number | null = PR, findings = [finding()]) => {
+    const record = recordAt(head, findings, undefined, { ok: true }, pr);
+    const id = recordId(record);
+    appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id, record }, { home });
+    return id;
+  };
+  const record = seed(HEAD);
+  const snapshot = () => core.conductorSnapshot(repo, { home });
+  const target = () => {
+    const { project, revision } = snapshot();
+    return { project, revision, head: HEAD, pr: PR, record };
+  };
+  const apply = (action: core.ConductorAction, instruction: string, actor = "pilot") =>
+    core.applyConductorAction(repo, action, (_, digest) => ({ actor, instruction, digest }), { home });
+  return { repo, home, seed, snapshot, target, apply };
+}
+
+test("#283 only a confirmed exact PR decision restarts rounds, and a retry appends nothing", () => {
+  const { repo, home, seed, snapshot, target, apply } = conductorFixture();
+  seed(HEAD, 8);
+  const action = { ...target(), kind: "decide", as: "split", rationale: "Separate the parser work." } as const;
+  const before = snapshot();
+  expect(() => core.applyConductorAction(repo, action, () => undefined, { home })).toThrow(Refusal);
+  expect(() => apply({ ...action, pr: 8 }, "wrong-thread")).toThrow(Refusal);
+  expect(snapshot()).toEqual(before);
+  const result = apply(action, "instruction-1");
+  expect(result).toMatchObject({ status: "applied", event: { type: "decision", pr: PR, head: HEAD, as: "split",
+    by: "agent", actor: "pilot", delegation: { instruction: "instruction-1", record: action.record } } });
+  expect(apply(action, "instruction-1")).toEqual({ ...result, status: "already_applied" });
+  expect(() => apply({ ...action, as: "continue" }, "instruction-1")).toThrow(Refusal);
+  expect(() => apply(action, "instruction-1", "other")).toThrow(Refusal);
+  expect(() => apply(action, "stale")).toThrow(Refusal);
+  const { events } = snapshot();
+  expect(events).toEqual([...before.events, result.event]);
+  expect(core.roundSignal(events, PR, 5).round).toBe(0);
+  expect(core.roundSignal(events, 8, 5).round).toBe(1);
+  expect(ledgerEventsView(events, HEAD, PR).openBlocking).toContain("bugs:missing-frame");
+});
+
+test("#283 unconfirmed CLI actions cannot supply a conductor or delegation", () => {
+  const { repo, home } = conductorFixture();
+  const before = readLedger(repo, { home });
+  for (const args of [["decide", "--as", "narrow"], ["resolve", "bugs:missing-frame", "--as", "accepted"]]) {
+    for (const extra of [[], ["--actor", "pilot"], ["--instruction", "instruction-1"]]) {
+      expect(run(repo, home, ...args, "--pr", "7", "--rationale", "Separate work", ...extra).code).not.toBe(0);
+    }
+  }
+  expect(readLedger(repo, { home })).toEqual(before);
+});
 
 test("a report is recorded against the ledger's packet, not the copy it carries", () => {
   const record = parseReviewRecord(reportFor(HEAD), options);

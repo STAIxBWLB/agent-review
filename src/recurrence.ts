@@ -2,8 +2,8 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { keepDescription, readLedgerAt, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
-import { projectLedgers } from "./project-ledgers.ts";
+import { keepDescription, readLedgerAt, Refusal, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { projectLedgers, unreadProjectEntries } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 
 export interface Recurrence {
@@ -63,8 +63,9 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       // Only a category meets the same PR again, through its next finding.
       let row = entry.prs.find(item => item.project === project && item.pr === state.pr);
       if (row === undefined) entry.prs.push(row = { project, pr: state.pr, heads: [], dispositions: [] });
-      row.heads = [...new Set([...row.heads, ...state.heads])];
-      row.dispositions = [...new Set([...row.dispositions, state.disposition])];
+      // Every ledger-derived string goes through the screen item.id goes through, so a malformed ledger cannot print one.
+      row.heads = [...new Set([...row.heads, ...state.heads.filter(head => !secretShaped(head))])];
+      row.dispositions = [...new Set([...row.dispositions, state.disposition].filter(value => !secretShaped(value)))];
       if (state.at >= entry.at) { entry.at = state.at; entry.text = state.text; }
     };
     for (const state of states.values()) {
@@ -72,9 +73,40 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       if (state.category !== undefined && state.disposition !== "false_positive") add(`category:${state.category}`, "category", state);
     }
   }
-  return [...found.values()].filter(item => item.prs.length >= min && !secretShaped(item.id))
+  return [...found.values()].filter(item => item.prs.length >= min && !secretShaped(item.id) && !secretShaped(item.pass))
     .map(({ at: _at, ...item }) => item).sort((a, b) => b.prs.length - a.prs.length || (a.pass + a.id < b.pass + b.id ? -1 : 1));
 }
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const optionalString = (value: unknown) => value === undefined || typeof value === "string";
+
+/**
+ * Whether every event has the fields `recurrences` reads. `ledgerEvents` checks syntax only, so a malformed or legacy
+ * line is caught here and the whole ledger is reported unread instead of throwing a TypeError mid-count.
+ */
+export function recurrenceReadable(events: readonly LedgerEvent[]): boolean {
+  return events.every(event => {
+    const value = event as unknown;
+    if (!isObject(value) || typeof value.at !== "string") return false;
+    if (value.type === "resolve") {
+      return typeof value.head === "string" && typeof value.finding === "string" && typeof value.as === "string" &&
+        (value.pr === undefined || typeof value.pr === "number");
+    }
+    if (value.type !== "record") return true;
+    const record = value.record;
+    if (!isObject(record) || !isObject(record.packet) || !isObject(record.packet.subject) || !Array.isArray(record.findings)) return false;
+    const { subject } = record.packet;
+    return typeof subject.head === "string" && (subject.pr === undefined || typeof subject.pr === "number") &&
+      record.findings.every(finding => isObject(finding) && typeof finding.id === "string" && typeof finding.term === "string" &&
+        typeof finding.disposition === "string" && optionalString(finding.text) && optionalString(finding.category));
+  });
+}
+
+interface Unread { project: string; cause: string; next: string }
+const MALFORMED: Omit<Unread, "project"> = { cause: "an event lacks the fields recurrence reads",
+  next: "inspect that ledger with arev export --project and report the malformed line; the ledger is append-only, so a correction is a new event" };
+const UNREADABLE: Omit<Unread, "project"> = { cause: "the ledger file could not be opened or parsed",
+  next: "check that the ledger file is a readable regular file with one JSON event per line, then run arev recurrence again" };
 
 const validDate = (value: string): boolean => {
   const time = Date.parse(`${value}T00:00:00Z`);
@@ -114,19 +146,30 @@ export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
   if (values.min !== undefined && !/^[1-9]\d{0,3}$/.test(values.min)) throw new PacketUsageError("Pass a positive integer to --min.");
   const home = reviewHome();
   const ledgers: { project: string; events: LedgerEvent[] }[] = [];
-  const unread: string[] = [];
-  for (const { file, project } of projectLedgers(join(home, "review"))) {
-    if (file === undefined) { unread.push(project); continue; }
-    try { ledgers.push({ project, events: readLedgerAt(file, { home }) }); } catch { unread.push(project); }
+  const entries = projectLedgers(join(home, "review"));
+  const unread: Unread[] = unreadProjectEntries(entries).map(({ project, error }) => ({ project, cause: error.message, next: error.next }));
+  for (const { file, project } of entries) {
+    if (file === undefined) continue;
+    let events: LedgerEvent[];
+    try { events = readLedgerAt(file, { home }); } catch (error) {
+      unread.push({ project, ...(error instanceof Refusal ? { cause: error.message, next: error.next } : UNREADABLE) });
+      continue;
+    }
+    if (recurrenceReadable(events)) ledgers.push({ project, events });
+    else unread.push({ project, ...MALFORMED });
   }
   const items = recurrences(ledgers, values.min === undefined ? 3 : Number(values.min), values.since);
   if (values.json) {
-    console.log(JSON.stringify({ recurring: items.map(item => ({ ...item, text: prose(item.text), prs: item.prs.map(row => ({ ...row, project: shown(row.project) })) })), unread: unread.map(shown) }));
+    console.log(JSON.stringify({ recurring: items.map(item => ({ ...item, text: prose(item.text), prs: item.prs.map(row => ({ ...row, project: shown(row.project) })) })), unread: unread.map(entry => shown(entry.project)) }));
   } else if (values.propose) {
     for (const item of items) console.log(amemCommand(item));
   } else {
     for (const item of items) console.log(`${item.id}  ${item.prs.length} PRs  ${item.prs.map(row => `${shown(row.project)}#${row.pr}`).join(" ")}`);
     if (items.length === 0) console.log("No recurring findings.");
   }
-  if (unread.length) console.error(`arev: ${unread.length} ledger(s) could not be read: ${unread.map(shown).join(", ")}`);
+  if (unread.length) {
+    // Results are partial: each skipped ledger is named with its cause and the step that makes it readable again.
+    console.error(`arev: ${unread.length} ledger(s) could not be read, so these results leave them out:`);
+    for (const entry of unread) console.error(`  ${shown(entry.project)}: ${shown(entry.cause)}. Next: ${shown(entry.next)}.`);
+  }
 }

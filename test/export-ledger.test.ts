@@ -197,3 +197,43 @@ test("#195 Design 4: JSONL refuses a resolve disposition this arev does not know
   expect(deferred.read("--all").rows.map((row: { type: string; disposition?: string }) => row.disposition ?? row.type))
     .toEqual(["record", "deferred"]);
 });
+
+test("export --all lists only undiscovered or unopened project ledgers as unread (#269)", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  // A stray symlink and a nested directory inside a fully read project are not unread projects.
+  symlinkSync(f.outside.dir, join(f.review, projectId, "stray-link"));
+  mkdirSync(join(f.review, projectId, "notes", "deeper"), { recursive: true });
+  symlinkSync(f.outside.dir, join(f.review, projectId, "notes", "deeper", "link"));
+  const clean = f.read("--all");
+  expect(clean.trailer).toMatchObject({ unread: [], incomplete: false });
+  expect(clean.rows).toHaveLength(1);
+});
+
+test("export --all reports a ledger that fails before it is opened as unread and keeps reading the rest (#269)", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  // ledger.jsonl is a symlink: discovery finds it, the reader refuses it before opening, so the pre-open branch runs.
+  // A symlink fails before open for every user, including root on CI, unlike a chmod-based fixture.
+  const target = join(f.outside.dir, "ledger.jsonl");
+  writeFileSync(target, JSON.stringify(record(9)) + "\n");
+  mkdirSync(join(f.review, otherProject), { recursive: true });
+  symlinkSync(target, f.ledger(otherProject));
+  const partial = f.read("--all");
+  expect(partial.rows).toHaveLength(1);
+  expect(partial.rows[0]).toMatchObject({ projectId });
+  expect(partial.trailer).toMatchObject({ unread: [otherProject], incomplete: true });
+  expect(f.run("--project", otherProject).exitCode).toBe(1);
+});
+
+test("export --all refuses a review root that is not a real directory instead of naming it a project (#269)", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  const moved = join(f.outside.dir, "review-elsewhere");
+  require("node:fs").renameSync(f.review, moved);
+  symlinkSync(moved, f.review);
+  const result = f.run("--all");
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+  expect(result.stderr.toString()).toContain("The review directory must be a real directory");
+});

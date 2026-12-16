@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `arev recurrence` names a ledger with a malformed event as unread instead of crashing, withholds a secret-shaped head, disposition or pass from its output, and gives the cause and a next step for every unread ledger. `arev export --all` no longer lists a stray entry inside a read project as unread, and refuses a review root that is not a real directory (#269).
 - A passing `arev gate` now lists open advisories and shows how to resolve one for the selected PR and head. Advisory findings still allow the gate to pass (#267).
 
 ## 0.30.0

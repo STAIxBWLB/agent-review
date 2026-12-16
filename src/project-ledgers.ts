@@ -44,3 +44,13 @@ export function projectLedgers(review: string): ProjectLedger[] {
   }
   return files.sort((a, b) => a.project.localeCompare(b.project));
 }
+
+/**
+ * The discovery errors that stand for a project ledger nobody could read. An error for an entry inside a project whose
+ * ledger was discovered (a stray symlink beside `ledger.jsonl`, or a directory under it) does not: that project is read.
+ */
+export function unreadProjectEntries(entries: readonly ProjectLedger[]): (ProjectLedger & { error: Refusal })[] {
+  const discovered = entries.flatMap(entry => entry.file === undefined ? [] : [entry.project]);
+  return entries.filter((entry): entry is ProjectLedger & { error: Refusal } => entry.error !== undefined &&
+    !discovered.some(project => entry.project === project || entry.project.startsWith(`${project}/`)));
+}

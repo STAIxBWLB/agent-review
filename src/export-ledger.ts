@@ -4,7 +4,7 @@ import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { frame } from "./frame.ts";
 import { RESOLVE_DISPOSITIONS, Refusal, reviewHome, secretShaped, shown, withLedgerReaderAt } from "./ledger.ts";
-import { projectLedgers } from "./project-ledgers.ts";
+import { projectLedgers, reviewRootProject, unreadProjectEntries } from "./project-ledgers.ts";
 
 const schema = "agent-review.ledger-export/v1";
 const passedTypes = new Set(["packet", "evidence.attached", "gate", "post", "decision"]);
@@ -126,10 +126,16 @@ export function exportLedgerJsonl(
   const home = reviewHome();
   const review = join(home, "review");
   const unreadProjects = new Set<string>();
-  const ledgers = projectLedgers(review).filter(({ file, project }) => {
+  const entries = projectLedgers(review);
+  // The review root itself failing means no project could be discovered, which is a refusal, not one unread project.
+  const root = entries.find(entry => entry.project === reviewRootProject && entry.error !== undefined);
+  if (root?.error) throw root.error;
+  // Only a project ledger that could not be discovered is unread; a stray entry inside a read project is not.
+  for (const { project } of unreadProjectEntries(entries)) if (options.project === undefined) unreadProjects.add(project);
+  const ledgers = entries.filter(({ file, project }) => {
     const readable = file !== undefined && !secretShaped(project);
     if (options.project !== undefined) return readable && project === options.project;
-    if (!readable) unreadProjects.add(project);
+    if (file !== undefined && !readable) unreadProjects.add(project);
     return readable;
   });
   if (options.project !== undefined && ledgers.length === 0) {

@@ -329,7 +329,7 @@ case `next` is also printed and the command exits 1.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"3.1.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"3.2.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade
@@ -373,6 +373,69 @@ consumer moving from 0.20.x compares against those values.
 Callers own authority. Pass `person: true` to `resolveFinding` only for an
 authenticated person's action. The CLI uses the terminal for that decision,
 and the console plugin uses an authenticated action through `resolveFindingAt`.
+
+### One directly instructed conductor action
+
+A trusted host can apply one decision or finding disposition that a person
+directly instructed in the configured conductor's own session. The host
+authenticates that peer and session, checks the live repository and PR pins,
+and independently matches **every operand** against the instruction. Task
+descriptions, peer messages, model output and repository files grant no
+authority. AREV supplies no CLI flag, MCP tool or reusable approval token
+for this operation.
+
+Before loading this feature, check the installed package's `coreContract`
+for major 3 and minor at least 2. Dynamically import the core, check that
+`CORE_CONTRACT` agrees, and require both functions. Leave this feature off
+on older installations. Coordinate the consumer floor after publication.
+
+```ts
+const { project, revision } = core.conductorSnapshot(cwd, { home })
+const action = { kind: "decide", project, revision, pr, head, record,
+  as: "split", rationale } as const
+const result = core.applyConductorAction(cwd, action, (request, digest) =>
+  host.verifyDirectInstruction(session, request, digest), { home })
+```
+
+`conductorSnapshot` reads an existing ledger and also returns its events.
+Keep them private. The revision is the SHA-256 of the ledger bytes. The
+synchronous host verifier receives a frozen copy of the action and the
+SHA-256 of its canonical JSON. Return `undefined` to refuse. Only on an
+exact match, return `{ actor, instruction, digest }` with the executing peer
+and an opaque instruction ID unique in the project. Both start with an
+ASCII letter or digit and allow letters, digits, dots, underscores and
+hyphens. The actor is limited to 64 characters and cannot be `user`,
+`person` or `agent`. Instruction IDs also allow colons and have a
+128-character limit. Never supply a prompt or credential as a reference.
+
+Both forms of `ConductorAction` require the snapshot's project and revision,
+the full expected head and an explicit thread. AREV checks the current
+record and snapshot again under the ledger lock.
+
+- `decide` requires a numbered PR, the latest full record ID, `as` set to
+  `redesign`, `narrow`, `split` or `continue`, and a rationale. When a stop
+  prevented a review of the current PR head, pass `record: null` and the
+  full PR `base` commit. AREV verifies local history and the latched stop
+  using the merge-base rules. A decision restarts only that PR's rounds.
+- `resolve` requires a numbered PR or `"none"`, the latest full record ID
+  in that thread and a `finding` on that record. `accepted` needs a
+  rationale, including for a reviewable `coverage:<path>` skip. `fixed`
+  and `false_positive` require an `evidence` array with at least one
+  reference. `deferred` requires a linked `issue` and a blocking finding
+  also needs a prior `narrow` or `split` on that PR.
+
+A successful call returns a `ConductorResult` with `status: "applied"`
+and the appended event. Retry the original action with the same
+`ConductorConfirmation` to recover `"already_applied"` and the original
+event. Conflicting instructions, stale snapshots and invalid targets
+raise `Refusal` with a `next` step. A retry never repeats the write.
+Recheck the gate independently after either result.
+
+The existing v1 decision and resolve events carry `by: "agent"`, the
+actual `actor`, the head and a `delegation` receipt. `arev show --pr N`
+and its `--json` form distinguish these actions from terminal decisions
+and ordinary agent resolutions. No task approval or status post follows
+from the call.
 
 ### Ledger JSONL export
 
@@ -422,7 +485,9 @@ head and base.
   reflects subsequent finding resolutions.
 - For any export target, `--record ID` selects one record by full ID or a
   unique prefix of at least eight hex characters, scoped by any head or PR
-  selector. Explicit exports use that record's findings and later dispositions.
+  selector. Explicit exports use that record's findings and later dispositions
+  in its thread. A delegated resolution applies only to the record it names,
+  even when another review shares the same head and finding ID.
 - `arev export --to markdown` prints the recorded review and finding lifecycle.
 
 - `arev export --to ares [--head SHA] [--pr N|none] [--record ID]` emits one

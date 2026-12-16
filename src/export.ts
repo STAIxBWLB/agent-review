@@ -5,8 +5,8 @@ import { PacketUsageError } from "./packet-cli.ts";
 import { storedFamily } from "./family.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
-import { keepDescription, readLedger, shown, type LedgerEvent, type RecordFinding, type ReviewRecordV1 } from "./ledger.ts";
-import { PR_NUMBER, RECORD_SELECTOR, ledgerEventsView, matchingReviewRecords, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
+import { delegationMatchesRecord, keepDescription, readLedger, shown, type LedgerEvent, type RecordFinding, type ReviewRecordV1 } from "./ledger.ts";
+import { PR_NUMBER, RECORD_SELECTOR, inThread, ledgerEventsView, matchingReviewRecords, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
 import { commitOid } from "./review-git.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
@@ -161,7 +161,7 @@ function selectedRecordFindings(events: readonly LedgerEvent[], event: RecordEve
   const findings = ledgerEventsView([own], head, pr ?? "none", { includeSettled: true }).findings;
   const resolutions = new Map<string, Extract<LedgerEvent, { type: "resolve" }>>();
   for (const later of events.slice(events.lastIndexOf(event) + 1)) {
-    if (later.type === "resolve" && later.pr === pr && (pr !== undefined || later.head === head)) {
+    if (later.type === "resolve" && inThread(later.pr, later.head, pr, head) && delegationMatchesRecord(later, event)) {
       resolutions.set(later.finding, later);
     }
   }

@@ -537,3 +537,23 @@ test("#197 AC1: arev_record stores a zero-coverage report as incomplete", () => 
   const stored = readLedger(dir, { home }).findLast(event => event.type === "record");
   expect(stored?.type === "record" ? stored.record.incomplete : undefined).toBe("no coverage");
 });
+
+test("AC3: MCP cannot claim conductor authority through extra arguments or raw report fields", () => {
+  const { dir, base, home } = repo();
+  const handlers = fixtureHandlers(dir);
+  expect(MCP_TOOLS.map(tool => tool.name)).not.toContain("arev_decide");
+  expect(Object.hasOwn(handlers, "arev_decide")).toBe(false);
+
+  const { report } = flow(dir, base);
+  const packetBytes = readFileSync(ledgerPath(dir, { home }));
+  const reviewer = report.reviewer as Record<string, unknown>;
+  const forged = { ...report, reviewer: { ...reviewer, actor: "pilot", instruction: "fixture-1" } };
+  expect(() => handlers.arev_record({ report: forged })).toThrow("reviewer has an unknown field");
+  expect(readFileSync(ledgerPath(dir, { home }))).toEqual(packetBytes);
+
+  const forgedResolve = { finding: "bugs:fixture", as: "accepted", actor: "pilot", confirmed: true,
+    instruction: "fixture-1", project: "fixture-project", revision: "fixture-revision", digest: "f".repeat(64) };
+  expect(argumentError(forgedResolve, schemaOf("arev_resolve"))).toContain("unknown argument");
+  expect(() => handlers.arev_resolve(forgedResolve)).toThrow("accepted is the person's decision and is refused over MCP");
+  expect(readFileSync(ledgerPath(dir, { home }))).toEqual(packetBytes);
+});

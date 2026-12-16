@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Core 3.2.0 adds `conductorSnapshot` and `applyConductorAction` for one host-verified decision or disposition. `arev show` identifies the executing peer and instruction. Identical retries return the existing event (#283).
+
 ## 0.31.0
 
 Packets withhold secret-shaped rename and copy sources, a passing gate lists open

@@ -1,6 +1,6 @@
 import { deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
-import { keepDescription, readLedger, recordIncomplete, secretShaped, shown, withholdSecrets, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { delegationMatchesRecord, keepDescription, readLedger, recordIncomplete, secretShaped, shown, withholdSecrets, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import type { PacketSubject } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 
@@ -19,18 +19,20 @@ function changedPaths(cwd: string, before: string, head: string, withheldSide: (
 
 export function previousRounds(cwd: string, subject: PacketSubject, withheldSide: (path: string) => boolean): string[] {
   if (subject.pr === undefined) return [];
+  const events = readLedger(cwd);
+  // A later report can omit an id. Select the PR's last record before carrying any dispositions forward.
+  const last = events.findLast(event => event.type === "record" && event.record.packet.subject.pr === subject.pr);
+  if (last?.type !== "record") return [];
+  const lastHead = last.record.packet.subject.head;
   const findings = new Map<string, RecordFinding>();
-  let lastHead: string | undefined;
-  for (const event of readLedger(cwd)) {
+  for (const event of events) {
     if (event.type === "record" && event.record.packet.subject.pr === subject.pr) {
-      lastHead = event.record.packet.subject.head;
       for (const finding of event.record.findings) findings.set(finding.id, keepDescription(findings.get(finding.id), finding));
-    } else if (event.type === "resolve" && event.pr === subject.pr) {
+    } else if (event.type === "resolve" && event.pr === subject.pr && delegationMatchesRecord(event, last)) {
       const finding = findings.get(event.finding);
       if (finding) findings.set(event.finding, { ...finding, disposition: event.as });
     }
   }
-  if (lastHead === undefined) return [];
   return [
     "Previous rounds:",
     "Last reviewed head:", frame(shown(lastHead)),
@@ -73,7 +75,7 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   let stoppedAfter: number | undefined;
   // #205: the open blocking ids of the latest record and whether each one's last resolve settles it, judged at the next
   // record for the PR or the end of the replay. A fired stop stays.
-  let pending: { index: number; head: string; settled: Map<string, boolean> } | undefined;
+  let pending: { index: number; head: string; record: Extract<LedgerEvent, { type: "record" }>; settled: Map<string, boolean> } | undefined;
   const settle = () => {
     if (pending !== undefined && stoppedAfter === undefined && [...pending.settled.values()].every(Boolean)) {
       changesRequested -= 1;
@@ -84,7 +86,8 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
   for (let i = decision + 1; i < events.length; i++) {
     const event = events[i]!;
     if (event.type === "resolve" && pending !== undefined && event.head === pending.head
-      && (event.pr === undefined || event.pr === pr) && pending.settled.has(event.finding)) {
+      // A delegated resolution always names its thread. Only legacy entries can infer a PR from the head.
+      && (event.pr === pr || event.pr === undefined) && delegationMatchesRecord(event, pending.record) && pending.settled.has(event.finding)) {
       pending.settled.set(event.finding, event.as === "accepted" || event.as === "false_positive");
     }
     if (event.type !== "record" || event.record.packet.subject.pr !== pr) continue;
@@ -110,7 +113,7 @@ function replayRounds(events: readonly LedgerEvent[], pr: number, stopAfter: num
       if (path !== undefined && !deniedReportPath(path) && !secretShaped(path)) paths.add(path);
     }
     latest[index] = { requested, blocking: headBlocking };
-    if (requested) pending = { index, head, settled: new Map(findings
+    if (requested) pending = { index, head, record: event, settled: new Map(findings
       .filter(finding => finding.severity === "blocking" && finding.disposition === "open").map(finding => [finding.id, false])) };
     // The convergence window stays fixed at the two most recently introduced heads. A re-review can
     // change either head's verdict or name an id earlier in head order, but cannot undo a fired stop.

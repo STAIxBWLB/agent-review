@@ -8,7 +8,7 @@ import { mcpHandlers } from "../src/mcp.ts";
 import { modelFamily, reviewerFamilyKnown } from "../src/family.ts";
 import { gateReport } from "../src/gate.ts";
 import { appendEvent, ledgerPath, recordId, Refusal, secretShaped, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
-import { parseReviewRecord, resolveCommand, resolveFinding } from "../src/record.ts";
+import { applyConductorAction, conductorSnapshot, parseReviewRecord, resolveCommand, resolveFinding } from "../src/record.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -1548,4 +1548,92 @@ test("a lean compliance advisory passes the gate, and an independent blocking de
     expect(JSON.stringify(result.open)).toContain("bugs:open-one");
     expect(JSON.stringify(result.open)).not.toContain("compliance:duplicate-normalizer");
   }
+});
+
+test("#283 a PR-only decision requires a latched stop and local head/base history", () => {
+  const { repo, home, older, base, head } = fixture("[review]\nstop_after = 2\n");
+  for (const [pr, list] of [[7, [older, base]], [8, [older]]] as const) {
+    for (const previous of list) {
+      const subject: Subject = { kind: "pr", head: previous, mergeBase: older, base: older, pr };
+      const record = recordFor(subject, { verdict: "changes_requested", findings: [blocking({ id: "bugs:" + previous })] });
+      appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: recordId(record), record }, { home });
+    }
+  }
+  const { project, revision } = conductorSnapshot(repo, { home });
+  const apply = (pr: number, expectedHead: string) => applyConductorAction(repo, {
+    kind: "decide", project, revision, head: expectedHead, base, pr, record: null, as: "continue", rationale: "New approach",
+  }, (_, digest) => ({ actor: "pilot", instruction: "restart", digest }), { home });
+  expect(() => apply(8, head)).toThrow(/stopped PR/);
+  expect(() => apply(7, base)).toThrow(/record id/);
+  expect(() => apply(7, "f".repeat(40))).toThrow(/unavailable/);
+  expect(conductorSnapshot(repo, { home }).revision).toBe(revision);
+  expect(apply(7, head).event).toMatchObject({ head, pr: 7, delegation: { record: null, base } });
+  const after = events(repo, home);
+  expect(roundSignal(after, 7, 2)).toMatchObject({ round: 0, latched: false });
+  expect(roundSignal(after, 8, 2).round).toBe(1);
+  const view = run(repo, { AGENTHUB_HOME: home }, "show", "--pr", "7", "--head", head, "--json");
+  expect(JSON.parse(view.stdout)).toMatchObject({ head, pr: 7, decisions: [{ as: "continue", actor: "pilot", record: null }] });
+  expect(gateReport(repo, { home, head, pr: 7 }).ok).toBe(false);
+});
+
+test("AC3: a conductor decision does not pass a gate, and accepted results stay in the selected PR record", () => {
+  const { repo, base, head, home } = fixture();
+  const recordPr = (pr: 7 | 8, findingId: string): string => {
+    const subject: Subject = { kind: "range", base, head, mergeBase: base, pr };
+    const packet = { ...packetFor(subject), id: String(pr).repeat(64),
+      units: [{ path: "src/a.ts" }, { path: "src/b.ts" }] } as PacketBlock;
+    const report = {
+      ...reportFor(subject, {
+        coverage: { reviewed: ["src/a.ts"], skipped: [{ path: "src/b.ts", reason: "not inspected" }] },
+        findings: [blocking({ id: findingId })], verdict: "changes_requested",
+      }),
+      packet: { id: packet.id, subject },
+    };
+    const record = parseReviewRecord(report, { packet });
+    const id = recordId(record);
+    appendEvent(repo, { v: 1, type: "packet", at: "2026-12-17T00:00:00.000Z", packet }, { home });
+    appendEvent(repo, { v: 1, type: "record", at: "2026-12-17T00:00:01.000Z", id, record }, { home });
+    return id;
+  };
+  const pr7Record = recordPr(7, "bugs:pr-seven");
+  recordPr(8, "bugs:pr-eight");
+
+  const before = [7, 8].map(pr => gateReport(repo, { head, pr, home }));
+  expect(before.every(result => !result.ok)).toBe(true);
+  expect(before[0]!.open).toContain("blocking findings are open: bugs:pr-seven");
+  expect(before[1]!.open).toContain("blocking findings are open: bugs:pr-eight");
+
+  const decision = conductorSnapshot(repo, { home });
+  applyConductorAction(repo, { kind: "decide", pr: 7, head, record: pr7Record, project: decision.project,
+    revision: decision.revision, as: "split", rationale: "Narrow the change before continuing." },
+  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-1", digest }), { home });
+
+  const afterDecision = [7, 8].map(pr => gateReport(repo, { head, pr, home }));
+  expect(afterDecision.every(result => !result.ok)).toBe(true);
+  expect(afterDecision[0]!.open).toContain("blocking findings are open: bugs:pr-seven");
+  expect(afterDecision[1]!.open).toContain("blocking findings are open: bugs:pr-eight");
+
+  const coverageSnapshot = conductorSnapshot(repo, { home });
+  applyConductorAction(repo, { kind: "resolve", pr: 7, head, record: pr7Record, project: coverageSnapshot.project,
+    revision: coverageSnapshot.revision, as: "accepted", finding: "coverage:src/b.ts",
+    rationale: "The skipped file is outside the narrowed change." },
+  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-2", digest }), { home });
+
+  const coverage7 = gateReport(repo, { head, pr: 7, home });
+  const coverage8 = gateReport(repo, { head, pr: 8, home });
+  expect(coverage7.coverage).toMatchObject({ skipped: 1, accepted: 1 });
+  expect(coverage8.coverage).toMatchObject({ skipped: 1, accepted: 0 });
+  expect(coverage7.ok).toBe(false);
+  expect(coverage7.open).toContain("blocking findings are open: bugs:pr-seven");
+  expect(coverage8.ok).toBe(false);
+  expect(coverage8.open).toContain("blocking findings are open: bugs:pr-eight");
+
+  const findingSnapshot = conductorSnapshot(repo, { home });
+  applyConductorAction(repo, { kind: "resolve", pr: 7, head, record: pr7Record, project: findingSnapshot.project,
+    revision: findingSnapshot.revision, as: "accepted", finding: "bugs:pr-seven",
+    rationale: "The risk was accepted in the conductor session." },
+  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-3", digest }), { home });
+
+  expect(gateReport(repo, { head, pr: 7, home })).toMatchObject({ ok: true, coverage: { accepted: 1 }, open: [] });
+  expect(gateReport(repo, { head, pr: 8, home })).toMatchObject({ ok: false, coverage: { accepted: 0 } });
 });

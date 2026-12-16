@@ -131,7 +131,7 @@ export function exportLedgerJsonl(
   const root = entries.find(entry => entry.project === reviewRootProject && entry.error !== undefined);
   if (root?.error) throw root.error;
   // Only a project ledger that could not be discovered is unread; a stray entry inside a read project is not.
-  for (const { project } of unreadProjectEntries(entries)) if (options.project === undefined) unreadProjects.add(project);
+  for (const { project } of unreadProjectEntries(entries, new Set(offsets.keys()))) if (options.project === undefined) unreadProjects.add(project);
   const ledgers = entries.filter(({ file, project }) => {
     const readable = file !== undefined && !secretShaped(project);
     if (options.project !== undefined) return readable && project === options.project;

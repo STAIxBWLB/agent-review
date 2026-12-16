@@ -79,32 +79,48 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const optionalString = (value: unknown) => value === undefined || typeof value === "string";
+/** The PR check export-ledger.ts applies: a positive safe integer. */
+const optionalPr = (value: unknown) => value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value > 0);
 
 /**
  * Whether every event has the fields `recurrences` reads. `ledgerEvents` checks syntax only, so a malformed or legacy
  * line is caught here and the whole ledger is reported unread instead of throwing a TypeError mid-count.
  */
-export function recurrenceReadable(events: readonly LedgerEvent[]): boolean {
-  return events.every(event => {
+export function malformedEventIndex(events: readonly LedgerEvent[]): number {
+  return events.findIndex(event => !recurrenceEvent(event));
+}
+
+/** An `at` that is not a timestamp would slip into every --since window, so it makes the event malformed. */
+const validAt = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+
+function recurrenceEvent(event: LedgerEvent): boolean {
+  {
     const value = event as unknown;
-    if (!isObject(value) || typeof value.at !== "string") return false;
+    if (!isObject(value) || !validAt(value.at)) return false;
     if (value.type === "resolve") {
       return typeof value.head === "string" && typeof value.finding === "string" && typeof value.as === "string" &&
-        (value.pr === undefined || typeof value.pr === "number");
+        optionalPr(value.pr);
     }
     if (value.type !== "record") return true;
     const record = value.record;
     if (!isObject(record) || !isObject(record.packet) || !isObject(record.packet.subject) || !Array.isArray(record.findings)) return false;
     const { subject } = record.packet;
-    return typeof subject.head === "string" && (subject.pr === undefined || typeof subject.pr === "number") &&
+    return typeof subject.head === "string" && optionalPr(subject.pr) &&
       record.findings.every(finding => isObject(finding) && typeof finding.id === "string" && typeof finding.term === "string" &&
-        typeof finding.disposition === "string" && optionalString(finding.text) && optionalString(finding.category));
-  });
+        typeof finding.disposition === "string" && typeof finding.text === "string" && optionalString(finding.category));
+  }
 }
 
 interface Unread { project: string; cause: string; next: string }
-const MALFORMED: Omit<Unread, "project"> = { cause: "an event lacks the fields recurrence reads",
-  next: "inspect that ledger with arev export --project and report the malformed line; the ledger is append-only, so a correction is a new event" };
+const malformed = (file: string, index: number): Omit<Unread, "project"> => ({
+  cause: `event ${index + 1} lacks the fields recurrence reads (a record packet and head, a valid time and PR, finding text)`,
+  next: `inspect event ${index + 1} of ${file} read-only and report it; recurrence leaves this ledger out while it holds that event`,
+});
+/** A cause or next step can carry a ledger value: one line, terminal-safe, screened before and after it is normalised. */
+const terminalLine = (value: string): string => {
+  if (secretShaped(value)) return "<withheld>";
+  return shown(value.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, 300));
+};
 const UNREADABLE: Omit<Unread, "project"> = { cause: "the ledger file could not be opened or parsed",
   next: "check that the ledger file is a readable regular file with one JSON event per line, then run arev recurrence again" };
 
@@ -113,7 +129,8 @@ const validDate = (value: string): boolean => {
   return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value;
 };
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-const prose = (value: string) => shown(frame(value)).replace(/\s+/g, " ").slice(0, 300);
+// The raw text is screened as well as the framed one: framing can split a value the decoded-string screen recognises.
+const prose = (value: string) => secretShaped(value) ? "<withheld>" : shown(frame(value)).replace(/\s+/g, " ").slice(0, 300);
 /** amem's lowest note text limit: `amem_remember` takes at most 3,000 characters. */
 const NOTE_MAX = 3000;
 
@@ -152,11 +169,12 @@ export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
     if (file === undefined) continue;
     let events: LedgerEvent[];
     try { events = readLedgerAt(file, { home }); } catch (error) {
-      unread.push({ project, ...(error instanceof Refusal ? { cause: error.message, next: error.next } : UNREADABLE) });
+      unread.push({ project, ...(error instanceof Refusal ? { cause: error.message, next: `${error.next} (ledger ${file})` } : { ...UNREADABLE, next: `${UNREADABLE.next} (ledger ${file})` }) });
       continue;
     }
-    if (recurrenceReadable(events)) ledgers.push({ project, events });
-    else unread.push({ project, ...MALFORMED });
+    const bad = malformedEventIndex(events);
+    if (bad < 0) ledgers.push({ project, events });
+    else unread.push({ project, ...malformed(file, bad) });
   }
   const items = recurrences(ledgers, values.min === undefined ? 3 : Number(values.min), values.since);
   if (values.json) {
@@ -170,6 +188,6 @@ export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
   if (unread.length) {
     // Results are partial: each skipped ledger is named with its cause and the step that makes it readable again.
     console.error(`arev: ${unread.length} ledger(s) could not be read, so these results leave them out:`);
-    for (const entry of unread) console.error(`  ${shown(entry.project)}: ${shown(entry.cause)}. Next: ${shown(entry.next)}.`);
+    for (const entry of unread) console.error(`  ${terminalLine(entry.project)}: ${terminalLine(entry.cause)}. Next: ${terminalLine(entry.next)}.`);
   }
 }

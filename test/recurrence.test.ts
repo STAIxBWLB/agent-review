@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { recordId, type LedgerEvent, type ReviewRecordV1 } from "../src/ledger.ts";
 import { fixture } from "./packet-fixture.ts";
@@ -171,26 +171,90 @@ test("issue #232: a category recurs over distinct PRs whose findings have differ
 
 const secretHead = "AKIAIOSFODNN7EXAMPLQ";
 
-test("a record without the expected shape names its ledger unread with a cause and next step, never a TypeError (#269)", () => {
+test("each malformed record names its own ledger unread with the event, a cause and a next step, never a TypeError (#269)", () => {
   const { repo, write, run } = setup();
   write("github.com/o/a", record(1, ["bugs:shared"]), record(2, ["bugs:shared"]), record(3, ["bugs:shared"]));
-  const broken = join(repo.home, "review", "github.com/o/broken", "ledger.jsonl");
-  mkdirSync(dirname(broken), { recursive: true });
-  // Syntactically valid lines the ledger reader accepts, but without record.packet or with a non-string head.
-  writeFileSync(broken, [
-    { v: 1, type: "record", at, id: "e".repeat(64), record: { v: 1, findings: [] } },
-    { v: 1, type: "record", at, id: "f".repeat(64), record: { v: 1, packet: { subject: { head: 7, pr: 1 } }, findings: [] } },
-  ].map(event => JSON.stringify(event) + "\n").join(""));
+  const valid = record(4, ["bugs:shared"]) as Extract<LedgerEvent, { type: "record" }>;
+  const withRecord = (change: (value: Record<string, unknown>) => unknown) =>
+    ({ ...valid, record: change(structuredClone(valid.record) as unknown as Record<string, unknown>) });
+  const cases: Record<string, unknown> = {
+    "missing-packet": withRecord(({ packet: _packet, ...rest }) => rest),
+    "number-head": withRecord(value => ({ ...value, packet: { id: packetId, subject: { head: 7, pr: 4 } } })),
+    "missing-text": withRecord(value => ({ ...value, findings: (value.findings as Record<string, unknown>[]).map(({ text: _text, ...rest }) => rest) })),
+    "zero-pr": withRecord(value => ({ ...value, packet: { id: packetId, subject: { head: head(4), pr: 0 } } })),
+    "fraction-pr": withRecord(value => ({ ...value, packet: { id: packetId, subject: { head: head(4), pr: 1.5 } } })),
+    "bad-at": { ...valid, at: "not a time" },
+  };
+  for (const [name, event] of Object.entries(cases)) {
+    const path = join(repo.home, "review", "github.com/bad", name, "ledger.jsonl");
+    mkdirSync(dirname(path), { recursive: true });
+    // A valid first event, so the event number the warning names is the second.
+    writeFileSync(path, JSON.stringify(record(5, ["bugs:other"])) + "\n" + JSON.stringify(event) + "\n");
+  }
+  const names = Object.keys(cases).map(name => `github.com/bad/${name}`).sort();
   for (const args of [["--json"], [], ["--propose"]]) {
     const result = run(...args);
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const stderr = result.stderr.toString();
     expect(stderr).not.toContain("TypeError");
-    expect(stderr).toContain("github.com/o/broken: an event lacks the fields recurrence reads. Next: inspect that ledger");
+    expect(stderr).toContain(`${names.length} ledger(s) could not be read`);
+    for (const name of names) {
+      expect(stderr).toContain(`${name}: event 2 lacks the fields recurrence reads`);
+      expect(stderr).toContain(`Next: inspect event 2 of ${join(repo.home, "review", name, "ledger.jsonl")} read-only`);
+    }
   }
   const { recurring, unread } = JSON.parse(run("--json").stdout.toString());
   expect(recurring.map((item: { id: string }) => item.id)).toEqual(["bugs:shared"]);
-  expect(unread).toEqual(["github.com/o/broken"]);
+  expect([...unread].sort()).toEqual(names);
+});
+
+test("a secret-shaped finding text is withheld before framing in --json and --propose (#269)", () => {
+  const { write, run } = setup();
+  // Framing quotes a line start, which can split a value only the raw decoded-string screen recognises.
+  const secretText = `context\ntoken=${"q".repeat(32)}`;
+  const texted = (pr: number): LedgerEvent => {
+    const event = record(pr, ["bugs:shared"]) as Extract<LedgerEvent, { type: "record" }>;
+    return { ...event, record: { ...event.record, findings: event.record.findings.map(finding => ({ ...finding, text: secretText })) } };
+  };
+  write("github.com/o/a", texted(1), texted(2), texted(3));
+  for (const args of [["--json"], ["--propose"], []]) {
+    const result = run(...args);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString()).not.toContain("q".repeat(32));
+  }
+  expect(JSON.parse(run("--json").stdout.toString()).recurring[0].text).toBe("<withheld>");
+});
+
+test("a counted finding with a secret-shaped term is withheld while a clean item stays (#269)", () => {
+  const { write, run } = setup();
+  const termed = (pr: number): LedgerEvent => {
+    const event = record(pr, ["bugs:clean-id", "bugs:control"]) as Extract<LedgerEvent, { type: "record" }>;
+    return { ...event, record: { ...event.record, findings: event.record.findings.map(finding =>
+      finding.id === "bugs:clean-id" ? { ...finding, term: secretHead } as unknown as typeof finding : finding) } };
+  };
+  write("github.com/o/a", termed(1), termed(2), termed(3));
+  const json = run("--json");
+  expect(JSON.parse(json.stdout.toString()).recurring.map((item: { id: string }) => item.id)).toEqual(["bugs:control"]);
+  for (const args of [["--json"], [], ["--propose"]]) {
+    const out = run(...args).stdout.toString();
+    expect(out).not.toContain(secretHead);
+    expect(out).not.toContain("bugs:clean-id");
+    expect(out).toContain("bugs:control");
+  }
+});
+
+test("an unknown disposition in an unread ledger's cause is screened and kept to one terminal line (#269)", () => {
+  const { write, run } = setup();
+  write("github.com/o/a", record(1, ["bugs:shared"]));
+  const odd = (as: string): LedgerEvent => ({ v: 1, type: "resolve", at, head: head(1), pr: 1, finding: "bugs:shared", as } as unknown as LedgerEvent);
+  write("github.com/o/secret", odd(`token=${"z".repeat(24)}`));
+  write("github.com/o/escape", odd("bad\u001b[31mred\nnext"));
+  const stderr = run("--json").stderr.toString();
+  expect(stderr).not.toContain("z".repeat(24));
+  expect(stderr).not.toContain("\u001b");
+  const lines = stderr.trimEnd().split("\n");
+  expect(lines).toHaveLength(3);
+  expect(lines.find(line => line.includes("github.com/o/escape"))).toContain("bad [31mred next");
 });
 
 test("a secret-shaped head or disposition in a malformed ledger is withheld from every output (#269)", () => {
@@ -215,6 +279,22 @@ test("a secret-shaped head or disposition in a malformed ledger is withheld from
   expect(byId("bugs:shared").find(row => row.pr === 1)!.heads).toEqual([]);
   expect(byId("bugs:shared").find(row => row.pr === 3)!.heads).toEqual([head(3)]);
   expect(byId("category:missing-test").find(row => row.pr === 2)).toEqual({ project: "github.com/o/a", pr: 2, heads: [], dispositions: [] });
+});
+
+test("a nested project whose directory cannot be read stays unread beside its parent's ledger (#269)", () => {
+  // chmod does not stop root from reading, so this case only runs as an ordinary user; export covers a nested known id
+  // without chmod through its cursor test.
+  if (process.getuid?.() === 0) return;
+  const { repo, write, run } = setup();
+  write("github.com/o/app", record(1, ["bugs:shared"]));
+  write("github.com/o/app/lib", record(2, ["bugs:shared"]));
+  const child = join(repo.home, "review", "github.com/o/app/lib");
+  chmodSync(child, 0o000);
+  try {
+    const result = run("--json");
+    expect(JSON.parse(result.stdout.toString()).unread).toEqual(["github.com/o/app/lib"]);
+    expect(result.stderr.toString()).toContain("github.com/o/app/lib: The review directory could not be read.");
+  } finally { chmodSync(child, 0o755); }
 });
 
 test("an unreadable or undiscoverable ledger is named with its cause and a next step (#269)", () => {

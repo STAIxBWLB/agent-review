@@ -219,10 +219,14 @@ test("export --all reports a ledger that fails before it is opened as unread and
   writeFileSync(target, JSON.stringify(record(9)) + "\n");
   mkdirSync(join(f.review, otherProject), { recursive: true });
   symlinkSync(target, f.ledger(otherProject));
+  // A healthy project that sorts after the failing one is still read and its cursor advances.
+  const laterProject = "github.com/owner/gamma";
+  f.write(laterProject, record(8));
   const partial = f.read("--all");
-  expect(partial.rows).toHaveLength(1);
-  expect(partial.rows[0]).toMatchObject({ projectId });
+  expect(partial.rows.map(row => row.projectId)).toEqual([projectId, laterProject]);
   expect(partial.trailer).toMatchObject({ unread: [otherProject], incomplete: true });
+  const offsets = JSON.parse(Buffer.from(partial.trailer.nextCursor, "base64url").toString()).offsets;
+  expect(offsets[laterProject]).toBe(readFileSync(f.ledger(laterProject)).length);
   expect(f.run("--project", otherProject).exitCode).toBe(1);
 });
 
@@ -236,4 +240,21 @@ test("export --all refuses a review root that is not a real directory instead of
   expect(result.exitCode).toBe(1);
   expect(result.stdout.toString()).toBe("");
   expect(result.stderr.toString()).toContain("The review directory must be a real directory");
+});
+
+test("export --all keeps a nested project the cursor knows as unread, beside its parent's ledger (#269)", () => {
+  const f = ledgerFixture();
+  const child = `${projectId}/lib`;
+  f.write(projectId, record(7));
+  f.write(child, record(8));
+  const first = f.read("--all");
+  expect(first.rows).toHaveLength(2);
+  // The child becomes a symlink: discovery reports it as an entry inside a read project, but the cursor knows the id.
+  const moved = join(f.outside.dir, "lib-elsewhere");
+  require("node:fs").renameSync(join(f.review, child), moved);
+  symlinkSync(moved, join(f.review, child));
+  const next = f.read("--all", "--cursor", first.trailer.nextCursor);
+  expect(next.trailer).toMatchObject({ unread: [child], incomplete: true });
+  // Without a cursor that names it, the same link is a stray entry inside a read project.
+  expect(f.read("--all").trailer).toMatchObject({ unread: [], incomplete: false });
 });

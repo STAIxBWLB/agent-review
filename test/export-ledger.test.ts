@@ -197,3 +197,90 @@ test("#195 Design 4: JSONL refuses a resolve disposition this arev does not know
   expect(deferred.read("--all").rows.map((row: { type: string; disposition?: string }) => row.disposition ?? row.type))
     .toEqual(["record", "deferred"]);
 });
+
+test("export --all lists only undiscovered or unopened project ledgers as unread (#269)", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  // A stray symlink and a nested directory inside a fully read project are not unread projects.
+  symlinkSync(f.outside.dir, join(f.review, projectId, "stray-link"));
+  mkdirSync(join(f.review, projectId, "notes", "deeper"), { recursive: true });
+  symlinkSync(f.outside.dir, join(f.review, projectId, "notes", "deeper", "link"));
+  const clean = f.read("--all");
+  expect(clean.trailer).toMatchObject({ unread: [], incomplete: false });
+  expect(clean.rows).toHaveLength(1);
+});
+
+test("export --all reports a ledger that fails before it is opened as unread and keeps reading the rest (#269)", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  // ledger.jsonl is a symlink: discovery finds it, the reader refuses it before opening, so the pre-open branch runs.
+  // A symlink fails before open for every user, including root on CI, unlike a chmod-based fixture.
+  const target = join(f.outside.dir, "ledger.jsonl");
+  writeFileSync(target, JSON.stringify(record(9)) + "\n");
+  mkdirSync(join(f.review, otherProject), { recursive: true });
+  symlinkSync(target, f.ledger(otherProject));
+  // A healthy project that sorts after the failing one is still read and its cursor advances.
+  const laterProject = "github.com/owner/gamma";
+  f.write(laterProject, record(8));
+  const partial = f.read("--all");
+  expect(partial.rows.map(row => row.projectId)).toEqual([projectId, laterProject]);
+  expect(partial.trailer).toMatchObject({ unread: [otherProject], incomplete: true });
+  const offsets = JSON.parse(Buffer.from(partial.trailer.nextCursor, "base64url").toString()).offsets;
+  expect(offsets[laterProject]).toBe(readFileSync(f.ledger(laterProject)).length);
+  expect(f.run("--project", otherProject).exitCode).toBe(1);
+});
+
+test("export --all refuses a review root that is not a real directory instead of naming it a project (#269)", () => {
+  const f = ledgerFixture();
+  f.write(projectId, record(7));
+  const moved = join(f.outside.dir, "review-elsewhere");
+  require("node:fs").renameSync(f.review, moved);
+  symlinkSync(moved, f.review);
+  const result = f.run("--all");
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+  expect(result.stderr.toString()).toContain("The review directory must be a real directory");
+});
+
+test("export --all keeps a nested project the cursor knows as unread, beside its parent's ledger (#269)", () => {
+  const f = ledgerFixture();
+  const child = `${projectId}/lib`;
+  f.write(projectId, record(7));
+  f.write(child, record(8));
+  const first = f.read("--all");
+  expect(first.rows).toHaveLength(2);
+  // The child becomes a symlink: discovery reports it as an entry inside a read project, but the cursor knows the id.
+  const moved = join(f.outside.dir, "lib-elsewhere");
+  require("node:fs").renameSync(join(f.review, child), moved);
+  symlinkSync(moved, join(f.review, child));
+  const next = f.read("--all", "--cursor", first.trailer.nextCursor);
+  expect(next.trailer).toMatchObject({ unread: [child], incomplete: true });
+  // Without a cursor that names it, the same link is a stray entry inside a read project.
+  expect(f.read("--all").trailer).toMatchObject({ unread: [], incomplete: false });
+});
+
+test("export --all keeps cursor-known projects below an intermediate link, or behind a directory ledger, as unread (#269)", () => {
+  const f = ledgerFixture();
+  const lib = `${projectId}/modules/lib`, other = `${projectId}/other`;
+  f.write(projectId, record(7));
+  f.write(lib, record(8));
+  f.write(other, record(9));
+  const first = f.read("--all");
+  expect(first.rows).toHaveLength(3);
+  // The intermediate directory becomes a link: discovery stops at modules, but the cursor knows modules/lib below it.
+  const moved = join(f.outside.dir, "modules-elsewhere");
+  require("node:fs").renameSync(join(f.review, projectId, "modules"), moved);
+  symlinkSync(moved, join(f.review, projectId, "modules"));
+  // A directory takes another known project's ledger path; traversal continues below it.
+  require("node:fs").rmSync(f.ledger(other));
+  mkdirSync(f.ledger(other));
+  f.write(`${other}/ledger.jsonl/nested`, record(10));
+  const next = f.read("--all", "--cursor", first.trailer.nextCursor);
+  expect(next.trailer.unread).toEqual([lib, other].sort());
+  expect(next.trailer.incomplete).toBe(true);
+  expect(next.rows.map(row => row.projectId)).toEqual([`${other}/ledger.jsonl/nested`]);
+  const offsets = JSON.parse(Buffer.from(next.trailer.nextCursor, "base64url").toString()).offsets;
+  const before = JSON.parse(Buffer.from(first.trailer.nextCursor, "base64url").toString()).offsets;
+  expect(offsets[lib]).toBe(before[lib]);
+  expect(offsets[other]).toBe(before[other]);
+});

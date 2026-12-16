@@ -7,7 +7,7 @@ import { isDenied } from "@staix/agent-mem/platform";
 import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
-import { appendEvent, githubRepository, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { appendEvent, githubRepository, lineShaped, Refusal, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { advisoryCapGuidance, previousRounds } from "./review-rounds.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
@@ -844,6 +844,24 @@ export function buildPacket(cwd: string, request: PacketRequest, options: Packet
   }
 }
 
+/** A path the ledger screen would refuse: as a decoded string, or as it sits quoted in a JSON line. */
+function sensitivePath(path: string): boolean {
+  return secretShaped(path) || lineShaped(JSON.stringify(path));
+}
+
+function sensitivePathRefusal(): Refusal {
+  return new Refusal("a changed path matches a secret pattern, so no packet was built",
+    "rename the sensitive file in the reviewed change and rebuild the packet");
+}
+
+/** Screen a packet the way its ledger event is screened, so a caller can refuse before writing any of its files. */
+export function screenPacket(packet: ReviewPacket): void {
+  if ([...stringsIn(packet)].some(secretShaped) || lineShaped(JSON.stringify(packet))) {
+    throw new Refusal("the packet matches a secret pattern, so no packet files were written",
+      "rename or remove the sensitive input in the reviewed change and rebuild the packet");
+  }
+}
+
 function buildPacketFromIndex(
   root: string, subject: PacketSubject, scopes: string[], gitOptions: string[],
   indexFile?: string, workspace?: WorkspaceInventory,
@@ -918,7 +936,9 @@ function buildPacketFromIndex(
     diff([...RENAME_OPTIONS, "--numstat", "-z"], []), "the changed-file counts",
   ));
   // A secret-shaped side is withheld like a deny-listed one, so a rename or copy source never reaches the brief or patch.
-  const withheldSide = (side: string) => isDenied(side) || secretShaped(side);
+  // A secret-shaped destination is the path the packet would carry, so the packet is refused before it is returned.
+  const withheldSide = (side: string) => isDenied(side) || sensitivePath(side);
+  if (groups.some(group => sensitivePath(group.paths.at(-1)!))) throw sensitivePathRefusal();
   const attrs = readAttributes(root, subject.mergeBase, groups.filter(group => !group.paths.some(withheldSide)).flatMap(group => group.paths));
   const units: PacketUnit[] = [], excluded: PacketExcluded[] = [];
   const ruleTargets: { path: string; sides: string[] }[] = [];

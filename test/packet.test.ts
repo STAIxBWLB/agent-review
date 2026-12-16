@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { coverageGap, repositoryPath, type ReviewPacket } from "../src/packet.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
+import { Refusal } from "../src/ledger.ts";
+import { writePacketBundle } from "../src/packet-cli.ts";
 
 function portedFixture() {
   const repo = fixture();
@@ -773,14 +775,18 @@ test("a copy whose source is secret-shaped is withheld as denied", () => {
   write(`${secret}.txt`, body);
   git("add", ".");
   git("commit", "-qm", "base");
-  write(`${secret}.txt`, body + "an edit so the source is in the diff\n");
+  // Deleting the source and adding two files from it makes Git report one rename and one copy of the same source.
+  rmSync(join(dir, `${secret}.txt`));
+  write("moved.txt", body);
   write("copy.txt", body);
-  git("add", ".");
+  git("add", "-A");
   git("commit", "-qm", "head");
   const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
-  expect(bundle.packet.excluded).toContainEqual({ path: "copy.txt", reason: "denied" });
-  expect(bundle.brief).not.toContain("copy.txt ->");
-  expect(bundle.diff).not.toContain("copy from");
+  expect(bundle.packet.excluded).toEqual(expect.arrayContaining([
+    { path: "copy.txt", reason: "denied" }, { path: "moved.txt", reason: "denied" },
+  ]));
+  expect(bundle.brief).not.toContain(secret);
+  expect(bundle.diff).not.toContain(secret);
 });
 
 test("a secret-shaped rename destination is refused without leaking", () => {
@@ -795,7 +801,44 @@ test("a secret-shaped rename destination is refused without leaking", () => {
   const result = cli("packet", "--from", "HEAD~1", "--to", "HEAD", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stdout + result.stderr).not.toContain(secret);
-  expect(result.stderr).toContain("the packet event matches a secret pattern and was not written");
+  expect(result.stderr).toContain("a changed path matches a secret pattern, so no packet was built");
+  expect(result.stderr).toContain("rename the sensitive file in the reviewed change and rebuild the packet");
   expect(existsSync(out)).toBe(false);
+  for (const path of filesUnder(home)) expect(readFileSync(path, "utf8")).not.toContain(secret);
+});
+
+test("the core buildPacket refuses a secret-shaped destination, including one only the JSON line screen catches", () => {
+  for (const name of ["AKIAIOSFODNN7EXAMPLQ.txt", "password=abc1234"]) {
+    const { dir, git, write } = fixture();
+    write("plain.txt", "ordinary text that stays the same across the move\n".repeat(8));
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("mv", "plain.txt", name);
+    git("commit", "-qm", "head");
+    let caught: unknown;
+    try { isolatedPacket(dir, { kind: "commit", commit: "HEAD" }); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(Refusal);
+    expect(String(caught)).toContain("a changed path matches a secret pattern");
+    expect(String(caught)).not.toContain(name);
+  }
+});
+
+test("writePacketBundle screens the packet before any write, ahead of an existing packet.json", () => {
+  const { dir, home, git, write } = fixture();
+  write("a.txt", "one\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("a.txt", "two\n");
+  git("commit", "-qam", "head");
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  const secret = "AKIAIOSFODNN7EXAMPLQ";
+  const tainted = { ...bundle, packet: { ...bundle.packet, excluded: [{ path: `${secret}.txt`, reason: "denied" as const }] } };
+  const out = join(home, "out");
+  mkdirSync(out);
+  writeFileSync(join(out, "packet.json"), "sentinel\n");
+  expect(() => writePacketBundle(dir, tainted, { advisoryCap: 3 } as Parameters<typeof writePacketBundle>[2], out))
+    .toThrow("the packet matches a secret pattern, so no packet files were written");
+  expect(readdirSync(out)).toEqual(["packet.json"]);
+  expect(readFileSync(join(out, "packet.json"), "utf8")).toBe("sentinel\n");
   for (const path of filesUnder(home)) expect(readFileSync(path, "utf8")).not.toContain(secret);
 });

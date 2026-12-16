@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { accessSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { memoryGitArgv, memoryGitEnv } from "@staix/agent-mem/platform";
 import { frame, safeCopyText } from "./frame.ts";
@@ -158,6 +158,16 @@ async function lookup(root: string, packet: ReviewPacket, executable: string, cw
   return await decodeHints(raw, root, packet.subject, files, git) ?? unavailable("invalid or incompatible response");
 }
 
+/** hostExecutable's checks for one directory: a regular, executable file whose real path is allowed. */
+function executableIn(directory: string, cli: string, allowed: (path: string) => boolean): string | undefined {
+  const candidate = join(directory, cli);
+  try {
+    if (!statSync(candidate).isFile()) return undefined;
+    accessSync(candidate, constants.X_OK);
+    return allowed(realpathSync(candidate)) ? resolve(candidate) : undefined;
+  } catch { return undefined; }
+}
+
 // The 0.4.0 plugin launcher looks for another alean under the data home, then on PATH.
 // Expose just that executable in the private home, never the caller's home or search path.
 function linkNative(cwd: string, launcher: string, path: string, outside: (path: string) => boolean,
@@ -165,9 +175,12 @@ function linkNative(cwd: string, launcher: string, path: string, outside: (path:
   const data = XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME
     : HOME && isAbsolute(HOME) ? join(HOME, ".local", "share") : undefined;
   const bin = data && join(data, "alean", "bin");
-  const search = bin && !bin.includes(delimiter) && outside(bin) ? bin + delimiter + path : path;
   const launcherDir = dirname(realpathSync(launcher));
-  const native = hostExecutable("alean", search, target => outside(target) && dirname(target) !== launcherDir);
+  const allowed = (target: string) => outside(target) && dirname(target) !== launcherDir;
+  // The data-home bin is checked on its own rather than joined into a search path, so a directory whose path holds the
+  // PATH delimiter is still found instead of being split apart or skipped.
+  const native = (bin && outside(bin) ? executableIn(bin, "alean", allowed) : undefined) ??
+    hostExecutable("alean", path, allowed);
   if (!native) return;
   const privateBin = join(cwd, ".local", "share", "alean", "bin");
   mkdirSync(privateBin, { recursive: true, mode: 0o700 });

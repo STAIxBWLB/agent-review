@@ -1,8 +1,28 @@
 import { types } from "node:util";
-import type { ReviewAnchor, ReviewSelector } from "@staix/agent-console/contract";
 import { deniedReportPath, foldPathSegment } from "./deny.ts";
 import { sanitize } from "./frame.ts";
-export type { ReviewAnchor, ReviewSelector, ReviewThread } from "@staix/agent-console/contract";
+
+/*
+ * The review anchor types, copied from @staix/agent-console 0.2.0 `src/contract.ts` so a consumer of
+ * @staix/agent-review/core type-checks without that package, which is a devDependency here. The shapes are unchanged;
+ * scripts/check-pack.ts keeps them assignable both ways to the console's own.
+ */
+export type ReviewSelector =
+  | { kind: "lineRange"; startLine: number; endLine: number }
+  | { kind: "textQuote"; exact: string; prefix: string; suffix: string }
+  | { kind: "diffHunk"; hunkHeader: string }
+  | { kind: "structural"; scheme: string; ref: string }
+  | { kind: "region"; x: number; y: number; width: number; height: number; page?: number };
+/** A review anchor, stored unchanged by the owning tool. Bounds: exact <= 2000 chars, prefix/suffix <= 64, 1-4 selectors. */
+export interface ReviewAnchor {
+  path: string;
+  side?: "base" | "head";
+  contentHash?: string;
+  projection?: { name: string; version: string };
+  selectors: ReviewSelector[];
+}
+/** One comment thread on an anchor; body <= 4000 chars, at most 200 threads per view. */
+export interface ReviewThread { id: string; anchor: ReviewAnchor; body: string; author: string; at: string; state?: "open" | "resolved" }
 
 /**
  * Ported from agent-hub `src/hub/review-anchor.ts` at 697cd2a1e089055e3396692f70f2cf691fe90fc9. Projected diffs are

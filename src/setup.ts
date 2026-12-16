@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { EXIT } from "@staix/cli-output";
 import { comparablePath, Refusal, reviewHome } from "./ledger.ts";
+import { hostExecutable } from "./host.ts";
 import { reviewEnv } from "./review-git.ts";
 
 export interface SetupHost {
@@ -84,6 +85,13 @@ export function setupHosts(cwd: string, env: NodeJS.ProcessEnv = process.env, re
 /** The host resolves the installed launcher on PATH on each start. */
 function launch(): { command: string; args: string[] } {
   return { command: SERVER, args: ["mcp"] };
+}
+
+/** The registration starts the bare `arev`, so a host cannot start it when PATH has none: say so with the next step. */
+export function launcherWarning(env: NodeJS.ProcessEnv): string | undefined {
+  if (hostExecutable(SERVER, env.PATH ?? "")) return undefined;
+  return `arev: warning: \`${SERVER}\` is not on PATH, so the host cannot start the registered server.\n` +
+    `next: install @staix/agent-review globally (or link its bin) so \`${SERVER}\` resolves on PATH, then restart the host.`;
 }
 
 interface ReceiptFile { name: string; sha: string }
@@ -487,6 +495,8 @@ export function setupCommand(cwd: string, args: readonly string[]): number {
     if (!flags.includes("--apply")) {
       for (const line of lines) console.log(line);
       console.log(`Preview only. Run arev setup ${name} --apply to write these changes.`);
+      const warning = launcherWarning(env);
+      if (warning) console.error(warning);
       return EXIT.ok;
     }
 
@@ -561,6 +571,8 @@ export function setupCommand(cwd: string, args: readonly string[]): number {
 
     console.log(`arev setup ${name}: applied; ${target.config} registers \`${SERVER}\`, skill in ${skillTarget}`);
     console.log(`arev setup ${name} --undo restores ${target.config} as it was`);
+    const warning = launcherWarning(env);
+    if (warning) console.error(warning);
     return EXIT.ok;
   } catch (error) {
     if (error instanceof Refusal) {

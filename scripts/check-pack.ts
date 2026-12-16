@@ -5,6 +5,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import manifest from "../package.json";
 import { CORE_CONTRACT } from "../src/core.ts";
+import type * as Console from "@staix/agent-console/contract";
+import type * as Core from "../src/core.ts";
+
+// #270 AC3: core carries its own copy of the console's anchor types; this fails the typecheck when they drift apart.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const anchorTypesMatch: [Same<Core.ReviewAnchor, Console.ReviewAnchor>, Same<Core.ReviewSelector, Console.ReviewSelector>,
+  Same<Core.ReviewThread, Console.ReviewThread>] = [true, true, true];
+void anchorTypesMatch;
 
 const rootFiles = new Set(["package.json", "README.md", "LICENSE", "fixtures/review/cases.json"]);
 const directories = ["bin/", "src/", "skills/"];
@@ -35,7 +43,7 @@ function checkPackedImports(root: URL, directory: string, archive: string): void
   const unpack = spawnSync("tar", ["-xzf", archive, "--strip-components", "1", "-C", installed], options);
   if (unpack.status !== 0) {
     throw new Error(`Cannot extract ${archive} into the temporary project. Run bun scripts/check-pack.ts to reproduce.
-${unpack.stderr ?? unpack.error?.message ?? ""}`);
+${unpack.stderr || unpack.error?.message || ""}`);
   }
 
   // Use the exact runtime dependencies already installed from bun.lock. The
@@ -66,7 +74,35 @@ ${unpack.stderr ?? unpack.error?.message ?? ""}`);
   `], options);
   if (smoke.status !== 0) {
     throw new Error(`Cannot verify ${manifestExport}, ${coreExport} and ${fixtureExport} from ${archive}. Check package.json exports and run bun scripts/check-pack.ts to reproduce.
-${smoke.stderr ?? smoke.error?.message ?? ""}`);
+${smoke.stderr || smoke.error?.message || ""}`);
+  }
+
+  // #270 AC3: a consumer type-checks the core export with only the runtime dependencies (and Bun's types) installed,
+  // so no core type may come from a devDependency such as @staix/agent-console.
+  for (const types of ["@types/bun", "bun-types", "@types/node", "undici-types"]) {
+    const source = fileURLToPath(new URL(`node_modules/${types}`, root));
+    const target = join(modules, types);
+    if (!existsSync(source) || existsSync(target)) continue;
+    mkdirSync(dirname(target), { recursive: true });
+    symlinkSync(source, target, "dir");
+  }
+  writeFileSync(join(directory, "consumer.ts"), `import type { ReviewAnchor, ReviewSelector, ReviewThread } from "${coreExport}";
+import { CORE_CONTRACT, parseReviewAnchor } from "${coreExport}";
+const selector: ReviewSelector = { kind: "lineRange", startLine: 1, endLine: 1 };
+const anchor: ReviewAnchor = { path: "a.ts", selectors: [selector] };
+const thread: ReviewThread = { id: "t", anchor, body: "b", author: "a", at: "2026-01-01T00:00:00Z" };
+export const used = [CORE_CONTRACT, parseReviewAnchor, thread] as const;
+`);
+  writeFileSync(join(directory, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { target: "ESNext", module: "Preserve", moduleResolution: "Bundler", strict: true,
+      noUncheckedIndexedAccess: true, allowImportingTsExtensions: true, noEmit: true, types: ["bun"] },
+    files: ["consumer.ts"],
+  }));
+  const tsc = fileURLToPath(new URL("node_modules/typescript/bin/tsc", root));
+  const typecheck = spawnSync(process.execPath, [tsc, "-p", "tsconfig.json"], { ...options, timeout: 60_000 });
+  if (typecheck.status !== 0) {
+    throw new Error(`A consumer cannot type-check ${coreExport} from ${archive} without devDependencies. Keep core types inside the package and run bun scripts/check-pack.ts to reproduce.
+${typecheck.stdout || typecheck.stderr || typecheck.error?.message || ""}`);
   }
 }
 
@@ -80,7 +116,7 @@ function checkPack(root: URL): void {
     });
     if (pack.status !== 0) {
       throw new Error(`Cannot pack @staix/agent-review. ${inspectPack}
-${pack.stderr ?? pack.error?.message ?? ""}`);
+${pack.stderr || pack.error?.message || ""}`);
     }
 
     let paths: string[];
@@ -104,6 +140,7 @@ ${pack.stderr ?? pack.error?.message ?? ""}`);
     checkPackedImports(root, directory, archive);
     console.log(`npm package files: OK (${paths.length} files)`);
     console.log("Packed core and fixture imports: OK");
+    console.log("Packed core types without devDependencies: OK");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

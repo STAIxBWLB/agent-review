@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { canonicalJson, comparablePath, ledgerPath, lineShaped, loadLedgerFlock, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, withLedgerLock, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
+import { canonicalJson, comparablePath, flockResult, ledgerPath, lineShaped, loadLedgerFlock, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, withLedgerLock, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 
 test("keyword screening exempts only a whole lowercase word with one closing mark", () => {
   for (const mark of ".,;:)") {
@@ -578,4 +578,12 @@ test("both append paths refuse a missing final newline without changing bytes or
   appendEventAt(file, event, { home });
   expect(readFileSync(file, "utf8")).toBe(incomplete + "\n");
   expect(statSync(file).mode).toBe(mode);
+});
+
+test("a failed lock attempt whose errno reads 0 is busy, so the writer retries until the bound (#270)", () => {
+  const { errno } = require("node:os").constants as typeof import("node:os").constants;
+  expect(flockResult(0, () => { throw new Error("errno is not read on success"); })).toBe(0);
+  expect(flockResult(-1, () => 0)).toBe(errno.EAGAIN);
+  expect(flockResult(-1, () => errno.EWOULDBLOCK)).toBe(errno.EWOULDBLOCK);
+  expect(flockResult(-1, () => errno.EBADF)).toBe(errno.EBADF);
 });

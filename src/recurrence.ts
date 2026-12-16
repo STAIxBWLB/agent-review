@@ -2,15 +2,24 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { keepDescription, readLedgerAt, Refusal, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { FINDING_CATEGORIES, keepDescription, readLedgerAt, Refusal, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import { projectLedgers, unreadProjectEntries } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
+import { COVERAGE_PREFIX } from "./record.ts";
 
 export interface Recurrence {
   id: string;
   pass: string;
   prs: { project: string; pr: number; heads: string[]; dispositions: string[] }[];
   text: string;
+}
+
+function atOrAfter(at: string, cutoff: string): boolean {
+  const elapsed = Date.parse(at) - Date.parse(cutoff);
+  if (elapsed !== 0) return elapsed > 0;
+  // UTC fractions can extend past the three digits Date retains. Compare any remaining digits at equal precision.
+  const a = at.slice(23, -1), b = cutoff.slice(23, -1);
+  return a.padEnd(b.length, "0") >= b.padEnd(a.length, "0");
 }
 
 /**
@@ -39,13 +48,14 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       if (event.type !== "record") continue;
       const { head, pr } = event.record.packet.subject;
       if (pr === undefined) continue;
+      const inWindow = since === undefined || atOrAfter(event.at, since);
       for (const finding of event.record.findings) {
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
         const { text } = keepDescription(described.get(key), finding);
         const category = finding.category ?? described.get(key)?.category;
         described.set(key, { ...finding, text, category });
-        if (since !== undefined && event.at < since) continue;
+        if (!inWindow) continue;
         const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text, at: "" };
         state.pass = finding.term;
         state.disposition = finding.disposition;
@@ -66,7 +76,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       // Every ledger-derived string goes through the screen item.id goes through, so a malformed ledger cannot print one.
       row.heads = [...new Set([...row.heads, ...state.heads.filter(head => !secretShaped(head))])];
       row.dispositions = [...new Set([...row.dispositions, state.disposition].filter(value => !secretShaped(value)))];
-      if (state.at >= entry.at) { entry.at = state.at; entry.text = state.text; }
+      if (!entry.at || atOrAfter(state.at, entry.at)) { entry.at = state.at; entry.text = state.text; }
     };
     for (const state of states.values()) {
       if (state.disposition === "open" || state.disposition === "accepted") add(state.id, state.pass, state);
@@ -78,7 +88,13 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const optionalString = (value: unknown) => value === undefined || typeof value === "string";
+// Match the report writer's finding id syntax. Coverage resolutions carry a skipped path instead.
+const validFindingId = (value: unknown): boolean => typeof value === "string" && /^[A-Za-z0-9._:-]{1,96}$/.test(value);
+function validResolutionId(value: unknown): boolean {
+  if (typeof value !== "string" || !value.startsWith(COVERAGE_PREFIX)) return validFindingId(value);
+  const path = value.slice(COVERAGE_PREFIX.length);
+  return path.length > 0 && Buffer.byteLength(path) <= 512 && !/[\p{Cc}\p{Cf}\\]/u.test(path);
+}
 /** The PR check export-ledger.ts applies: a positive safe integer. */
 const optionalPr = (value: unknown) => value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value > 0);
 
@@ -90,12 +106,12 @@ export function malformedEventIndex(events: readonly LedgerEvent[]): number {
   return events.findIndex(event => !recurrenceEvent(event));
 }
 
-/**
- * Replay compares `at` strings for --since and for the latest description, so only the sortable UTC form arev writes
- * (`toISOString`, seconds optional fraction) is valid; any other spelling would compare out of order.
- */
-const validAt = (value: unknown) => typeof value === "string" &&
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(value) && !Number.isNaN(Date.parse(value));
+// Round-trip through seconds because Date.parse can silently advance an invalid day or hour.
+function validAt(value: unknown): boolean {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(value)) return false;
+  const time = Date.parse(value);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value.slice(0, 19));
+}
 
 function recurrenceEvent(event: LedgerEvent): boolean {
   {
@@ -103,7 +119,7 @@ function recurrenceEvent(event: LedgerEvent): boolean {
     // Without a type the event would be skipped as an unrelated kind, so a resolution could silently vanish.
     if (!isObject(value) || !validAt(value.at) || typeof value.type !== "string" || value.type === "") return false;
     if (value.type === "resolve") {
-      return typeof value.head === "string" && typeof value.finding === "string" && typeof value.as === "string" &&
+      return typeof value.head === "string" && validResolutionId(value.finding) && typeof value.as === "string" &&
         optionalPr(value.pr);
     }
     if (value.type !== "record") return true;
@@ -111,15 +127,16 @@ function recurrenceEvent(event: LedgerEvent): boolean {
     if (!isObject(record) || !isObject(record.packet) || !isObject(record.packet.subject) || !Array.isArray(record.findings)) return false;
     const { subject } = record.packet;
     return typeof subject.head === "string" && optionalPr(subject.pr) &&
-      record.findings.every(finding => isObject(finding) && typeof finding.id === "string" && typeof finding.term === "string" &&
-        typeof finding.disposition === "string" && typeof finding.text === "string" && optionalString(finding.category));
+      record.findings.every(finding => isObject(finding) && validFindingId(finding.id) && typeof finding.term === "string" &&
+        typeof finding.disposition === "string" && typeof finding.text === "string" &&
+        (finding.category === undefined || (typeof finding.category === "string" && Object.hasOwn(FINDING_CATEGORIES, finding.category))));
   }
 }
 
 /** `file` is printed apart from the step, so a screened path cannot take the fixed action with it. */
 interface Unread { project: string; cause: string; next: string; file?: string }
 const malformed = (index: number): Omit<Unread, "project"> => ({
-  cause: `event ${index + 1} lacks the fields recurrence reads (an event type, a record packet and head, a UTC time, a valid PR, finding text)`,
+  cause: `event ${index + 1} lacks the fields recurrence reads (an event type, a record packet and head, a UTC time, a valid PR, finding id and text, a valid category if present)`,
   next: `inspect event ${index + 1} of the ledger read-only and report it; recurrence leaves this ledger out while it holds that event`,
 });
 /** A cause or next step can carry a ledger value: one line, terminal-safe, screened before and after it is normalised. */

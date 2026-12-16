@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFile
 import { dirname, join } from "node:path";
 import { recordId, secretShaped, type LedgerEvent, type ReviewRecordV1 } from "../src/ledger.ts";
 import { frame } from "../src/frame.ts";
+import { recurrences } from "../src/recurrence.ts";
 import { fixture } from "./packet-fixture.ts";
 
 const at = "2026-01-01T00:00:00Z";
@@ -135,6 +136,34 @@ test("a later record that reclassifies an id moves its PR to the latest pass", (
   expect(recurring.map((item: { pass: string; prs: unknown[] }) => [item.pass, item.prs.length])).toEqual([["security", 3]]);
 });
 
+test("recurrence compares UTC instants across whole and fractional seconds for latest text and --since (#277)", () => {
+  const { write, run } = setup();
+  const described = (pr: number, time: string) => {
+    const event = record(pr, ["bugs:shared"]) as Extract<LedgerEvent, { type: "record" }>;
+    event.at = time;
+    event.record.findings[0]!.text = `seen at ${time}`;
+    return event;
+  };
+  const latest = "2026-01-01T00:00:00.5001Z";
+  const events = [described(1, at), described(2, latest), described(3, "2026-01-01T00:00:00.5Z")];
+  write("github.com/o/a", ...events, described(4, "2025-12-31T23:59:59.999Z"));
+  const { recurring } = JSON.parse(run("--json", "--since", "2026-01-01").stdout.toString());
+  expect(recurring[0].text).toBe(`> seen at ${latest}`);
+  expect(recurring[0].prs.map((row: { pr: number }) => row.pr)).toEqual([1, 2, 3]);
+  // The CLI accepts dates. Exercise the replay cutoff at fractional precision too.
+  const window = recurrences([{ project: "a", events }], 1, "2026-01-01T00:00:00.500Z");
+  expect(window[0]!.prs.map(row => row.pr)).toEqual([2, 3]);
+});
+
+test("recurrence accepts a full-length finding id and a path-based coverage resolution (#277)", () => {
+  const { write, run } = setup();
+  const id = "bugs:" + "a".repeat(91);
+  write("github.com/o/a", record(1, [id]), { v: 1, type: "resolve", at, head: head(1), pr: 1,
+    finding: "coverage:src/file with spaces.ts", as: "accepted", rationale: "reviewed separately" });
+  const result = run("--json", "--min", "1");
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({ unread: [], recurring: [{ id }] });
+});
+
 test("refuses bad flags", () => {
   const { run } = setup();
   expect(run("--json", "--propose").exitCode).not.toBe(0);
@@ -178,13 +207,26 @@ test("each malformed record names its own ledger unread with the event, a cause 
   const valid = record(4, ["bugs:shared"]) as Extract<LedgerEvent, { type: "record" }>;
   const withRecord = (change: (value: Record<string, unknown>) => unknown) =>
     ({ ...valid, record: change(structuredClone(valid.record) as unknown as Record<string, unknown>) });
+  const withFinding = (change: Record<string, string>) =>
+    withRecord(value => ({ ...value, findings: [{ ...valid.record.findings[0], ...change }] }));
   const cases: Record<string, unknown> = {
+    "empty-id": withFinding({ id: "" }),
+    "long-id": withFinding({ id: "a".repeat(97) }),
+    "control-id": withFinding({ id: "bugs:bad\nline" }),
+    "invalid-id": withFinding({ id: "bugs:bad/id" }),
+    "long-category": withFinding({ category: "a".repeat(97) }),
+    "control-category": withFinding({ category: "missing-test\t" }),
+    "unknown-category": withFinding({ category: "constructor" }),
+    "bad-resolve-id": { v: 1, type: "resolve", at, head: head(4), pr: 4, finding: "bugs:bad\nline", as: "fixed" },
+    "bad-coverage-id": { v: 1, type: "resolve", at, head: head(4), pr: 4, finding: "coverage:src/bad\tpath", as: "accepted" },
     "missing-packet": withRecord(({ packet: _packet, ...rest }) => rest),
     "number-head": withRecord(value => ({ ...value, packet: { id: packetId, subject: { head: 7, pr: 4 } } })),
     "missing-text": withRecord(value => ({ ...value, findings: (value.findings as Record<string, unknown>[]).map(({ text: _text, ...rest }) => rest) })),
     "zero-pr": withRecord(value => ({ ...value, packet: { id: packetId, subject: { head: head(4), pr: 0 } } })),
     "fraction-pr": withRecord(value => ({ ...value, packet: { id: packetId, subject: { head: head(4), pr: 1.5 } } })),
     "bad-at": { ...valid, at: "not a time" },
+    "invalid-day": { ...valid, at: "2026-02-29T01:02:03Z" },
+    "invalid-hour": { ...valid, at: "2026-01-01T24:00:00Z" },
     "rfc-at": { ...valid, at: "Wed, 01 Jan 2020 00:00:00 GMT" },
     "offset-at": { ...valid, at: "2026-01-01T00:10:00+01:00" },
     "no-type": (({ type: _type, ...rest }) => rest)({ v: 1, type: "resolve", at, head: head(4), pr: 4, finding: "bugs:shared", as: "fixed" }),
@@ -230,6 +272,24 @@ test("a secret-shaped finding text is withheld before framing in --json and --pr
   }
   expect(JSON.parse(run("--json").stdout.toString()).recurring[0].text).toBe("<withheld>");
   expect(run("--propose").stdout.toString()).toContain("Last text: <withheld>");
+});
+
+test("only the 300-character cut creates a secret match in --json and --propose (#277)", () => {
+  const { write, run } = setup();
+  // The final letter keeps the sample inside a word until the cut removes it.
+  const text = "a".repeat(300 - frame(" " + secretHead).length) + " " + secretHead + "x";
+  const framed = frame(text);
+  expect(secretShaped(text)).toBe(false);
+  expect(secretShaped(framed)).toBe(false);
+  expect(framed.replace(/\s+/g, " ")).toBe(framed);
+  expect(secretShaped(framed.slice(0, 300))).toBe(true);
+  const event = record(1, ["bugs:shared"]) as Extract<LedgerEvent, { type: "record" }>;
+  event.record.findings[0]!.text = text;
+  write("github.com/o/a", event);
+  const json = run("--json", "--min", "1"), proposal = run("--propose", "--min", "1");
+  expect(JSON.parse(json.stdout.toString()).recurring[0].text).toBe("<withheld>");
+  expect(proposal.stdout.toString()).toContain("Last text: <withheld>");
+  expect(json.stdout.toString() + proposal.stdout.toString()).not.toContain(secretHead);
 });
 
 test("a counted finding with a secret-shaped term is withheld while a clean item stays (#269)", () => {

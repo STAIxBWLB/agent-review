@@ -90,13 +90,18 @@ export function malformedEventIndex(events: readonly LedgerEvent[]): number {
   return events.findIndex(event => !recurrenceEvent(event));
 }
 
-/** An `at` that is not a timestamp would slip into every --since window, so it makes the event malformed. */
-const validAt = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+/**
+ * Replay compares `at` strings for --since and for the latest description, so only the sortable UTC form arev writes
+ * (`toISOString`, seconds optional fraction) is valid; any other spelling would compare out of order.
+ */
+const validAt = (value: unknown) => typeof value === "string" &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(value) && !Number.isNaN(Date.parse(value));
 
 function recurrenceEvent(event: LedgerEvent): boolean {
   {
     const value = event as unknown;
-    if (!isObject(value) || !validAt(value.at)) return false;
+    // Without a type the event would be skipped as an unrelated kind, so a resolution could silently vanish.
+    if (!isObject(value) || !validAt(value.at) || typeof value.type !== "string" || value.type === "") return false;
     if (value.type === "resolve") {
       return typeof value.head === "string" && typeof value.finding === "string" && typeof value.as === "string" &&
         optionalPr(value.pr);
@@ -111,10 +116,11 @@ function recurrenceEvent(event: LedgerEvent): boolean {
   }
 }
 
-interface Unread { project: string; cause: string; next: string }
-const malformed = (file: string, index: number): Omit<Unread, "project"> => ({
-  cause: `event ${index + 1} lacks the fields recurrence reads (a record packet and head, a valid time and PR, finding text)`,
-  next: `inspect event ${index + 1} of ${file} read-only and report it; recurrence leaves this ledger out while it holds that event`,
+/** `file` is printed apart from the step, so a screened path cannot take the fixed action with it. */
+interface Unread { project: string; cause: string; next: string; file?: string }
+const malformed = (index: number): Omit<Unread, "project"> => ({
+  cause: `event ${index + 1} lacks the fields recurrence reads (an event type, a record packet and head, a UTC time, a valid PR, finding text)`,
+  next: `inspect event ${index + 1} of the ledger read-only and report it; recurrence leaves this ledger out while it holds that event`,
 });
 /** A cause or next step can carry a ledger value: one line, terminal-safe, screened before and after it is normalised. */
 const terminalLine = (value: string): string => {
@@ -130,7 +136,11 @@ const validDate = (value: string): boolean => {
 };
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 // The raw text is screened as well as the framed one: framing can split a value the decoded-string screen recognises.
-const prose = (value: string) => secretShaped(value) ? "<withheld>" : shown(frame(value)).replace(/\s+/g, " ").slice(0, 300);
+const prose = (value: string) => {
+  if (secretShaped(value)) return "<withheld>";
+  // Collapsing whitespace and cutting can also join or end a match, so the final text is screened once more.
+  return shown(shown(frame(value)).replace(/\s+/g, " ").slice(0, 300));
+};
 /** amem's lowest note text limit: `amem_remember` takes at most 3,000 characters. */
 const NOTE_MAX = 3000;
 
@@ -169,12 +179,12 @@ export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
     if (file === undefined) continue;
     let events: LedgerEvent[];
     try { events = readLedgerAt(file, { home }); } catch (error) {
-      unread.push({ project, ...(error instanceof Refusal ? { cause: error.message, next: `${error.next} (ledger ${file})` } : { ...UNREADABLE, next: `${UNREADABLE.next} (ledger ${file})` }) });
+      unread.push({ project, file, ...(error instanceof Refusal ? { cause: error.message, next: error.next } : UNREADABLE) });
       continue;
     }
     const bad = malformedEventIndex(events);
     if (bad < 0) ledgers.push({ project, events });
-    else unread.push({ project, ...malformed(file, bad) });
+    else unread.push({ project, file, ...malformed(bad) });
   }
   const items = recurrences(ledgers, values.min === undefined ? 3 : Number(values.min), values.since);
   if (values.json) {
@@ -188,6 +198,9 @@ export function recurrenceCommand(_cwd: string, args: readonly string[]): void {
   if (unread.length) {
     // Results are partial: each skipped ledger is named with its cause and the step that makes it readable again.
     console.error(`arev: ${unread.length} ledger(s) could not be read, so these results leave them out:`);
-    for (const entry of unread) console.error(`  ${terminalLine(entry.project)}: ${terminalLine(entry.cause)}. Next: ${terminalLine(entry.next)}.`);
+    for (const entry of unread) {
+      const ledger = entry.file === undefined ? "" : ` (ledger ${terminalLine(entry.file)})`;
+      console.error(`  ${terminalLine(entry.project)}: ${terminalLine(entry.cause)}. Next: ${terminalLine(entry.next)}${ledger}.`);
+    }
   }
 }

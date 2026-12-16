@@ -258,3 +258,29 @@ test("export --all keeps a nested project the cursor knows as unread, beside its
   // Without a cursor that names it, the same link is a stray entry inside a read project.
   expect(f.read("--all").trailer).toMatchObject({ unread: [], incomplete: false });
 });
+
+test("export --all keeps cursor-known projects below an intermediate link, or behind a directory ledger, as unread (#269)", () => {
+  const f = ledgerFixture();
+  const lib = `${projectId}/modules/lib`, other = `${projectId}/other`;
+  f.write(projectId, record(7));
+  f.write(lib, record(8));
+  f.write(other, record(9));
+  const first = f.read("--all");
+  expect(first.rows).toHaveLength(3);
+  // The intermediate directory becomes a link: discovery stops at modules, but the cursor knows modules/lib below it.
+  const moved = join(f.outside.dir, "modules-elsewhere");
+  require("node:fs").renameSync(join(f.review, projectId, "modules"), moved);
+  symlinkSync(moved, join(f.review, projectId, "modules"));
+  // A directory takes another known project's ledger path; traversal continues below it.
+  require("node:fs").rmSync(f.ledger(other));
+  mkdirSync(f.ledger(other));
+  f.write(`${other}/ledger.jsonl/nested`, record(10));
+  const next = f.read("--all", "--cursor", first.trailer.nextCursor);
+  expect(next.trailer.unread).toEqual([lib, other].sort());
+  expect(next.trailer.incomplete).toBe(true);
+  expect(next.rows.map(row => row.projectId)).toEqual([`${other}/ledger.jsonl/nested`]);
+  const offsets = JSON.parse(Buffer.from(next.trailer.nextCursor, "base64url").toString()).offsets;
+  const before = JSON.parse(Buffer.from(first.trailer.nextCursor, "base64url").toString()).offsets;
+  expect(offsets[lib]).toBe(before[lib]);
+  expect(offsets[other]).toBe(before[other]);
+});

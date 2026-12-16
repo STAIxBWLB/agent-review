@@ -49,8 +49,9 @@ export function projectLedgers(review: string): ProjectLedger[] {
 /**
  * The discovery errors that stand for a project ledger nobody could read. Only a symlink entry inside a project whose
  * ledger was discovered is left out, as a stray link beside that ledger. A directory that could not be read is always
- * kept, since a project id is a relative path and a child project can sit under a parent one, and so is a symlink whose
- * id the caller already knows as a project (a cursor offset, for one).
+ * kept, since a project id is a relative path and a child project can sit under a parent one, and so is a link whose id
+ * the caller already knows as a project. A caller that knows project ids (an export cursor) reports every known id it
+ * did not discover itself, so a link above a known project names that project, not the link.
  */
 export function unreadProjectEntries(
   entries: readonly ProjectLedger[], known: ReadonlySet<string> = new Set(),

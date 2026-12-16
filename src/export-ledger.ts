@@ -132,6 +132,12 @@ export function exportLedgerJsonl(
   if (root?.error) throw root.error;
   // Only a project ledger that could not be discovered is unread; a stray entry inside a read project is not.
   for (const { project } of unreadProjectEntries(entries, new Set(offsets.keys()))) if (options.project === undefined) unreadProjects.add(project);
+  // A project the cursor already knows whose ledger was not discovered this time (its directory, or one above it, became
+  // a link or unreadable, or a directory took the ledger's place) is unread; its offset stays in the cursor.
+  if (options.project === undefined) {
+    const discovered = new Set(entries.flatMap(entry => entry.file === undefined ? [] : [entry.project]));
+    for (const project of offsets.keys()) if (!discovered.has(project)) unreadProjects.add(project);
+  }
   const ledgers = entries.filter(({ file, project }) => {
     const readable = file !== undefined && !secretShaped(project);
     if (options.project !== undefined) return readable && project === options.project;

@@ -991,7 +991,7 @@ test("the gate takes no --light flag, and a bad [gate] setting refuses by name",
 test("gate --post sets the arev/gate status on the full head and writes the post event", () => {
   const { repo, base, head, home } = fixture();
   const subject: Subject = { kind: "range", base, head, mergeBase: base };
-  const id = seed({ repo, home, subject, record: recordFor(subject) });
+  const id = seed({ repo, home, subject, record: recordFor(subject, { findings: [blocking({ severity: "advisory" })] }) });
   const args = join(home, "gh-args.txt");
 
   const posted = run(repo, { PATH: `${fakeGh(args)}:${process.env.PATH ?? ""}`, AGENTHUB_HOME: home, GH_REPO: "someone/elsewhere" }, "gate", "--post", "--json");
@@ -1016,7 +1016,8 @@ test("gate --post sets the arev/gate status on the full head and writes the post
   const shown = run(repo, { PATH: `${fakeGh(args)}:${process.env.PATH ?? ""}`, AGENTHUB_HOME: home }, "gate", "--post");
   expect(shown.stderr).toBe("");
   expect(shown.code).toBe(0);
-  expect(shown.stdout).toContain(`posted arev/gate success on ${head} for record ${id}`);
+  expect(shown.stdout).toBe(`head ${head} base ${base}\nrecord ${id} verdict approved\ngate: passes\n` +
+    `posted arev/gate success on ${head} for record ${id}\n`);
 });
 
 test("a gate that fails posts nothing, and a failed write is not recorded as posted", () => {
@@ -1273,6 +1274,76 @@ test("AC1, AC3, AC5: a later approval gates only after the person records the PR
   const cleared = gate();
   expect(cleared.code, cleared.stderr).toBe(0);
   expect(JSON.parse(cleared.stdout).open).toEqual([]);
+});
+
+describe("#267 open advisories on a passing gate", () => {
+  const advisory = blocking({ id: "bugs:cleanup", severity: "advisory" });
+  const choices = "fixed|false_positive|accepted|deferred";
+
+  test("the passing PR gate lists open advisories and one next step, then drops each settled id", () => {
+    const { repo, home, base, head } = fixture();
+    const env = { AGENTHUB_HOME: home };
+    const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+    const findings = [advisory, { ...advisory, id: "bugs:second" }];
+    const id = seed({ repo, home, subject, record: recordFor(subject, { findings }) });
+    const header = `head ${head} base ${base}\nrecord ${id} verdict approved\n`;
+    const gate = run(repo, env, "gate");
+    expect(gate.code).toBe(0);
+    expect(gate.stdout).toBe(header + "gate: passes\nadvisory open bugs:cleanup\nadvisory open bugs:second\n" +
+      `arev resolve bugs:cleanup --as ${choices} --pr 7 --head ${head}\n`);
+
+    expect(run(repo, env, "resolve", "bugs:cleanup", "--as", "fixed", "--pr", "7", "--head", head, "--evidence", "src/a.ts:1").code).toBe(0);
+    expect(run(repo, env, "gate", "--pr", "7").stdout).toBe(header + "gate: passes\nadvisory open bugs:second\n" +
+      `arev resolve bugs:second --as ${choices} --pr 7 --head ${head}\n`);
+    expect(run(repo, env, "resolve", "bugs:second", "--as", "deferred", "--issue", "#12").code).toBe(0);
+    expect(run(repo, env, "gate").stdout).toBe(header + "deferred bugs:second #12\ngate: passes\n");
+  });
+
+  test("JSON bytes and the core result match the pre-#267 gate for the same open advisory", () => {
+    const { repo, home, base, head } = fixture();
+    const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
+    const record = seed({ repo, home, subject, record: recordFor(subject, { findings: [advisory] }) });
+    // Preserve the exact field order, indentation and final newline from 64b3720.
+    const expected = { head, base, mergeBase: base, record, verdict: "approved" as const, pr: 7,
+      coverage: { reviewed: 1, skipped: 0, accepted: 0 }, ok: true, open: [] };
+    expect(gateReport(repo, { home })).toEqual(expected);
+    const gate = run(repo, { AGENTHUB_HOME: home }, "gate", "--json");
+    expect(gate.code).toBe(0);
+    expect(gate.stdout).toBe(JSON.stringify(expected, null, 2) + "\n");
+  });
+
+  test("the resolve example skips unsafe ledger ids and option-like names", () => {
+    const { repo, home, base, head } = fixture();
+    const subject: Subject = { kind: "range", base, head, mergeBase: base };
+    const record = recordFor(subject, { findings: [{ ...advisory, id: "--help" }, advisory] });
+    // A legacy ledger entry may not satisfy today's finding-id checks.
+    record.findings.unshift({ ...record.findings[0]!, id: "two words" });
+    seed({ repo, home, subject, record });
+    const gate = run(repo, { AGENTHUB_HOME: home }, "gate");
+    expect(gate.code).toBe(0);
+    expect(gate.stdout).not.toContain("two words");
+    expect(gate.stdout).toContain("advisory open <withheld>\nadvisory open --help\nadvisory open bugs:cleanup\narev resolve bugs:cleanup ");
+  });
+
+  test("a shared head selects only the current no-PR record and a failing gate keeps its output", () => {
+    const { repo, home, base, head } = fixture();
+    const env = { AGENTHUB_HOME: home };
+    const plain: Subject = { kind: "range", base, head, mergeBase: base };
+    const pr = { ...plain, pr: 7 };
+    seed({ repo, home, subject: plain, record: recordFor(plain, { findings: [{ ...advisory, id: "bugs:earlier" }] }) });
+    const local = seed({ repo, home, subject: plain, record: recordFor(plain, { findings: [advisory] }) });
+    const other = seed({ repo, home, subject: pr, record: recordFor(pr, {
+      findings: [blocking(), { ...advisory, id: "bugs:pr-only" }], verdict: "changes_requested",
+    }) });
+    const gate = run(repo, env, "gate", "--pr", "none");
+    expect(gate.code).toBe(0);
+    expect(gate.stdout).toBe(`head ${head} base ${base}\nrecord ${local} verdict approved\ngate: passes\n` +
+      `advisory open bugs:cleanup\narev resolve bugs:cleanup --as ${choices} --pr none --head ${head}\n`);
+    const failed = run(repo, env, "gate", "--pr", "7");
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toBe(`head ${head} base ${base}\nrecord ${other} verdict changes_requested\n` +
+      "gate: fails\n  blocking findings are open: bugs:open-one\n");
+  });
 });
 
 describe("#195 deferred disposition", () => {

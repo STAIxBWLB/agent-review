@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A passing `arev gate` now lists open advisories and shows how to resolve one for the selected PR and head. Advisory findings still allow the gate to pass (#267).
+
 ## 0.30.0
 
 A failed reviewer launch now names the executable that ran.

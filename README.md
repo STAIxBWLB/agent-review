@@ -202,6 +202,10 @@ target from `origin` if the ref is missing. Reviews without a recorded target,
 including older PR records and `--pr none` reviews, use the local default
 branch of `origin`.
 
+After `gate: passes`, plain `arev gate` lists open advisories and shows an
+`arev resolve` template for the first one. Choose one `--as` value and supply
+its evidence, rationale or issue before running it.
+
 `arev gate --post` writes one commit status, `arev/gate`, on the head, and only
 after a pass. It is the only GitHub write `arev` makes. Both the status and the
 pull-request read before it pin `github.com` and the repository `origin` names,

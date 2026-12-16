@@ -5,6 +5,7 @@
 - A passing `arev gate` now lists open advisories and shows how to resolve one for the selected PR and head. Advisory findings still allow the gate to pass (#267).
 - `arev packet` now withholds a rename or copy whose source path matches a secret pattern: the change is listed as excluded with reason `denied`, and the source name no longer reaches `brief.md` or `diff.patch`. A secret-shaped destination is refused before the packet is built, and `--out` screens the packet before writing any file (#266).
 - `arev resolve --record` now refuses an older PR review even with an explicit `--head`. Reviews without a PR stay scoped to one head. `arev run` checks repeats within the same thread, `gate` shows how to accept a reviewable skip, and `decide` enforces the 2048-byte rationale limit (#268).
+- `arev packet` omits sensitive paths from the list of changes since the last review and replaces withheld rename and copy sources with `<withheld>` in other patches and displayed rules. Patch hashes cover the delivered text, and rule hashes still identify the original files (#273).
 
 ## 0.30.0
 

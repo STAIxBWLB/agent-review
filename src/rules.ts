@@ -109,23 +109,28 @@ const displayed = (text: string): string => {
   return bytes.length > RULE_BYTES ? `${bytes.subarray(0, RULE_BYTES).toString("utf8")}\n[cut at ${RULE_BYTES} bytes]` : text;
 };
 
-/** The merge-base root AGENTS.md as `arev run` passes it to the reviewer as instructions: the text rules.md shows. */
-export function rootInstructions({ rules, via }: RuleSet): { sha256: string; text: string } | undefined {
-  const rule = rules.find(rule => rule.name === "AGENTS.md" && !via.has(rule.name));
-  return rule && { sha256: rule.sha256, text: displayed(withholdSecrets(rule.text).text).trimEnd() };
+/** Redact before truncation, leaving the original merge-base blob and its digest intact. */
+function ruleText(rule: RuleText, rootAgents: boolean, redact?: (text: string) => string): string {
+  const text = redact ? redact(rule.text) : rule.text;
+  return displayed(rootAgents ? withholdSecrets(text).text : text).trimEnd();
 }
 
-export function renderRules({ rules, missing, via }: RuleSet, includeText = true): string {
+/** The merge-base root AGENTS.md as `arev run` passes it to the reviewer as instructions: the text rules.md shows. */
+export function rootInstructions({ rules, via }: RuleSet, redact?: (text: string) => string): { sha256: string; text: string } | undefined {
+  const rule = rules.find(rule => rule.name === "AGENTS.md" && !via.has(rule.name));
+  return rule && { sha256: rule.sha256, text: ruleText(rule, true, redact) };
+}
+
+export function renderRules({ rules, missing, via }: RuleSet, includeText = true, redact?: (text: string) => string): string {
   return [
     ...rules.map(rule => {
       const rootAgents = rule.name === "AGENTS.md" && !via.has(rule.name);
-      const text = includeText && rootAgents ? withholdSecrets(rule.text).text : rule.text;
       return [
         "Rule from merge base:",
         frame(rule.name),
         "Applies to:",
         frame(rule.appliesTo.join("\n") || "(no reviewable paths)"),
-        ...(includeText ? ["Rule text:", frame(displayed(text).trimEnd())] : [
+        ...(includeText ? ["Rule text:", frame(ruleText(rule, rootAgents, redact))] : [
           rule.name === "REVIEW.md" || rootAgents
             ? `Source: repository-wide ${rule.name}.`
             : `Source: base-tree ${[...(via.get(rule.name) ?? [])].join(" or ")} attribute.`,

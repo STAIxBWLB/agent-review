@@ -8,15 +8,16 @@ export const advisoryCapGuidance = "The advisory cap never changes a finding's s
 
 const fullOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-function changedPaths(cwd: string, before: string, head: string): string[] {
+function changedPaths(cwd: string, before: string, head: string, withheldSide: (path: string) => boolean): string[] {
   if (!fullOid.test(before) || !fullOid.test(head)) return ["The last reviewed head is unavailable."];
   const diff = reviewGit(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", before, head, "--"]);
   if (diff.status !== 0) return ["The last reviewed head is unavailable for a path comparison."];
-  const paths = diff.stdout.split("\0").filter(path => path && !deniedReportPath(path) && !secretShaped(path));
+  // Git may list a rename as a deletion and an addition. Screen each name just as the packet screens each side.
+  const paths = diff.stdout.split("\0").filter(path => path && !deniedReportPath(path) && !withheldSide(path));
   return ["Paths changed since the last reviewed head:", ...(paths.length === 0 ? ["> (none visible)"] : paths.map(frame))];
 }
 
-export function previousRounds(cwd: string, subject: PacketSubject): string[] {
+export function previousRounds(cwd: string, subject: PacketSubject, withheldSide: (path: string) => boolean): string[] {
   if (subject.pr === undefined) return [];
   const findings = new Map<string, RecordFinding>();
   let lastHead: string | undefined;
@@ -38,7 +39,7 @@ export function previousRounds(cwd: string, subject: PacketSubject): string[] {
       const summary = secretShaped(finding.text) ? "<withheld>" : withholdSecrets(firstLine).text;
       return frame(withholdSecrets(`${finding.id} (${finding.severity}, ${finding.disposition}): ${summary}`).text);
     }),
-    ...changedPaths(cwd, lastHead, subject.head),
+    ...changedPaths(cwd, lastHead, subject.head, withheldSide),
     "Reuse the earlier id when reporting the same defect. Check each fixed finding against the new head.",
     "Do not report a false_positive or accepted finding again unless this head changed the code it rests on. Cite that change.",
   ];

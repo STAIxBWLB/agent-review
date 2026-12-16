@@ -866,7 +866,12 @@ const withheldSide = (path: string): boolean => isDenied(path) || sensitivePath(
 function sourceRedactor(groups: readonly Group[]): (text: string, context?: "patch" | "rule") => string {
   const sources = new Set<string>();
   for (const { paths } of groups) {
-    if (paths.length === 2 && withheldSide(paths[0]!)) sources.add(paths[0]!);
+    if (paths.length !== 2) continue;
+    const source = paths[0]!;
+    if (!withheldSide(source)) continue;
+    sources.add(source);
+    // Match the entire root-relative spelling so the left boundary still rejects paths like config/./.env.
+    if (!source.includes("/")) sources.add(`./${source}`);
   }
   if (!sources.size) return text => text;
   const names = [...sources].sort((a, b) => b.length - a.length);

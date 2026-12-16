@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { coverageGap, repositoryPath, type ReviewPacket } from "../src/packet.ts";
@@ -795,5 +795,7 @@ test("a secret-shaped rename destination is refused without leaking", () => {
   const result = cli("packet", "--from", "HEAD~1", "--to", "HEAD", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stdout + result.stderr).not.toContain(secret);
+  expect(result.stderr).toContain("the packet event matches a secret pattern and was not written");
+  expect(existsSync(out)).toBe(false);
   for (const path of filesUnder(home)) expect(readFileSync(path, "utf8")).not.toContain(secret);
 });

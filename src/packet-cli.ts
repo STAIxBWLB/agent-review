@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine } from "@staix/cli-output";
 import { writePacketCopy } from "./copies.ts";
 import { deniedReportPath } from "./deny.ts";
-import { Refusal, comparablePath, type DocumentSourceLabel } from "./ledger.ts";
+import { Refusal, comparablePath, secretShaped, stringsIn, type DocumentSourceLabel } from "./ledger.ts";
 import { appendPacketEvent, buildPacket, packetSettings, PacketUsageError, packetBrief, packetResult, repositoryPath, type PacketBuildOptions, type PacketBundle, type PacketRequest } from "./packet.ts";
 import type { ReviewMdSettings } from "./review-md.ts";
 import { commitOid, mergeBaseOid, repositoryRoot, reviewGit } from "./review-git.ts";
@@ -161,6 +161,12 @@ export function writePacketBundle(
   cwd: string, bundle: PacketBundle, settings: ReviewMdSettings, destination: string,
 ): void {
   const json = JSON.stringify(bundle.packet, null, 2);
+  // Screen the packet as its event would be screened before anything is created, so a secret-shaped path never lands
+  // in packet.json and then depends on cleanup to disappear. The refusal matches the one the ledger would give.
+  if ([...stringsIn(bundle.packet)].some(secretShaped)) {
+    throw new Refusal("the packet event matches a secret pattern and was not written",
+      "remove the secret value from the report or rationale and retry");
+  }
   const inputs = bundle.copySelection?.files;
   const copy = inputs?.length ? writePacketCopy(cwd, bundle.packet.id, inputs) : undefined;
   // Removes exactly what this call created, so a bundle is never left behind without the event that describes it.

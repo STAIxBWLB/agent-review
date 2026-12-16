@@ -996,9 +996,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
     const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
     // When arev stopped Pi itself (timeout, output cap), that is the cause, not the answer Pi left unfinished.
+    // Issue #263: a launch or exit failure names the executable that ran, so a stale CLI first on PATH shows at once.
+    const ran = ` (ran ${shown(executable)})`;
     if (outcome.reason !== undefined) {
       observed.cause = outcome.cause ?? "unknown";
-      throw new Refusal(outcome.reason, retry);
+      throw new Refusal(outcome.cause === "spawn-failure" ? outcome.reason + ran : outcome.reason, retry);
     }
     if (stream?.failed !== undefined) {
       // Pi named its own stop reason: arev does not attribute a provider, login or quota cause from it.
@@ -1008,7 +1010,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     if (outcome.reason !== undefined || outcome.code !== 0) {
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
       observed.cause = typeof outcome.code === "number" ? "nonzero-exit" : "unknown";
-      throw new Refusal(outcome.reason ?? "The reviewer exited unsuccessfully", retry);
+      throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {
       if (stream.text === undefined) {

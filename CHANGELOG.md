@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When `arev run` refuses because the reviewer could not be started, exited nonzero or ended on a signal arev did not send, the refusal names the executable that ran, for example `The reviewer exited unsuccessfully (ran /path/to/codex)` (#263).
+
 ## 0.29.0
 
 Reviews can count their attempts and failures, keep user-level Codex

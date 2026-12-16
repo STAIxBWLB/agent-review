@@ -728,3 +728,72 @@ test("an empty Git diff driver name cannot change the packet", () => {
   git("config", "diff..binary", "true");
   expect(isolatedPacket(dir, request)).toEqual(clean);
 });
+
+function filesUnder(root: string): string[] {
+  const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .map(name => join(root, name)).filter(path => statSync(path).isFile());
+}
+
+test("a secret-shaped rename source is withheld as denied from every packet file and the ledger", () => {
+  const secret = "AKIAIOSFODNN7EXAMPLQ";
+  const { dir, home, git, write, cli } = fixture();
+  const body = "ordinary text that stays the same across the move\n".repeat(8);
+  write(`${secret}.txt`, body);
+  write("ordinary-old.txt", "an ordinary file that is renamed\n".repeat(8));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", `${secret}.txt`, "plain.txt");
+  git("mv", "ordinary-old.txt", "ordinary-new.txt");
+  git("add", ".");
+  git("commit", "-qm", "head");
+
+  const bundle = isolatedPacket(dir, { kind: "range", base: git("rev-parse", "HEAD~1").trim(), head: git("rev-parse", "HEAD").trim() });
+  expect(bundle.packet.excluded).toEqual(expect.arrayContaining([{ path: "plain.txt", reason: "denied" }]));
+  expect(bundle.brief).not.toContain(secret);
+  expect(bundle.diff).not.toContain(secret);
+  // AC3: an ordinary rename is unchanged.
+  expect(bundle.packet.units.map(unit => unit.path)).toContain("ordinary-new.txt");
+  expect(bundle.diff).toContain("rename from ordinary-old.txt");
+
+  const out = join(home, "out");
+  const run = cli("packet", "--from", "HEAD~1", "--to", "HEAD", "--out", out);
+  expect(run.stderr).not.toContain(secret);
+  expect(run.status).toBe(0);
+  expect(run.stdout).not.toContain(secret);
+  const files = filesUnder(home);
+  expect(files.some(path => path.endsWith("brief.md"))).toBe(true);
+  for (const path of files) expect(readFileSync(path, "utf8")).not.toContain(secret);
+});
+
+test("a copy whose source is secret-shaped is withheld as denied", () => {
+  const secret = "AKIAIOSFODNN7EXAMPLQ";
+  const { dir, git, write } = fixture();
+  const body = "copied text that Git pairs with its untouched source\n".repeat(10);
+  write(`${secret}.txt`, body);
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write(`${secret}.txt`, body + "an edit so the source is in the diff\n");
+  write("copy.txt", body);
+  git("add", ".");
+  git("commit", "-qm", "head");
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  expect(bundle.packet.excluded).toContainEqual({ path: "copy.txt", reason: "denied" });
+  expect(bundle.brief).not.toContain("copy.txt ->");
+  expect(bundle.diff).not.toContain("copy from");
+});
+
+test("a secret-shaped rename destination is refused without leaking", () => {
+  const secret = "AKIAIOSFODNN7EXAMPLQ";
+  const { home, git, write, cli } = fixture();
+  write("plain.txt", "ordinary text that stays the same across the move\n".repeat(8));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", "plain.txt", `${secret}.txt`);
+  git("commit", "-qm", "head");
+  const out = join(home, "out");
+  const result = cli("packet", "--from", "HEAD~1", "--to", "HEAD", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stdout + result.stderr).not.toContain(secret);
+  for (const path of filesUnder(home)) expect(readFileSync(path, "utf8")).not.toContain(secret);
+});

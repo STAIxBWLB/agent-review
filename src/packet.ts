@@ -917,14 +917,16 @@ function buildPacketFromIndex(
   const trackedCounts = parseNumstat(checkedOutput(
     diff([...RENAME_OPTIONS, "--numstat", "-z"], []), "the changed-file counts",
   ));
-  const attrs = readAttributes(root, subject.mergeBase, groups.filter(group => !group.paths.some(path => isDenied(path))).flatMap(group => group.paths));
+  // A secret-shaped side is withheld like a deny-listed one, so a rename or copy source never reaches the brief or patch.
+  const withheldSide = (side: string) => isDenied(side) || secretShaped(side);
+  const attrs = readAttributes(root, subject.mergeBase, groups.filter(group => !group.paths.some(withheldSide)).flatMap(group => group.paths));
   const units: PacketUnit[] = [], excluded: PacketExcluded[] = [];
   const ruleTargets: { path: string; sides: string[] }[] = [];
   const patches: string[] = [];
   let patchBytes = 0;
   for (const group of groups) {
     const path = group.paths.at(-1)!;
-    if (group.paths.some(side => isDenied(side))) {
+    if (group.paths.some(withheldSide)) {
       excluded.push({ path, reason: "denied" });
       continue;
     }

@@ -2378,3 +2378,29 @@ wait`);
     await child.exited;
   }
 }, 20_000);
+
+// Issue #263: a launch or exit failure names the executable that ran; a timeout does not.
+test("a reviewer that exits nonzero is refused with the absolute path that ran (#263 AC1)", () => {
+  const { cli, out, executable } = reviewer("failed");
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(executable.startsWith("/")).toBe(true);
+  expect(result.stderr).toContain(`arev: The reviewer exited unsuccessfully (ran ${executable})`);
+});
+
+test("a reviewer that cannot be started is refused with the path it tried (#263 AC2)", () => {
+  const { cli, out, executable } = reviewer("json");
+  writeFileSync(executable, "#!/nonexistent/arev-fixture-interpreter\n", { mode: 0o755 });
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`arev: the reviewer executable could not be started (ran ${executable})`);
+});
+
+test("a timeout refusal does not name the executable (#263 AC3)", () => {
+  const { cli, out, executable } = reviewer("timeout");
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--timeout", "0.03", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("the reviewer timed out");
+  expect(result.stderr).not.toContain("(ran ");
+  expect(result.stderr).not.toContain(executable);
+});

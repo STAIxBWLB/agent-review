@@ -751,20 +751,73 @@ test("resolve --record requires the latest matching record and leaves a stale le
   const path = ledgerPath(repo, { home });
   const older = recordAt(HEAD, [finding()], "changes_requested");
   const latest = { ...older, reviewer: { ...older.reviewer, id: "codex" } };
-  const laterHead = recordAt(NEXT, [finding()], "changes_requested");
-  for (const record of [older, latest, laterHead]) {
+  for (const record of [older, latest]) {
     appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: recordId(record), record }, { home });
   }
   const before = readFileSync(path);
-  const args = ["resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", "src/a.ts:1", "--head", HEAD, "--pr", String(PR)];
-  const stale = run(repo, home, ...args, "--record", recordId(older));
+  const resolveAt = (head: string, pin: string) => run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed",
+    "--evidence", "src/a.ts:1", "--head", head, "--pr", String(PR), "--record", pin);
+  const stale = resolveAt(HEAD, recordId(older));
   expect(stale.code).toBe(1);
   expect(stale.stderr).toContain(recordId(latest));
   expect(stale.stderr).toContain("arev show");
   expect(readFileSync(path)).toEqual(before);
-  const settled = run(repo, home, ...args, "--record", recordId(latest).slice(0, 8).toUpperCase());
+  const settled = resolveAt(HEAD, recordId(latest).slice(0, 8).toUpperCase());
   expect(settled.code, settled.stderr).toBe(0);
   expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", head: HEAD, pr: PR, as: "fixed" });
+
+  const laterHead = recordAt(NEXT, [finding()], "changes_requested");
+  appendEvent(repo, { v: 1, type: "record", at: "2026-01-02T00:00:00Z", id: recordId(laterHead), record: laterHead }, { home });
+  const afterMove = readFileSync(path);
+  for (const [head, pin] of [[HEAD, recordId(latest)], [HEAD, recordId(laterHead)], [NEXT, recordId(latest)]] as const) {
+    const refused = resolveAt(head, pin);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(recordId(laterHead));
+    expect(refused.stderr).toContain(`arev show --pr ${PR} --head ${NEXT}`);
+    expect(readFileSync(path)).toEqual(afterMove);
+  }
+  const current = resolveAt(NEXT, recordId(laterHead));
+  expect(current.code, current.stderr).toBe(0);
+  expect(readLedger(repo, { home }).at(-1)).toMatchObject({ type: "resolve", head: NEXT, pr: PR, as: "fixed" });
+});
+
+test("resolve --record with --pr none keeps each head independent", () => {
+  const { repo, home } = fixture();
+  const local = (head: string) => recordAt(head, [finding()], "changes_requested", { ok: true }, null);
+  const first = local(HEAD);
+  for (const record of [first, local(NEXT), recordAt(HEAD, [finding()])]) {
+    appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: recordId(record), record }, { home });
+  }
+  const result = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", "src/a.ts:1",
+    "--head", HEAD, "--pr", "none", "--record", recordId(first));
+  expect(result.code, result.stderr).toBe(0);
+  const last = readLedger(repo, { home }).at(-1);
+  expect(last).toMatchObject({ type: "resolve", head: HEAD });
+  expect(last).not.toHaveProperty("pr");
+});
+
+test("coverage acceptance requires a reviewable skip in the latest report at the selected head", () => {
+  const { repo, home } = fixture();
+  const first = recordAt(HEAD, []);
+  const current = recordAt(NEXT, []);
+  current.coverage = { reviewed: ["src/a.ts", "src/b.ts"], skipped: [{ path: "bun.lock", reason: "generated" }] };
+  for (const record of [first, current]) {
+    appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:00Z", id: recordId(record), record }, { home });
+  }
+  const file = ledgerPath(repo, { home });
+  const { revision } = readLedgerSnapshotAt(file, { home });
+  const confirmed = { home, head: NEXT, pr: PR, actor: "person", confirmed: true, revision,
+    as: "accepted", rationale: "Reviewed the risk." } as const;
+  for (const path of ["src/b.ts", "bun.lock"]) {
+    expect(() => resolveFindingAt(file, "coverage:" + path, confirmed)).toThrow("reviewable");
+    expect(readLedgerSnapshotAt(file, { home }).revision).toBe(revision);
+  }
+  // A replacement report at the original head can also remove the skip.
+  const replacement = { ...first, coverage: { reviewed: ["src/a.ts", "src/b.ts"], skipped: [] } };
+  appendEvent(repo, { v: 1, type: "record", at: "2026-01-02T00:00:00Z", id: recordId(replacement), record: replacement }, { home });
+  const updated = readLedgerSnapshotAt(file, { home }).revision;
+  expect(() => resolveFindingAt(file, "coverage:src/b.ts", { ...confirmed, head: HEAD, revision: updated })).toThrow("reviewable");
+  expect(readLedgerSnapshotAt(file, { home }).revision).toBe(updated);
 });
 
 test("the console can accept coverage using its confirmed ledger snapshot", () => {
@@ -1247,16 +1300,25 @@ test("AC4: decide validates named flags and requires a terminal before appending
   expect(readLedger(repo, { home })).toEqual([]);
   const previous = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY, home: process.env.AGENTHUB_HOME };
   const printed = spyOn(console, "log").mockImplementation(() => {});
+  const errors = spyOn(console, "error").mockImplementation(() => {});
   try {
     process.stdin.isTTY = true;
     process.stdout.isTTY = true;
     process.env.AGENTHUB_HOME = home;
+    const decide = (text: string) => decideCommand(repo, [...flags.slice(0, -1), text]);
+    expect(decide("é".repeat(1024) + "x")).toBe(1);
+    expect(errors.mock.calls.flat().join(" ")).toContain("--rationale must be 1-2048 UTF-8 bytes");
+    expect(decide("  --- from " + "x".repeat(2039))).toBe(1);
+    expect(errors.mock.calls.flat().join(" ")).toContain("after framing");
+    expect(readLedger(repo, { home })).toEqual([]);
     expect(decideCommand(repo, flags)).toBe(0);
     expect(printed.mock.calls.flat()).toEqual(["Recorded continue for PR 7. Review rounds will restart."]);
     // Issue #233 AC2: a repeat is recorded too, and the output says so.
     expect(decideCommand(repo, flags)).toBe(0);
     expect(printed.mock.calls.flat().at(-1)).toMatch(/^PR 7 already had this decision from \d{4}-.*, and no review was recorded after it\.$/);
+    expect(decide("  --- from fixture  ")).toBe(0);
   } finally {
+    errors.mockRestore();
     printed.mockRestore();
     process.stdin.isTTY = previous.stdin;
     process.stdout.isTTY = previous.stdout;
@@ -1266,6 +1328,7 @@ test("AC4: decide validates named flags and requires a terminal before appending
   expect(readLedger(repo, { home })).toEqual([
     { v: 1, type: "decision", pr: 7, as: "continue", rationale: "Reviewed scope", at: expect.any(String) },
     { v: 1, type: "decision", pr: 7, as: "continue", rationale: "Reviewed scope", at: expect.any(String) },
+    { v: 1, type: "decision", pr: 7, as: "continue", rationale: "> --- from fixture", at: expect.any(String) },
   ]);
 });
 

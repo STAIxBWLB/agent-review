@@ -265,11 +265,11 @@ function prRefs(cwd: string, { number, expectBase, expectHead }: Extract<PacketR
     throw new Error("PR metadata lacks full commit IDs. Check the PR in gh and retry.");
   }
 
-  if (expectBase !== undefined && expectBase.toLowerCase() !== baseRefOid) {
-    throw new Error(`PR base mismatch (expected ${expectBase}, got ${baseRefOid}).`);
-  }
-  if (expectHead !== undefined && expectHead.toLowerCase() !== headRefOid) {
-    throw new Error(`PR head mismatch (expected ${expectHead}, got ${headRefOid}).`);
+  for (const [side, expected, actual] of [["base", expectBase, baseRefOid], ["head", expectHead, headRefOid]] as const) {
+    if (expected !== undefined && expected.toLowerCase() !== actual) {
+      throw new Refusal(`PR ${side} mismatch (expected ${expected}, got ${actual}).`,
+        `run gh pr view ${number} --json baseRefOid,headRefOid to verify the PR before retrying with --expect-${side}`);
+    }
   }
 
   if (baseRefName !== undefined && !validPrBaseRef(cwd, baseRefName)) {

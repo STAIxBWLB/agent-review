@@ -248,16 +248,21 @@ the reference and optional passage. `arev show` and `arev evidence list` show
 `needs_evidence` before attachment and `evidence_attached` after attachment.
 An open unsupported claim blocks the gate at any severity until the reviewer
 records a disposition with `arev resolve`. Pass `--record ID` (or `record` in
-MCP) to require the latest record at the selected head and PR to match the
-full ID or a unique prefix of at least eight hex characters. Get the record
-ID from `arev show --json`.
+MCP) to pin the PR's latest review by full ID or a unique prefix of at least
+eight hex characters. If the PR has a newer review at another head, even an
+explicit `--head` cannot select the older record. Without a PR, the pin must
+match the latest review at the selected head. Get the record ID from
+`arev show --json`.
 
 Skipped review units block the gate and appear in `arev show` as
 `coverage:<path>`. Review the path and record a new report, or accept the
 skip from your terminal with
 `arev resolve 'coverage:<path>' --pr N --head SHA --as accepted --rationale '<reason>'`.
-Use the exact ID shown, including the stored spelling of the path. Acceptance
-applies to the selected head and PR. Packet exclusions do not block the gate.
+For a review without a PR, use
+`arev resolve 'coverage:<path>' --pr none --head SHA --as accepted --rationale '<reason>'`.
+Use the exact ID shown, including the stored spelling of the path. Only
+reviewable paths skipped in the latest report at that head in that thread
+can be accepted. Packet exclusions do not block the gate.
 Use a prefix other than `coverage:` for findings you write in a review.
 `arev gate --json` reports reviewed, skipped and accepted coverage counts
 for the packet's review units when a review is recorded.
@@ -655,11 +660,13 @@ blocking finding id no earlier head named. Set it at the merge base with
 `[review] stop_after = N` (1-99) in `REVIEW.md`. Once stopped, the PR cannot start another reviewer or pass the gate,
 even if a later record approves the head. In their own terminal, the person runs
 `arev decide --pr N --as <choice> --rationale TEXT` with `redesign`, `narrow`, `split`,
-or `continue`. The decision restarts the round count. From then on the round text
+or `continue`. The rationale can take up to 2048 UTF-8 bytes, including any
+framing added to the text. The decision restarts the round count. From then on the round text
 also states how many heads were reviewed and how many decisions were recorded in
 total, and `arev decide` says so when it repeats the last decision with no review
-in between. To rerun a host that already
-recorded a review for the same head, pass `--again` and use a fresh output directory.
+in between. To rerun a host that already recorded a review for the same head
+in the same thread, pass `--again` and use a fresh output directory. Each PR
+and the review without a PR have separate histories.
 
 Pass `--host kimi --keep-session` to keep screened session logs in
 `<out>/kimi-sessions`, including after a reviewer failure. Secret-shaped

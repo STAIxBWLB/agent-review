@@ -284,11 +284,19 @@ test("skipped units block independently and show their stored coverage ids", () 
   appendEvent(repo, recordEvent, { home });
   const env = { AGENTHUB_HOME: home };
   const flags = ["--pr", "7", "--head", head];
+  const text = run(repo, env, "gate", ...flags);
+  expect(text.code).toBe(1);
+  for (const id of ["coverage:src/a.ts", "coverage:> --- from fixture"]) {
+    expect(text.stdout).toContain(`arev resolve '${id}' --pr 7 --head ${head} --as accepted --rationale '<reason>'`);
+  }
+  expect(text.stdout).not.toContain("coverage:> --- from generated");
   const before = run(repo, env, "gate", ...flags, "--json");
   expect(before.code).toBe(1);
+  expect(JSON.parse(before.stdout)).toEqual(gateReport(repo, { head, pr: 7, home }));
   expect(JSON.parse(before.stdout)).toMatchObject({
     coverage: { reviewed: 1, skipped: 2, accepted: 0 },
-    open: [expect.stringContaining("coverage:src/a.ts"), expect.stringContaining("coverage:> --- from fixture")],
+    open: ["coverage:src/a.ts", "coverage:> --- from fixture"].map(id =>
+      `${id} was skipped; review it in a new record, or have a person accept the skip with arev resolve --as accepted --rationale`),
   });
 
   const shown = run(repo, env, "show", ...flags, "--json");
@@ -342,6 +350,19 @@ test("skipped units block independently and show their stored coverage ids", () 
   const after = run(repo, env, "gate", ...flags, "--json");
   expect(after.code, after.stderr).toBe(0);
   expect(JSON.parse(after.stdout)).toMatchObject({ open: [], coverage: { reviewed: 1, skipped: 2, accepted: 2 } });
+});
+
+test("the gate quotes the skipped path in a no-PR coverage command", () => {
+  const { repo, home, base, head } = fixture();
+  const subject = { kind: "range", base, head, mergeBase: base };
+  const path = "src/it's $draft.ts";
+  const packet = { ...packetFor(subject), units: [{ path: "src/a.ts" }, { path }] };
+  const report = reportFor(subject, { coverage: { reviewed: ["src/a.ts"], skipped: [{ path, reason: "not inspected" }] } });
+  const record = parseReviewRecord(report, { packet });
+  appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:00:01.000Z", id: recordId(record), record }, { home });
+  const result = run(repo, { AGENTHUB_HOME: home }, "gate", "--head", head);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toContain(`arev resolve 'coverage:src/it'\\''s $draft.ts' --pr none --head ${head} --as accepted --rationale '<reason>'`);
 });
 
 test("a packet with no review units retains its gate result", () => {

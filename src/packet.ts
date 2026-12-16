@@ -863,15 +863,20 @@ function sensitivePath(path: string): boolean {
 const withheldSide = (path: string): boolean => isDenied(path) || sensitivePath(path);
 
 /** Match only known rename and copy sources, taking the longest literal first when names share a prefix. */
-function sourceRedactor(groups: readonly Group[]): (text: string) => string {
+function sourceRedactor(groups: readonly Group[]): (text: string, context?: "patch" | "rule") => string {
   const sources = new Set<string>();
   for (const { paths } of groups) {
     if (paths.length === 2 && withheldSide(paths[0]!)) sources.add(paths[0]!);
   }
   if (!sources.size) return text => text;
   const names = [...sources].sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(names.map(RegExp.escape).join("|"), "g");
-  return text => text.replace(pattern, "<withheld>");
+  // Keep identifiers and longer paths intact. A sentence-ending period is punctuation.
+  const part = String.raw`[\p{ID_Continue}.$/\\+-]`;
+  const name = String.raw`(?:${names.map(RegExp.escape).join("|")})(?:(?!${part})|(?=\.(?:\s|$)))`;
+  const rule = new RegExp(`(?<!${part})${name}`, "gu");
+  // A unified diff's leading + or - belongs to the patch, even when the path starts in column one.
+  const patch = new RegExp(`(?:(?<!${part})|(?<=^[-+]))${name}`, "gmu");
+  return (text, context) => text.replace(context === "patch" ? patch : rule, "<withheld>");
 }
 
 function sensitivePathRefusal(): Refusal {
@@ -992,7 +997,7 @@ function buildPacketFromIndex(
       excluded.push({ path, reason: "too large" });
       continue;
     }
-    const text = redact(checkedOutput(patch, "a file patch"));
+    const text = redact(checkedOutput(patch, "a file patch"), "patch");
     patchBytes += Buffer.byteLength(text);
     if (patchBytes > MAX_PACKET_BYTES) throw new Error("Combined review patches exceed 8 MiB. Choose a smaller subject.");
     patches.push(text);

@@ -991,6 +991,37 @@ test("#273 displayed rules withhold the source while their digests identify the 
   expect(bundle.instructions).toEqual({ sha256, text: "Keep <withheld> in the inventory." });
 });
 
+test("#273 short sources match whole paths without rewriting code or longer names", () => {
+  const { dir, git, write } = fixture();
+  const code = "const mode = process.env.NODE_ENV;";
+  const names = ".env.local docs/.env.sample sub/.env id_rsa.pub credentials.json user-credentials my_credentials 인증credentials";
+  const rule = `${code}\n${names}\nRead '.env', id_rsa and credentials.\n`;
+  write("REVIEW.md", rule);
+  write("AGENTS.md", rule);
+  write(".env", "config\n");
+  write("id_rsa", "key fixture\n");
+  write("credentials", "account fixture\n");
+  write("manifest.txt", ".env\nid_rsa\ncredentials\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("mv", ".env", ".env.example");
+  git("mv", "id_rsa", "public.txt");
+  git("mv", "credentials", "account.txt");
+  write("manifest.txt", ".env.example\npublic.txt\naccount.txt\n");
+  write("config.ts", `${code}\n// ${names}\nconst file = ".env";\n`);
+  git("add", ".");
+  git("commit", "-qm", "head");
+  const bundle = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  expect(bundle.diff).toContain(`+${code}\n+// ${names}\n+const file = "<withheld>";`);
+  expect(bundle.diff).toContain("-<withheld>\n-<withheld>\n-<withheld>\n+.env.example");
+  for (const text of [bundle.brief, bundle.rules, bundle.instructions?.text]) {
+    expect(text).toContain(code);
+    expect(text).toContain(names);
+    expect(text).toContain("Read '<withheld>', <withheld> and <withheld>.");
+  }
+  expect(bundle.packet.diffSha256).toBe(createHash("sha256").update(bundle.diff).digest("hex"));
+});
+
 test("#273 ordinary renames keep the manifest patch and rules intact", () => {
   const { dir, git, write } = fixture();
   const rule = "Keep old.txt in the inventory.";

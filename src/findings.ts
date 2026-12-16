@@ -4,8 +4,7 @@
  */
 import { types } from "node:util";
 import { sanitize } from "./frame.ts";
-import { parseReviewAnchor } from "./anchor.ts";
-import type { ReviewAnchor } from "@staix/agent-console/contract";
+import { parseReviewAnchor, type ReviewAnchor } from "./anchor.ts";
 
 /** #1403 A1: the four things a security finding must name: who is lower-trust, the control meant to hold, the resource affected and the result observed. */
 export interface FindingBoundary { principal: string; control: string; resource: string; result: string }

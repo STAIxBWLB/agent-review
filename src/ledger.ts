@@ -450,6 +450,14 @@ const heldLedgerLocks = new Set<string>();
 type TryLedgerLock = (fd: number) => number;
 let tryLedgerLock: TryLedgerLock | undefined;
 
+/**
+ * The lock attempt's result: zero on success, else the errno. A failed call whose errno reads 0 (the read is a second
+ * FFI call, so it can miss the value) is taken as busy, so the caller keeps retrying until its bound instead of failing.
+ */
+export function flockResult(returned: number, errno: () => number): number {
+  return returned === 0 ? 0 : (errno() || osConstants.errno.EAGAIN);
+}
+
 /** Load the native primitive once. Its result is zero on success or the captured errno. */
 export function loadLedgerFlock(library: string): TryLedgerLock {
   const errnoSymbol = process.platform === "darwin" ? "__error" : "__errno_location";
@@ -459,7 +467,7 @@ export function loadLedgerFlock(library: string): TryLedgerLock {
       [errnoSymbol]: { args: [], returns: FFIType.ptr },
     });
     const errno = native.symbols[errnoSymbol]!;
-    return fd => native.symbols.flock(fd, LOCK_EX | LOCK_NB) === 0 ? 0 : (read.i32(errno()!) || -1);
+    return fd => flockResult(native.symbols.flock(fd, LOCK_EX | LOCK_NB), () => read.i32(errno()!));
   } catch {
     throw new Refusal("Cannot load the native flock library for ledger locking",
       "use Bun with the platform C library available, then retry");

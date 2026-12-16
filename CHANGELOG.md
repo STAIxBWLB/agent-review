@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Small fixes left over from earlier reviews (#270): a ledger lock attempt whose errno reads 0 is retried as busy; `arev setup` warns with a next step when `arev` is not on PATH; the core export's anchor types no longer need `@staix/agent-console` installed, which the pack check now proves with a consumer type-check; pack check failures show the spawn error when stderr is empty; `--lean` finds native alean in a data home whose path contains `:`.
 - `arev recurrence` names a ledger with a malformed event as unread instead of crashing, withholds a secret-shaped head, disposition or pass from its output, and gives the cause and a next step for every unread ledger. `arev export --all` no longer lists a stray entry inside a read project as unread, and refuses a review root that is not a real directory (#269).
 - A passing `arev gate` now lists open advisories and shows how to resolve one for the selected PR and head. Advisory findings still allow the gate to pass (#267).
 - `arev packet` now withholds a rename or copy whose source path matches a secret pattern: the change is listed as excluded with reason `denied`, and the source name no longer reaches `brief.md` or `diff.patch`. A secret-shaped destination is refused before the packet is built, and `--out` screens the packet before writing any file (#266).

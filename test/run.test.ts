@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
@@ -20,14 +20,16 @@ afterEach(() => {
 
 // The first git the test process would run. On macOS /usr/bin/git is a stub that re-execs the developer-tools copy, and
 // paying that on every reviewer invocation cost about a second per case on the CI runner.
-function hostGit(): string {
-  const found = (process.env.PATH ?? "").split(delimiter).map(dir => join(dir, "git")).find(path => {
-    try { return statSync(path).isFile(); } catch { return false; }
+// #270: like the shell, only an executable regular file counts, and only from an absolute PATH entry, so a relative
+// entry or a non-executable file named git cannot be linked into the fixture bin.
+function hostGit(pathEnv = process.env.PATH ?? ""): string {
+  const found = pathEnv.split(delimiter).filter(dir => isAbsolute(dir)).map(dir => join(dir, "git")).find(path => {
+    try { accessSync(path, constants.X_OK); return statSync(path).isFile(); } catch { return false; }
   });
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -111,7 +113,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
   writeFileSync(arev, `#!${process.execPath}\nif (process.env.AREV_FIXTURE_CHECKOUT_ENV || !process.cwd().endsWith("/launch")) process.exit(19);\nawait import(${JSON.stringify(cliEntry)});\n`, { mode: 0o755 });
   const executable = join(bin, host);
   writeFileSync(executable, `#!${process.execPath}
-    import { appendFileSync, chmodSync, mkdirSync, renameSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+    import { appendFileSync, chmodSync, existsSync, mkdirSync, renameSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
     const mode = ${JSON.stringify(mode)}, out = ${JSON.stringify(out)}, host = ${JSON.stringify(host)};
     if (host === "codex") {
       // Models Codex startup: every user-level integration the arguments leave enabled starts in the launch directory
@@ -138,6 +140,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       // open fail before any reviewer starts.
       if (mode === "help-blocks-output") writeFileSync(out + "/reviewer.stdout", "");
       console.log("fixture help: --plan");
+      // #270: a case opts Kimi into an MCP config flag by leaving this marker beside the fixture bin.
+      if (existsSync(${JSON.stringify(join(sandbox, "kimi-mcp-flag"))})) console.log("  --mcp-config-file PATH  MCP config");
       process.exit(0);
     }
     appendFileSync(${JSON.stringify(startsFile)}, host + "\\n");
@@ -276,6 +280,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       if (mode === "unremovable-stderr") chmodSync(out, 0o500);
     }
     if (mode === "failed" || mode === "session-fails" || mode === "removal-and-review-fail") process.exit(1);
+    if (mode === "signal") process.kill(process.pid, "SIGKILL");
     if (mode === "invalid") { console.log("unparseable fixture"); process.exit(0); }
     const reviewer = { id: "untrusted-name", modelFamily: "untrusted-family", started: "self", sameFamilyFallback: false };
     const coverage = { reviewed: packet.units.map(unit => unit.path), skipped: [] };
@@ -2427,4 +2432,45 @@ test("a timeout refusal does not name the executable (#263 AC3)", () => {
   expect(result.stderr).toContain("the reviewer timed out");
   expect(result.stderr).not.toContain("(ran ");
   expect(result.stderr).not.toContain(executable);
+});
+
+test("a reviewer killed by a signal arev did not send names the executable that ran (#270)", () => {
+  const { cli, out, executable } = reviewer("signal");
+  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`arev: The reviewer exited unsuccessfully (ran ${executable})`);
+  expect(result.stderr).toContain("arev run: failure cause: unknown");
+});
+
+test("Kimi with a supported MCP config flag is handed the arev server config (#270)", () => {
+  const f = reviewer("json", "# Review\n", "kimi");
+  writeFileSync(join(dirname(f.out), "kimi-mcp-flag"), "");
+  const result = f.cli("run", "--host", "kimi", "--implementer", "qwen", "--out", f.out);
+  expect(result.status, result.stderr).toBe(0);
+  const argv = JSON.parse(readFileSync(f.argvFile, "utf8")) as string[];
+  const index = argv.indexOf("--mcp-config-file");
+  expect(index).toBeGreaterThan(-1);
+  expect(argv[index + 1]).toBe(join(f.out, ".arev-reviewer-mcp.json"));
+  // Kimi takes only the file: claude's strict and allowed-tool flags are not passed to it.
+  expect(argv).not.toContain("--strict-mcp-config");
+  expect(argv).not.toContain("--allowedTools");
+  const server = JSON.parse(readFileSync(argv[index + 1]!, "utf8")).mcpServers.arev as { command: string; args: string[] };
+  expect(server.command).toBe("/bin/sh");
+  expect(server.args.at(-1)).toBe(f.out);
+});
+
+test("the fixture git lookup takes only an executable file from an absolute PATH entry (#270)", () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "arev-hostgit-"));
+  scratch.push(sandbox);
+  const plain = join(sandbox, "plain"), runnable = join(sandbox, "runnable"), relative = "relative-bin";
+  for (const dir of [plain, runnable, join(sandbox, relative)]) mkdirSync(dir);
+  writeFileSync(join(plain, "git"), "#!/bin/sh\n", { mode: 0o644 });
+  writeFileSync(join(runnable, "git"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(sandbox, relative, "git"), "#!/bin/sh\n", { mode: 0o755 });
+  const cwd = process.cwd();
+  process.chdir(sandbox);
+  try {
+    expect(hostGit([relative, plain, runnable].join(delimiter))).toBe(join(runnable, "git"));
+    expect(hostGit([relative, plain].join(delimiter))).toBe("/usr/bin/git");
+  } finally { process.chdir(cwd); }
 });

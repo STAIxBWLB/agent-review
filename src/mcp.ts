@@ -79,11 +79,11 @@ function packetRequest(args: Record<string, unknown>): PacketRequest {
   return fail("arev_packet needs subject pr, range, commit, workspace or files", "pass subject: one of pr, range, commit, workspace, files");
 }
 
+const MCP_SERVER_NAME = "arev";
 /**
  * AC9's tool list, named once: the handler record and the tool table are both keyed by it, so a tool can be neither
  * served without a handler nor handled without a schema.
  */
-const MCP_SERVER_NAME = "arev";
 export const MCP_TOOL_NAMES = ["arev_packet", "arev_rules", "arev_record", "arev_resolve", "arev_show", "arev_gate"] as const;
 export type McpToolName = typeof MCP_TOOL_NAMES[number];
 

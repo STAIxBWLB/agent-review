@@ -123,7 +123,10 @@ exec "$native" "$@"`, { mode: 0o755 });
   const xdg = join(home, "custom data");
   native(xdg, target);
   native(join(home, ".local", "share"), target);
-  for (const [data, path] of [[xdg, plugin], ["relative", plugin], [join(home, "absent"), plugin + ":" + bin]] as const) {
+  // #270: a data home whose path holds the PATH delimiter is looked up directly, not split apart or skipped.
+  const colon = join(home, "colon:data");
+  native(colon, target);
+  for (const [data, path] of [[xdg, plugin], ["relative", plugin], [join(home, "absent"), plugin + ":" + bin], [colon, plugin]] as const) {
     const hints = await lookup(undefined, path, data);
     expect(hints.status).toBe("available");
     expect(hints.section).toContain("unit 2 lines 1-2");
@@ -132,7 +135,7 @@ exec "$native" "$@"`, { mode: 0o755 });
     expect(existsSync(env[0]!)).toBe(false);
     rmSync(calls);
   }
-  expect(readFileSync(marker, "utf8").trim().split("\n")).toEqual(Array(3).fill(join(plugin, "alean")));
+  expect(readFileSync(marker, "utf8").trim().split("\n")).toEqual(Array(4).fill(join(plugin, "alean")));
   for (const tree of [root, checkout]) {
     native(tree, target);
     expect((await lookup(undefined, plugin, tree)).status).toStartWith("unavailable");

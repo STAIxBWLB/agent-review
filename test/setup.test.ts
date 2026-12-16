@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { setupCommand, setupHosts } from "../src/setup.ts";
+import { launcherWarning, setupCommand, setupHosts } from "../src/setup.ts";
 
 const HOST_VARS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "JCODE_HOME", "AGENTHUB_HOME", "AGENT_SUITE_HOME", "ORCA_USER_DATA_PATH", "HOME"];
 const cleanup: string[] = [];
@@ -596,4 +596,31 @@ test("a plugin directory another user owns names AGENTHUB_HOME in the next step 
     expect(readdirSync(plugins)).toEqual([]);
   } finally { getuid.mockRestore(); }
   expect(process.getuid()).toBe(uid);
+});
+
+test("setup warns with a next step when arev is not on PATH, in preview and after --apply (#270)", () => {
+  const before = process.env.PATH;
+  const empty = mkdtempSync(join(tmpdir(), "arev-setup-path-"));
+  cleanup.push(empty);
+  const errors: string[] = [];
+  const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args.join(" ")); });
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    process.env.PATH = empty;
+    expect(setupCommand(home, ["claude"])).toBe(0);
+    expect(errors.join("\n")).toContain("`arev` is not on PATH");
+    expect(errors.join("\n")).toContain("next: install @staix/agent-review globally");
+    errors.length = 0;
+    expect(setupCommand(home, ["claude", "--apply"])).toBe(0);
+    expect(errors.join("\n")).toContain("`arev` is not on PATH");
+    // With an executable arev on PATH there is nothing to warn about.
+    writeFileSync(join(empty, "arev"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(launcherWarning({ PATH: empty })).toBeUndefined();
+    chmodSync(join(empty, "arev"), 0o644);
+    expect(launcherWarning({ PATH: empty })).toContain("is not on PATH");
+  } finally {
+    spy.mockRestore();
+    log.mockRestore();
+    process.env.PATH = before;
+  }
 });

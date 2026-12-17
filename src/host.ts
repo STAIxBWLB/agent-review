@@ -427,7 +427,7 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
  * The cooldown part of a refusal's next step. A host that also needs the arev command for its MCP report is named with
  * it, since clearing alone would not let that host run.
  */
-export function cooldownAdvice(hosts: readonly { host: string; needsArev: boolean }[], order: readonly string[],
+export function cooldownAdvice(hosts: readonly { host: string; needsArev: boolean | "if mcp flag" }[], order: readonly string[],
   cooldowns: ReadonlyMap<string, Cooldown>): string {
   const named = new Set(hosts.map(item => item.host));
   // A cooled host kept out for another reason (--unavailable, no executable, the implementer) keeps that reason, but once
@@ -435,7 +435,8 @@ export function cooldownAdvice(hosts: readonly { host: string; needsArev: boolea
   const others = order.filter(host => cooldowns.has(host) && !named.has(host)).map(host => `; ${host} is also under a quota`
     + ` cooldown until ${cooldowns.get(host)?.until}, so once available it waits that out or needs arev host cooldown ${host} --clear`);
   return (hosts.length === 0 ? "" : `, or end a cooldown early with ${hosts.map(({ host, needsArev }) => `arev host cooldown ${host} --clear`
-    + (needsArev ? " together with the installed arev command on PATH outside this worktree" : "")).join(" or ")}`) + others.join("");
+    + (needsArev === "if mcp flag" ? ` together with the installed arev command on PATH outside this worktree if ${host} has an MCP flag`
+      : needsArev ? " together with the installed arev command on PATH outside this worktree" : "")).join(" or ")}`) + others.join("");
 }
 
 /** A `--until` value: a duration such as 30m, 5h or 7d from now, or an ISO time with a zone. Undefined when neither. */
@@ -503,6 +504,30 @@ export function chooseOutsideCooldown(pr: number, implementer: string, eligible:
   return { ...choice, considered };
 }
 
+/**
+ * The host default rotation takes once the earliest cooldown ends, the others still running: the one whose reporting
+ * prerequisites matter while every host waits only on a cooldown (issue #291). Undefined when none of them is cooled.
+ */
+export function firstBack(pr: number, implementer: string, eligible: ReadonlySet<string>, order: readonly string[],
+  cooldowns: ReadonlyMap<string, Cooldown>): string | undefined {
+  // Only a cooldown on a host this rotation could take counts: one ending on another host changes nothing.
+  const ends = [...cooldowns].filter(([host]) => eligible.has(host) && order.includes(host)).map(([, cooldown]) => cooldown.until).sort();
+  if (ends.length === 0) return undefined;
+  const remaining = new Map([...cooldowns].filter(([, cooldown]) => cooldown.until !== ends[0]));
+  return chooseOutsideCooldown(pr, implementer, eligible, order, remaining).host;
+}
+
+/**
+ * The wait step while only cooldowns block every host, given the host back first and whether arev is missing: Claude
+ * and Codex need arev first, and Kimi needs it only if its CLI has an MCP flag, which is not probed while it cools.
+ */
+export function cooldownWait(back: string | undefined, arevMissing: boolean): string {
+  const wait = "wait for the quota cooldown to end";
+  if (!arevMissing) return wait;
+  if (back === "claude" || back === "codex") return `put the installed arev command on PATH outside this worktree and ${wait}`;
+  return back === "kimi" ? `${wait} (kimi then needs the installed arev command on PATH outside this worktree if it has an MCP flag)` : wait;
+}
+
 /** A comma-separated or repeated flag's ids, in the order given. */
 function ids(values: readonly string[] | undefined): string[] {
   return (values ?? []).flatMap(value => value.split(",")).map(value => value.trim()).filter(Boolean);
@@ -568,7 +593,8 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
   // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
   const cooled = choice.considered.filter(item => "until" in item)
-    .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" }));
+    .map(({ host }) => { const reporting = preview?.hosts[host]?.reporting;
+      return { host, needsArev: reporting === "missing arev for mcp" || (reporting?.includes("refused if kimi") ? "if mcp flag" as const : false) }; });
   const wait = cooldownAdvice(cooled, order, cooldowns);
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
@@ -576,15 +602,14 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const refused = preview !== undefined && choice.host !== undefined && preview.hosts[choice.host]?.reporting === "missing arev for mcp";
   // When every host is present and only a cooldown keeps the selection empty, fixing PATH changes nothing (issue #288).
   const cooledOnly = order.every(host => available.has(host));
+  const back = cooledOnly && choice.host === undefined ? firstBack(Number(pr), implementer, available, order, cooldowns) : undefined;
   const again = preview === undefined ? "arev host" : "arev host --worktree";
   const next = refused
     ? `put the installed arev command on PATH outside this worktree: arev run would refuse ${choice.host}, never switch hosts`
     : choice.host === undefined
     ? cooledOnly
-      // A cooled host that reports through MCP would still be refused once its cooldown ends, and which one rotation takes
-      // first is not known here, so arev comes first whenever any of them needs it.
-      ? (cooled.some(item => item.needsArev) ? "put the installed arev command on PATH outside this worktree and " : "")
-        + `wait for the quota cooldown to end${wait}, then run ${again} again`
+      // Only the host back first decides whether arev is a step (issue #291).
+      ? `${cooldownWait(back, back !== undefined && /missing arev|refused if kimi/.test(preview?.hosts[back]?.reporting ?? ""))}${wait}, then run ${again} again`
       : preview === undefined
       ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable${wait}, then run ${again} again`
       : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable${wait}, then run ${again} again`

@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -773,6 +774,33 @@ test("a link or a pipe at the cooldown path reads as no cooldown, without blocki
     rmSync(file);
     renameSync(outside, file);
     expect([...activeCooldowns().keys()]).toEqual(["kimi"]);
+  } finally {
+    if (saved === undefined) delete process.env.AGENTHUB_HOME; else process.env.AGENTHUB_HOME = saved;
+    rmSync(hub, { recursive: true, force: true });
+  }
+});
+
+test("a cooldown file swapped after its descriptor is checked is read as it was (#290)", () => {
+  const hub = temp("arev-cooldown-swap-"), saved = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = hub;
+  const realFstat = fs.fstatSync;
+  try {
+    const file = join(hub, "review", "host-cooldown.json"), replacement = join(hub, "replacement.json");
+    mkdirSync(dirname(file), { recursive: true });
+    const entry = (host: string) => [{ host, since: new Date().toISOString(), until: new Date(Date.now() + 3_600_000).toISOString(), source: "manual" }];
+    writeFileSync(file, JSON.stringify(entry("kimi")));
+    writeFileSync(replacement, JSON.stringify(entry("codex")));
+    let swapped = 0;
+    // The path changes right after the check: a reader that reopens the path would see codex, one that keeps the checked
+    // descriptor still sees kimi.
+    const spy = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => {
+      const stat = realFstat(fd);
+      if (swapped === 0) { renameSync(replacement, file); swapped += 1; }
+      return stat;
+    }) as typeof fs.fstatSync);
+    try { expect([...activeCooldowns().keys()]).toEqual(["kimi"]); } finally { spy.mockRestore(); }
+    expect(swapped).toBe(1);
+    expect([...activeCooldowns().keys()]).toEqual(["codex"]);
   } finally {
     if (saved === undefined) delete process.env.AGENTHUB_HOME; else process.env.AGENTHUB_HOME = saved;
     rmSync(hub, { recursive: true, force: true });

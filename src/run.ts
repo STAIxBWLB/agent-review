@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
-import { activeCooldowns, chooseOutsideCooldown, DEFAULT_COOLDOWN_MS, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
+import { activeCooldowns, chooseOutsideCooldown, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
@@ -817,10 +817,10 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const { pathEnv, executables } = runnerExecutables(cwd, root, process.env.PATH ?? "");
   // A host whose quota ran out is left out of default rotation until its cooldown ends (issue #286); --host still runs it.
   const cooldowns = activeCooldowns();
+  // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
+  const rotation = new Set([...executables.keys()].filter(host => HOST_ORDER.includes(host)));
   const choice = options.host === undefined
-    ? chooseOutsideCooldown(Number(options.pr ?? 0), options.implementer,
-      // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
-      new Set([...executables.keys()].filter(host => HOST_ORDER.includes(host))), HOST_ORDER, cooldowns)
+    ? chooseOutsideCooldown(Number(options.pr ?? 0), options.implementer, rotation, HOST_ORDER, cooldowns)
     : { host: options.host, considered: [] };
   for (const item of choice.considered) {
     if ("until" in item) console.error(`arev run: ${item.host} skipped: quota cooldown until ${item.until}`);
@@ -834,9 +834,10 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const cooledOnly = options.host === undefined && HOST_ORDER.every(id => executables.has(id));
     const cooled = choice.considered.filter(item => "until" in item)
       .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") }));
-    // Whichever cooled host rotation takes first, one that reports through MCP still needs arev, so arev comes first.
+    // The host back first reports through MCP when it is Claude or Codex, and then arev comes first (issue #291).
+    const back = cooledOnly ? firstBack(Number(options.pr ?? 0), options.implementer, rotation, HOST_ORDER, cooldowns) : undefined;
     throw new Refusal("No selected reviewer executable is available", (cooledOnly
-      ? (cooled.some(item => item.needsArev) ? "put the installed arev command on PATH outside this worktree and " : "")
+      ? (arevMissing && (back === "claude" || back === "codex") ? "put the installed arev command on PATH outside this worktree and " : "")
         + "wait for the quota cooldown to end"
       : "put claude, codex or kimi on PATH") + ", or select an available --host such as pi"
       // An explicit --host is not kept out by a cooldown, so only default rotation is told about one.

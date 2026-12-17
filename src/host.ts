@@ -503,6 +503,19 @@ export function chooseOutsideCooldown(pr: number, implementer: string, eligible:
   return { ...choice, considered };
 }
 
+/**
+ * The host default rotation takes once the earliest cooldown ends, the others still running: the one whose reporting
+ * prerequisites matter while every host waits only on a cooldown (issue #291). Undefined when none of them is cooled.
+ */
+export function firstBack(pr: number, implementer: string, eligible: ReadonlySet<string>, order: readonly string[],
+  cooldowns: ReadonlyMap<string, Cooldown>): string | undefined {
+  // Only a cooldown on a host this rotation could take counts: one ending on another host changes nothing.
+  const ends = [...cooldowns].filter(([host]) => eligible.has(host) && order.includes(host)).map(([, cooldown]) => cooldown.until).sort();
+  if (ends.length === 0) return undefined;
+  const remaining = new Map([...cooldowns].filter(([, cooldown]) => cooldown.until !== ends[0]));
+  return chooseOutsideCooldown(pr, implementer, eligible, order, remaining).host;
+}
+
 /** A comma-separated or repeated flag's ids, in the order given. */
 function ids(values: readonly string[] | undefined): string[] {
   return (values ?? []).flatMap(value => value.split(",")).map(value => value.trim()).filter(Boolean);
@@ -576,14 +589,14 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const refused = preview !== undefined && choice.host !== undefined && preview.hosts[choice.host]?.reporting === "missing arev for mcp";
   // When every host is present and only a cooldown keeps the selection empty, fixing PATH changes nothing (issue #288).
   const cooledOnly = order.every(host => available.has(host));
+  const back = cooledOnly && choice.host === undefined ? firstBack(Number(pr), implementer, available, order, cooldowns) : undefined;
   const again = preview === undefined ? "arev host" : "arev host --worktree";
   const next = refused
     ? `put the installed arev command on PATH outside this worktree: arev run would refuse ${choice.host}, never switch hosts`
     : choice.host === undefined
     ? cooledOnly
-      // A cooled host that reports through MCP would still be refused once its cooldown ends, and which one rotation takes
-      // first is not known here, so arev comes first whenever any of them needs it.
-      ? (cooled.some(item => item.needsArev) ? "put the installed arev command on PATH outside this worktree and " : "")
+      // The host back first that reports through MCP would still be refused without arev, so arev comes first then only.
+      ? (back !== undefined && preview?.hosts[back]?.reporting === "missing arev for mcp" ? "put the installed arev command on PATH outside this worktree and " : "")
         + `wait for the quota cooldown to end${wait}, then run ${again} again`
       : preview === undefined
       ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable${wait}, then run ${again} again`

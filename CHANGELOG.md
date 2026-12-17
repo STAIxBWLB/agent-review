@@ -2,9 +2,22 @@
 
 ## Unreleased
 
+## 0.33.0
+
+When Kimi's quota runs out, Kimi is kept out of default rotation for a while; Claude
+and Codex are kept out only once marked with `arev host cooldown HOST --until DURATION`.
+A refusal that only a cooldown caused says to wait or clear it, not to fix PATH.
+
 - `arev run` names a new failure cause, `quota-exhausted`, when Kimi's session log shows its quota ran out, and keeps that host out of default rotation for 5 hours. `arev host cooldown HOST --until TIME|DURATION` and `--clear` set or end a cooldown by hand, `arev host` skips a host under cooldown as `cooldown` and `--json` lists active ones as `cooldowns`. An explicit `--host` still runs it with a warning, and a valid report clears it. `CORE_CONTRACT` stays 3.2.0 (#286).
 - When only a quota cooldown leaves `arev host` or `arev run` with no host, the next step says to wait for it or clear it, not to fix PATH. The cooldown file is opened without following a link or waiting on a pipe, and its type and size are checked on the open file (#288).
 - While only quota cooldowns block every host and `arev` is not on PATH, `arev host --worktree` and `arev run` ask to put `arev` on PATH first only when the host rotation takes once the earliest cooldown ends reports through MCP. When that host is Kimi, and in the advice to end a Kimi cooldown early, they note that Kimi needs `arev` only if its CLI has an MCP flag (#291).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.33.0`.
+`CORE_CONTRACT` stays 3.2.0. Cooldowns live in
+`$AGENTHUB_HOME/review/host-cooldown.json`, outside any ledger; a host with none
+set behaves as in 0.32.0.
 
 ## 0.32.0
 

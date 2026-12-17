@@ -123,8 +123,9 @@ function run(env: Record<string, string>, ...args: string[]) {
     const result = Bun.spawnSync(
       [process.execPath, resolve(import.meta.dir, "../bin/arev.js"), ...args],
       // The host config homes are the caller's own shell state, and arev reads the model out of them. A case that wants
-      // a relocated home passes one; every other case pins them empty, so what this machine exports cannot answer instead.
-      { cwd, env: { ...process.env, AGENTHUB_HOME: join(cwd, "agenthub"),
+      // a relocated home passes one; every other case pins them empty and HOME to its temporary cwd, so what this machine
+      // exports or keeps in its home cannot answer instead.
+      { cwd, env: { ...process.env, AGENTHUB_HOME: join(cwd, "agenthub"), HOME: cwd,
         CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", ...env } },
     );
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
@@ -644,7 +645,7 @@ test("concurrent cooldown writes always leave a parseable file (#286 AC5)", asyn
   try {
     const env = { ...process.env, AGENTHUB_HOME: hub };
     const writers = Array.from({ length: 8 }, (_, i) => Bun.spawn([process.execPath, resolve(import.meta.dir, "../bin/arev.js"),
-      "host", "cooldown", HOST_ORDER[i % 3]!, ...(i % 4 === 3 ? ["--clear"] : ["--until", `${i + 1}h`])], { env, stdout: "ignore", stderr: "ignore" }));
+      "host", "cooldown", HOST_ORDER[i % 3]!, ...(i % 4 === 3 ? ["--clear"] : ["--until", `${i + 1}h`])], { cwd: hub, env, stdout: "ignore", stderr: "ignore" }));
     expect(await Promise.all(writers.map(writer => writer.exited))).toEqual(Array(8).fill(0));
     const entries = JSON.parse(readFileSync(join(hub, "review", "host-cooldown.json"), "utf8")) as { host: string }[];
     expect(Array.isArray(entries)).toBe(true);

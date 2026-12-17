@@ -2047,8 +2047,8 @@ test("a refusal with every rotation host present and cooled names waiting, not P
   // Once Kimi's cooldown ends first, rotation takes Kimi, which can report without arev (#291).
   expect(cli("host", "cooldown", "kimi", "--until", "1h").status).toBe(0);
   const kimiFirst = cli("run", "--pr", "7", "--implementer", "qwen", "--out", join(out, "kimi-first"));
-  expect(kimiFirst.stderr).toContain("wait for the quota cooldown to end, or select an available --host such as pi");
   expect(kimiFirst.stderr).not.toContain("put the installed arev command on PATH outside this worktree and wait");
+  expect(kimiFirst.stderr).toContain("wait for the quota cooldown to end (kimi then needs the installed arev command on PATH outside this worktree if it has an MCP flag), or select an available --host such as pi");
   expect(starts()).toBe(0);
   expect(existsSync(started)).toBe(false);
 });
@@ -2067,7 +2067,10 @@ test("arev host --worktree puts arev first when the host back first would still 
   const mixed = () => JSON.parse(cli("host", "--pr", "7", "--implementer", "qwen", "--hosts", "codex,kimi", "--worktree", "--json").stdout);
   expect(mixed().next).toStartWith("put the installed arev command on PATH outside this worktree and wait");
   expect(cli("host", "cooldown", "kimi", "--until", "1h").status).toBe(0);
-  expect(mixed().next).toStartWith("wait for the quota cooldown to end");
+  expect(mixed().next).toStartWith("wait for the quota cooldown to end (kimi then needs the installed arev command on PATH outside this worktree if it has an MCP flag)");
+  // An earlier Kimi cooldown outside --hosts changes nothing for a Codex-only preview.
+  const codexOnly = cli("host", "--pr", "7", "--implementer", "qwen", "--hosts", "codex", "--worktree", "--json");
+  expect(JSON.parse(codexOnly.stdout).next).toStartWith("put the installed arev command on PATH outside this worktree and wait");
   // Cooldowns ending together both lift, and rotation picks between them by PR: Kimi for 7, Codex for 8.
   const together = new Date(Date.now() + 7_200_000).toISOString();
   for (const id of ["codex", "kimi"]) expect(cli("host", "cooldown", id, "--until", together).status).toBe(0);

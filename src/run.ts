@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
-import { activeCooldowns, chooseOutsideCooldown, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
+import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
@@ -834,11 +834,10 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const cooledOnly = options.host === undefined && HOST_ORDER.every(id => executables.has(id));
     const cooled = choice.considered.filter(item => "until" in item)
       .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") }));
-    // The host back first reports through MCP when it is Claude or Codex, and then arev comes first (issue #291).
+    // Only the host back first decides whether arev is a step (issue #291).
     const back = cooledOnly ? firstBack(Number(options.pr ?? 0), options.implementer, rotation, HOST_ORDER, cooldowns) : undefined;
     throw new Refusal("No selected reviewer executable is available", (cooledOnly
-      ? (arevMissing && (back === "claude" || back === "codex") ? "put the installed arev command on PATH outside this worktree and " : "")
-        + "wait for the quota cooldown to end"
+      ? cooldownWait(back, arevMissing)
       : "put claude, codex or kimi on PATH") + ", or select an available --host such as pi"
       // An explicit --host is not kept out by a cooldown, so only default rotation is told about one.
       + (options.host !== undefined ? "" : cooldownAdvice(cooled, HOST_ORDER, cooldowns)));

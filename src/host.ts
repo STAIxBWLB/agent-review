@@ -516,6 +516,17 @@ export function firstBack(pr: number, implementer: string, eligible: ReadonlySet
   return chooseOutsideCooldown(pr, implementer, eligible, order, remaining).host;
 }
 
+/**
+ * The wait step while only cooldowns block every host, given the host back first and whether arev is missing: Claude
+ * and Codex need arev first, and Kimi needs it only if its CLI has an MCP flag, which is not probed while it cools.
+ */
+export function cooldownWait(back: string | undefined, arevMissing: boolean): string {
+  const wait = "wait for the quota cooldown to end";
+  if (!arevMissing) return wait;
+  if (back === "claude" || back === "codex") return `put the installed arev command on PATH outside this worktree and ${wait}`;
+  return back === "kimi" ? `${wait} (kimi then needs the installed arev command on PATH outside this worktree if it has an MCP flag)` : wait;
+}
+
 /** A comma-separated or repeated flag's ids, in the order given. */
 function ids(values: readonly string[] | undefined): string[] {
   return (values ?? []).flatMap(value => value.split(",")).map(value => value.trim()).filter(Boolean);
@@ -595,9 +606,8 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
     ? `put the installed arev command on PATH outside this worktree: arev run would refuse ${choice.host}, never switch hosts`
     : choice.host === undefined
     ? cooledOnly
-      // The host back first that reports through MCP would still be refused without arev, so arev comes first then only.
-      ? (back !== undefined && preview?.hosts[back]?.reporting === "missing arev for mcp" ? "put the installed arev command on PATH outside this worktree and " : "")
-        + `wait for the quota cooldown to end${wait}, then run ${again} again`
+      // Only the host back first decides whether arev is a step (issue #291).
+      ? `${cooldownWait(back, back !== undefined && /missing arev|refused if kimi/.test(preview?.hosts[back]?.reporting ?? ""))}${wait}, then run ${again} again`
       : preview === undefined
       ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable${wait}, then run ${again} again`
       : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable${wait}, then run ${again} again`

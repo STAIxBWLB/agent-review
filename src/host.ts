@@ -336,10 +336,14 @@ export function activeCooldowns(now = Date.now()): Map<string, Cooldown> {
  * Set a host's cooldown, or clear it with undefined. Other hosts' active entries are kept; expired ones are dropped.
  * Returns the entry in effect. An observed cooldown never shortens an active one: a person's `--until 7d` outlasts it.
  */
-export function setCooldown(cwd: string, host: string, entry: Omit<Cooldown, "host"> | undefined, now = Date.now()): Cooldown | undefined {
+export function setCooldown(cwd: string, host: string, entry: Omit<Cooldown, "host"> | undefined, now = Date.now(),
+  seen?: Cooldown): Cooldown | undefined {
   const path = cooldownPath(), active = readCooldowns(path).filter(item => Date.parse(item.until) > now);
   const current = active.find(item => item.host === host);
-  const next = entry === undefined ? undefined
+  // A clear tied to the entry `seen` earlier leaves one set since then in place.
+  const changed = seen !== undefined && current !== undefined
+    && (current.since !== seen.since || current.until !== seen.until || current.source !== seen.source);
+  const next = entry === undefined ? (changed ? current : undefined)
     : entry.source === "observed" && current !== undefined && Date.parse(current.until) >= Date.parse(entry.until) ? current
     : { host, ...entry };
   writeCooldowns(cwd, path, [...active.filter(item => item.host !== host), ...(next === undefined ? [] : [next])]);
@@ -366,10 +370,11 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
   const real = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
   const sessions = join(configHome, "sessions");
   if (!real(configHome) || !real(sessions)) return false;
-  // The home is fresh for this run, so it should hold one main session; with more, which is the review is unknown and
-  // nothing is attributed.
-  const verdicts: boolean[] = [];
-  for (const session of directories(sessions).flatMap(directories)) {
+  // The home is fresh for this run, so it holds one session; with more, which one is the review is unknown, whatever
+  // each log holds, and nothing is attributed.
+  const candidates = directories(sessions).flatMap(directories);
+  if (candidates.length !== 1) return false;
+  for (const session of candidates) {
     const main = join(session, "agents", "main"), wire = join(main, "wire.jsonl");
     if (!real(join(session, "agents")) || !real(main)) continue;
     let text: string;
@@ -390,11 +395,19 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
       let event: { type?: unknown; reason?: unknown; error?: { name?: unknown } | null };
       try { event = JSON.parse(line); } catch { continue; }
       if (event?.type !== "turn.ended") continue;
-      verdicts.push(event.reason === "failed" && event.error?.name === "APIProviderQuotaExhaustedError");
-      break;
+      return event.reason === "failed" && event.error?.name === "APIProviderQuotaExhaustedError";
     }
   }
-  return verdicts.length === 1 && verdicts[0] === true;
+  return false;
+}
+
+/**
+ * The cooldown part of a refusal's next step. A host that also needs the arev command for its MCP report is named with
+ * it, since clearing alone would not let that host run.
+ */
+export function cooldownAdvice(hosts: readonly { host: string; needsArev: boolean }[]): string {
+  return hosts.length === 0 ? "" : `, or end a cooldown early with ${hosts.map(({ host, needsArev }) => `arev host cooldown ${host} --clear`
+    + (needsArev ? " together with the installed arev command on PATH outside this worktree" : "")).join(" or ")}`;
 }
 
 /** A `--until` value: a duration such as 30m, 5h or 7d from now, or an ISO time with a zone. Undefined when neither. */
@@ -525,10 +538,8 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const cooling = [...cooldowns.values()];
   // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
   // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
-  // A previewed host that also lacks arev for its MCP report is not offered: clearing alone would not let it run.
-  const skipped = choice.considered.filter(item => "until" in item
-    && preview?.hosts[item.host]?.reporting !== "missing arev for mcp").map(item => item.host);
-  const wait = skipped.length === 0 ? "" : `, or end a cooldown early with ${skipped.map(host => `arev host cooldown ${host} --clear`).join(" or ")}`;
+  const wait = cooldownAdvice(choice.considered.filter(item => "until" in item)
+    .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" })));
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
   // A chosen host whose reporting prerequisite is missing would be refused by arev run, never replaced: exit 1 then.

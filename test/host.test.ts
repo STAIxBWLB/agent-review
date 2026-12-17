@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HOST_ORDER, KNOWN_HOSTS, availableHosts, cooldownUntil, hostConfigPath, chooseHost, modelOf, onPath, quotaExhausted } from "../src/host.ts";
+import { HOST_ORDER, KNOWN_HOSTS, activeCooldowns, availableHosts, cooldownAdvice, cooldownUntil, hostConfigPath, chooseHost, modelOf, onPath,
+  quotaExhausted, setCooldown } from "../src/host.ts";
 
 const temp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 const BLOCKED = "blocked: no review host can run";
@@ -517,7 +518,13 @@ test("quotaExhausted reads only the last Kimi turn in a real session wire log (#
     writeFileSync(join(other, "wire.jsonl"), event.replace("APIProviderQuotaExhaustedError", "APIConnectionError"));
     writeFileSync(join(wire, "wire.jsonl"), event);
     expect(quotaExhausted("kimi", home)).toBe(false);
+    // So does one whose log is empty or has not ended a turn: the session count decides, not what each log holds.
+    writeFileSync(join(other, "wire.jsonl"), '{"type":"turn.begin"}\n');
+    expect(quotaExhausted("kimi", home)).toBe(false);
+    rmSync(join(other, "wire.jsonl"));
+    expect(quotaExhausted("kimi", home)).toBe(false);
     rmSync(join(home, "sessions", "wd_x", "session_z"), { recursive: true });
+    expect(quotaExhausted("kimi", home)).toBe(true);
     // Earlier traffic past the read limit cannot hide the last turn: only the tail is read.
     writeFileSync(join(wire, "wire.jsonl"), `{"type":"turn.begin","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` + event);
     expect(quotaExhausted("kimi", home)).toBe(true);
@@ -713,4 +720,24 @@ test("a cooldown that blocks the same-family fallback is named with its end (#28
     rmSync(hub, { recursive: true, force: true });
     rmSync(bin, { recursive: true, force: true });
   }
+});
+
+test("issue 286: a clear tied to the entry seen keeps one set since, and the advice names arev where it is needed", () => {
+  const hub = mkdtempSync(join(tmpdir(), "arev-cooldown-seen-")), saved = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = hub;
+  try {
+    const now = Date.parse("2027-01-01T00:00:00.000Z"), since = new Date(now).toISOString();
+    const seen = setCooldown(tmpdir(), "codex", { since, until: new Date(now + 2 * 3_600_000).toISOString(), source: "manual" }, now)!;
+    const later = setCooldown(tmpdir(), "codex", { since, until: new Date(now + 7 * 86_400_000).toISOString(), source: "manual" }, now)!;
+    expect(setCooldown(tmpdir(), "codex", undefined, now, seen)).toEqual(later);
+    expect(activeCooldowns(now).get("codex")).toEqual(later);
+    expect(setCooldown(tmpdir(), "codex", undefined, now, later)).toBeUndefined();
+    expect(activeCooldowns(now).has("codex")).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.AGENTHUB_HOME; else process.env.AGENTHUB_HOME = saved;
+    rmSync(hub, { recursive: true, force: true });
+  }
+  expect(cooldownAdvice([])).toBe("");
+  expect(cooldownAdvice([{ host: "kimi", needsArev: false }, { host: "codex", needsArev: true }])).toBe(
+    ", or end a cooldown early with arev host cooldown kimi --clear or arev host cooldown codex --clear together with the installed arev command on PATH outside this worktree");
 });

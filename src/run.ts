@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
-import { activeCooldowns, chooseOutsideCooldown, DEFAULT_COOLDOWN_MS, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
+import { activeCooldowns, chooseOutsideCooldown, DEFAULT_COOLDOWN_MS, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
@@ -828,9 +828,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const host = choice.host;
   const executable = host === undefined ? undefined : executables.get(host);
   if (host === undefined || executable === undefined) {
-    const cooling = choice.considered.filter(item => "until" in item).map(item => item.host);
+    // Claude and Codex report through MCP, so a cooled one also needs arev; Kimi's need is known only after its probe.
+    const arevMissing = hostExecutable("arev", pathEnv, path => !insideWorktree(root, path)) === undefined;
     throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi"
-      + (cooling.length ? `, or end a cooldown early with ${cooling.map(id => `arev host cooldown ${id} --clear`).join(" or ")}` : ""));
+      + cooldownAdvice(choice.considered.filter(item => "until" in item)
+        .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") }))));
   }
   const cooldown = options.host === undefined ? undefined : cooldowns.get(host);
   if (cooldown !== undefined) {
@@ -1111,7 +1113,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
     // A valid report from a host named under cooldown shows its quota is back (issue #286 AC4).
     if (cooldown !== undefined) {
-      try { setCooldown(root, host, undefined); console.error(`arev run: ${host} cooldown cleared by this review`); }
+      try {
+        console.error(setCooldown(root, host, undefined, Date.now(), cooldown) === undefined
+          ? `arev run: ${host} cooldown cleared by this review`
+          : `arev run: ${host} cooldown kept: it was set again during this review`);
+      }
       catch { console.error(`arev run: warning: the cooldown on ${host} could not be cleared; run arev host cooldown ${host} --clear`); }
     }
     if (pr !== undefined) {

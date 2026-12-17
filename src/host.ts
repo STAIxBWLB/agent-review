@@ -199,21 +199,32 @@ function previewHosts(cwd: string, root: string, pathValue: string, hosts: reado
 function readClaudeSettings(directory: string, file: string): Record<string, unknown> | undefined {
   const configHome = resolve(directory);
   if (!lstatSync(configHome).isDirectory()) return undefined;
-  const fd = openSync(join(configHome, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const bytes = readSmallFile(join(configHome, file), MAX_CLAUDE_CONFIG_BYTES);
+  if (bytes === undefined) return undefined;
+  const document: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (document === null || typeof document !== "object" || Array.isArray(document)) return undefined;
+  return document as Record<string, unknown>;
+}
+
+/**
+ * A regular file's bytes, or undefined when it is not one or holds more than `max`. Opened without following a link or
+ * waiting on a pipe, and checked and read through that one descriptor, so a file swapped after the check is never read in
+ * its place. Throws when it cannot be opened.
+ */
+function readSmallFile(path: string, max: number): Buffer | undefined {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_CLAUDE_CONFIG_BYTES) return undefined;
-    const buffer = Buffer.alloc(MAX_CLAUDE_CONFIG_BYTES + 1);
+    if (!stat.isFile() || stat.size > max) return undefined;
+    // One byte past the cap, so a file that grew after fstat is caught too.
+    const buffer = Buffer.alloc(max + 1);
     let bytes = 0;
     while (bytes < buffer.length) {
       const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
       if (count === 0) break;
       bytes += count;
     }
-    if (bytes > MAX_CLAUDE_CONFIG_BYTES) return undefined;
-    const document: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytes)));
-    if (document === null || typeof document !== "object" || Array.isArray(document)) return undefined;
-    return document as Record<string, unknown>;
+    return bytes > max ? undefined : buffer.subarray(0, bytes);
   } finally {
     closeSync(fd);
   }
@@ -284,9 +295,9 @@ export function cooldownPath(): string {
 function readCooldowns(path: string): Cooldown[] {
   let text: string;
   try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > MAX_COOLDOWN_BYTES) return [];
-    text = readFileSync(path, "utf8");
+    const bytes = readSmallFile(path, MAX_COOLDOWN_BYTES);
+    if (bytes === undefined) return [];
+    text = bytes.toString("utf8");
   } catch { return []; }
   let document: unknown;
   // ponytail: an unreadable file counts as no cooldown, so rotation can cost one failed run; the next write replaces it.
@@ -562,12 +573,17 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   // JSON learns the same step as a person reading the lines (issue #32).
   // A chosen host whose reporting prerequisite is missing would be refused by arev run, never replaced: exit 1 then.
   const refused = preview !== undefined && choice.host !== undefined && preview.hosts[choice.host]?.reporting === "missing arev for mcp";
+  // When every host is present and only a cooldown keeps the selection empty, fixing PATH changes nothing (issue #288).
+  const cooledOnly = order.every(host => available.has(host));
+  const again = preview === undefined ? "arev host" : "arev host --worktree";
   const next = refused
     ? `put the installed arev command on PATH outside this worktree: arev run would refuse ${choice.host}, never switch hosts`
     : choice.host === undefined
-    ? preview === undefined
-      ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable${wait}, then run arev host again`
-      : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable${wait}, then run arev host --worktree again`
+    ? cooledOnly
+      ? `wait for the quota cooldown to end${wait}, then run ${again} again`
+      : preview === undefined
+      ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable${wait}, then run ${again} again`
+      : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable${wait}, then run ${again} again`
     : undefined;
   const untested = [...PREVIEW_UNKNOWN];
 

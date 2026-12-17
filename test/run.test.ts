@@ -2029,6 +2029,18 @@ test("a refusal with no rotation host on PATH still names a cooldown waiting for
   expect(starts()).toBe(0);
 });
 
+test("a refusal with every rotation host present and cooled names waiting, not PATH (#288)", () => {
+  const { cli, out, bin, starts } = reviewer("json");
+  for (const host of ["claude", "kimi"]) writeFileSync(join(bin, host), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  for (const host of ["claude", "codex", "kimi"]) expect(cli("host", "cooldown", host, "--until", "2h").status).toBe(0);
+  const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("wait for the quota cooldown to end, or select an available --host such as pi");
+  expect(result.stderr).not.toContain("on PATH");
+  expect(result.stderr).toContain("arev host cooldown codex --clear");
+  expect(starts()).toBe(0);
+});
+
 test("arev host --worktree names the host arev run picks and refuses when arev is missing, with no start (#241 AC2)", () => {
   const { cli, out, arev, starts } = reviewer("json");
   rmSync(arev);

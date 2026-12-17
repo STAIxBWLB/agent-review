@@ -18,10 +18,10 @@ import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
-import { comparablePath, Refusal, reviewHome, secretShaped, shown } from "./ledger.ts";
+import { comparablePath, Refusal, refuseInsideWorktree, reviewHome, secretShaped, shown } from "./ledger.ts";
 import { PacketUsageError } from "./packet.ts";
 import { PR_NUMBER } from "./record.ts";
-import { repositoryRoot, reviewGit } from "./review-git.ts";
+import { repositoryRoot } from "./review-git.ts";
 
 /** The default rotation order and the only ids `--hosts`, `--unavailable` and a host config accept. */
 export const HOST_ORDER: readonly string[] = ["claude", "codex", "kimi"];
@@ -306,29 +306,22 @@ function readCooldowns(path: string): Cooldown[] {
  * Like the ledger, it is never written inside the current worktree (an AGENTHUB_HOME pointed there is refused).
  */
 function writeCooldowns(cwd: string, path: string, entries: readonly Cooldown[]): void {
-  const top = reviewGit(cwd, ["rev-parse", "--show-toplevel"]);
-  if (top.status === 0) {
-    const root = comparablePath(top.stdout.replace(/\r?\n$/, ""));
-    const target = comparablePath(path);
-    if (target === root || target.startsWith(root + sep)) {
-      throw new Refusal(`AGENTHUB_HOME resolves inside this worktree (${shown(dirname(dirname(path)))}); the cooldown is never kept there`,
-        `set AGENTHUB_HOME to a directory outside ${shown(root)}`);
-    }
-  }
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  // The directory, not the file: a final link to an outside file would pass while rename replaces the link in place.
+  refuseInsideWorktree(cwd, reviewHome(), [dirname(path)], "the host cooldown");
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify(entries, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  renameSync(temp, path);
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(temp, JSON.stringify(entries, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    renameSync(temp, path);
+  } catch {
+    // The system error names the path unscreened; the refusal names it through shown().
+    throw new Refusal(`Cannot write the host cooldown file ${shown(path)}`, `check that ${shown(dirname(path))} is a writable directory`);
+  }
 }
 
-/** The hosts under an active cooldown. An expired entry is ignored, and removed from the file when it can be. */
-export function activeCooldowns(cwd: string, now = Date.now()): Map<string, Cooldown> {
-  const path = cooldownPath(), entries = readCooldowns(path);
-  const active = entries.filter(entry => Date.parse(entry.until) > now);
-  if (active.length !== entries.length) {
-    try { writeCooldowns(cwd, path, active); } catch { /* the next write drops them; reading never fails on it */ }
-  }
-  return new Map(active.map(entry => [entry.host, entry]));
+/** The hosts under an active cooldown. Reading never writes: an expired entry is ignored here and dropped by the next write. */
+export function activeCooldowns(now = Date.now()): Map<string, Cooldown> {
+  return new Map(readCooldowns(cooldownPath()).filter(entry => Date.parse(entry.until) > now).map(entry => [entry.host, entry]));
 }
 
 /**
@@ -364,7 +357,7 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
   // Every component is checked as a real directory, so a link the reviewer leaves cannot point at another session.
   const real = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
   const sessions = join(configHome, "sessions");
-  if (!real(sessions)) return false;
+  if (!real(configHome) || !real(sessions)) return false;
   for (const session of directories(sessions).flatMap(directories)) {
     const main = join(session, "agents", "main"), wire = join(main, "wire.jsonl");
     if (!real(join(session, "agents")) || !real(main)) continue;
@@ -439,10 +432,14 @@ function cooldownCommand(cwd: string, args: readonly string[]): number {
 export function chooseOutsideCooldown(pr: number, implementer: string, eligible: ReadonlySet<string>, order: readonly string[],
   cooldowns: ReadonlyMap<string, Cooldown>) {
   const choice = chooseHost(pr, implementer, new Set([...eligible].filter(host => !cooldowns.has(host))), order);
-  return { ...choice, considered: choice.considered.map(item => {
+  const considered: (HostChoice["considered"][number] | { host: string; skipped: "cooldown"; until: string })[] = choice.considered.map(item => {
     const cooldown = item.skipped === "unavailable" && eligible.has(item.host) ? cooldowns.get(item.host) : undefined;
     return cooldown === undefined ? item : { host: item.host, skipped: "cooldown" as const, until: cooldown.until };
-  }) };
+  });
+  // The implementer was skipped as the implementer, and its same-family fallback is what the cooldown took away.
+  const fallback = choice.host === undefined && eligible.has(implementer) ? cooldowns.get(implementer) : undefined;
+  if (fallback !== undefined) considered.push({ host: implementer, skipped: "cooldown", until: fallback.until });
+  return { ...choice, considered };
 }
 
 /** A comma-separated or repeated flag's ids, in the order given. */
@@ -497,14 +494,13 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   }
 
   // `--worktree` (issue #241 AC2) answers from the runner's own lookup in this worktree, with each host's executable and
-  // reporting path. It starts no reviewer and no probe, and writes nothing but the removal of an expired cooldown, which
-  // any read does. What it cannot test is listed as unknown, and it never says a review completed or will complete.
-  // Without it the output is byte-identical to before.
+  // reporting path. It starts no reviewer and no probe and writes nothing, so what it cannot test is listed as unknown,
+  // and it never says a review completed or will complete. Without it the output is byte-identical to before.
   const pathValue = process.env.PATH ?? "";
   const preview = values.worktree ? previewHosts(cwd, repositoryRoot(cwd), pathValue, order) : undefined;
   const available = preview === undefined ? availableHosts(unavailable, pathValue, order)
     : new Set([...preview.available].filter(host => !unavailable.has(host)));
-  const cooldowns = activeCooldowns(cwd);
+  const cooldowns = activeCooldowns();
   const choice = chooseOutsideCooldown(Number(pr), implementer, available, order, cooldowns);
   const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
   const cooling = [...cooldowns.values()];

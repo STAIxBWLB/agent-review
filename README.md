@@ -560,10 +560,12 @@ early. `arev run` sets one itself when a host's own record shows its quota ran
 out (see Running a review); it never shortens a later cooldown already set.
 Cooldowns are per user, in `$AGENTHUB_HOME/review/host-cooldown.json`, so every
 worktree and caller sees them. Like the ledger, the file is never written
-inside the current worktree: an `AGENTHUB_HOME` there is refused. While one is active, `arev host` and
-`arev run` without `--host` skip that host as `cooldown` with its `until`, and
-fall through as they do for `--unavailable`; an expired entry is ignored and
-dropped. `--json` then adds `cooldowns`, each with `host`, `since`, `until` and
+inside the current worktree: an `AGENTHUB_HOME` there is refused. While one is
+active, `arev host` and `arev run` without `--host` skip that host as
+`cooldown` with its `until`, and fall through as they do for `--unavailable`,
+including a same-family fallback the cooldown blocks. An expired entry is
+ignored; only the next cooldown write drops it, so the preview stays read-only.
+`--json` then adds `cooldowns`, each with `host`, `since`, `until` and
 `source` (`observed` or `manual`). An explicit `--host` still runs the host,
 with a warning, and a valid report from it clears the cooldown.
 

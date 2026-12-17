@@ -29,7 +29,7 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -246,14 +246,15 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       truncateSync(sessions + "/large.jsonl", 4 * 1024 * 1024 + 1);
       symlinkSync(${JSON.stringify(probeHomesFile)}, sessions + "/external-file");
       symlinkSync(${JSON.stringify(userHome)}, sessions + "/external-dir");
-      if (mode === "removal-fails" || mode === "removal-and-review-fail") chmodSync(sessions + "/nested", 0o500);
+      if (mode === "removal-fails" || mode === "removal-and-review-fail" || mode === "quota-removal-fails") chmodSync(sessions + "/nested", 0o500);
       // Issue #286 T1: Kimi 2.10.1 out of quota prints only a generic stderr line and exits 1; the captured turn.ended
       // event in its session wire log is the one marker.
-      if (mode === "quota") {
+      if (mode === "quota" || mode === "quota-removal-fails" || mode === "quota-secret") {
         const wire = sessions + "/wd_fixture/session_fixture/agents/main";
         mkdirSync(wire, { recursive: true });
         writeFileSync(wire + "/wire.jsonl", '{"type":"turn.begin"}\\n' + readFileSync(${JSON.stringify(join(import.meta.dir, "fixtures", "kimi-quota", "wire.jsonl"))}, "utf8"));
         console.error("kimi version 2.10.1\\nerror: failed to run prompt: Prompt turn ended with reason: failed");
+        if (mode === "quota-secret") console.log("ghp_" + "f".repeat(36));
         process.exit(1);
       }
     } else if (host === "pi") {
@@ -1835,6 +1836,20 @@ test("a Kimi run whose session log shows its quota ran out fails as quota-exhaus
   expect(entries).toEqual([{ host: "kimi", since: expect.any(String), until: expect.any(String), source: "observed" }]);
   expect(Date.parse(entries[0]!.until) - Date.parse(entries[0]!.since)).toBe(5 * 60 * 60 * 1000);
 });
+
+// A refusal after the reviewer exits (its home not removable, its output withheld) keeps its own cause, and the quota
+// it reported is still held.
+for (const [mode, cause] of [["quota-removal-fails", "quota-exhausted"], ["quota-secret", "withheld-output"]] as const) {
+  test(`a ${mode} Kimi run still holds its quota cooldown (#286 AC1)`, () => {
+    const { cli, home, out } = reviewer(mode, "# Review\n", "kimi");
+    const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+    expect(result.status).toBe(1);
+    expect(causeOf(result.stderr)).toBe(cause);
+    expect(result.stderr).toContain("arev run: kimi quota exhausted; out of default rotation until ");
+    if (mode === "quota-removal-fails") expect(result.stderr).toContain("Cannot remove the temporary Kimi home");
+    expect(JSON.parse(readFileSync(cooldownFile(home), "utf8"))).toMatchObject([{ host: "kimi", source: "observed" }]);
+  });
+}
 
 for (const [mode, host, outcome] of [["failed", "kimi", "nonzero-exit"], ["failed", "codex", "nonzero-exit"],
   ["json", "kimi", undefined], ["blocking", "codex", undefined]] as const) {

@@ -785,6 +785,20 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   }
 }
 
+/**
+ * Keep a host whose quota ran out off default rotation (#286). No retry and no other host: the cooldown only keeps
+ * rotation away until it resets, and a later cooldown already set, such as a person's --until 7d, stays.
+ */
+function holdQuota(root: string, host: string): void {
+  const now = Date.now(), until = new Date(now + DEFAULT_COOLDOWN_MS).toISOString();
+  try {
+    const effective = setCooldown(root, host, { since: new Date(now).toISOString(), until, source: "observed" }, now);
+    console.error(`arev run: ${host} quota exhausted; out of default rotation until ${effective?.until ?? until}`);
+  } catch {
+    console.error(`arev run: warning: ${host} quota exhausted, but its cooldown could not be written`);
+  }
+}
+
 async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, root: string, observed: RunObservation): Promise<number> {
   let ci: PrCiSnapshot | undefined;
   const bundle = buildPacket(root, requestFor(root, options), { onPrCi: snapshot => { ci = snapshot; } });
@@ -798,7 +812,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   // Resolve relative PATH entries before changing cwd; the checkout cannot change which binary runs.
   const { pathEnv, executables } = runnerExecutables(cwd, root, process.env.PATH ?? "");
   // A host whose quota ran out is left out of default rotation until its cooldown ends (issue #286); --host still runs it.
-  const cooldowns = activeCooldowns(root);
+  const cooldowns = activeCooldowns();
   const choice = options.host === undefined
     ? chooseOutsideCooldown(Number(options.pr ?? 0), options.implementer,
       // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
@@ -934,6 +948,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         observed.cause = "spawn-failure";
         throw error;
       });
+      // Kimi's quota marker lives only in its temporary home's session log (issue #286): read before that home is
+      // removed, and saved at once, so a cleanup or output refusal after this still keeps default rotation off the host.
+      // Only the reviewer's own numeric nonzero exit counts, as for nonzero-exit below.
+      quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome);
+      if (quota) holdQuota(root, host);
     } finally {
       try {
         try { screening = screenReviewerFiles(out); }
@@ -956,8 +975,6 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
           }
           // Remove the links even if a dirty checkout has to be retained for inspection.
           if (kimiHome !== undefined) {
-            // Kimi's quota marker lives only in this home's session log (issue #286), so it is read before removal.
-            quota = quotaExhausted(host, kimiHome);
             if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
             try { rmSync(kimiHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
             catch {
@@ -1029,17 +1046,6 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     if (outcome.reason !== undefined || outcome.code !== 0) {
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
       observed.cause = typeof outcome.code !== "number" ? "unknown" : quota ? "quota-exhausted" : "nonzero-exit";
-      if (observed.cause === "quota-exhausted") {
-        // No retry and no other host: the cooldown only keeps default rotation off this host until it resets (#286).
-        const now = Date.now(), until = new Date(now + DEFAULT_COOLDOWN_MS).toISOString();
-        try {
-          // A later cooldown already set, such as a person's --until 7d, stays: the effective end is printed.
-          const effective = setCooldown(root, host, { since: new Date(now).toISOString(), until, source: "observed" }, now);
-          console.error(`arev run: ${host} quota exhausted; out of default rotation until ${effective?.until ?? until}`);
-        } catch {
-          console.error(`arev run: warning: ${host} quota exhausted, but its cooldown could not be written`);
-        }
-      }
       throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {

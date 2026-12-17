@@ -509,6 +509,13 @@ test("quotaExhausted reads only the last Kimi turn in a real session wire log (#
     // Earlier traffic past the read limit cannot hide the last turn: only the tail is read.
     writeFileSync(join(wire, "wire.jsonl"), `{"type":"turn.begin","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` + event);
     expect(quotaExhausted("kimi", home)).toBe(true);
+    // Nor is a home that is itself a link to another home.
+    const linkedHome = temp("arev-kimi-linked-");
+    try {
+      rmSync(linkedHome, { recursive: true });
+      symlinkSync(home, linkedHome);
+      expect(quotaExhausted("kimi", linkedHome)).toBe(false);
+    } finally { rmSync(linkedHome, { force: true }); }
     // A linked `main` inside a real session is not followed either.
     const elsewhere = temp("arev-kimi-elsewhere-");
     try {
@@ -563,7 +570,7 @@ test("arev host cooldown sets and clears a cooldown that arev host then skips (#
   }
 });
 
-test("an expired cooldown is ignored and dropped from the file (#286 AC2)", () => {
+test("an expired cooldown is ignored, left in place by a read, and dropped by the next write (#286 AC2)", () => {
   const hub = temp("arev-cooldown-hub-"), bin = temp("arev-cooldown-bin-");
   try {
     for (const host of HOST_ORDER) writeFileSync(join(bin, host), "#!/bin/sh\n", { mode: 0o755 });
@@ -576,7 +583,10 @@ test("an expired cooldown is ignored and dropped from the file (#286 AC2)", () =
     writeFileSync(file, JSON.stringify([expired, active, edited]));
     const json = JSON.parse(run({ AGENTHUB_HOME: hub, PATH: bin }, "host", "--pr", "449", "--implementer", "codex", "--json").stdout);
     expect(json).toMatchObject({ host: "kimi", reason: "rotation", cooldowns: [{ host: "claude" }] });
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([active]);
+    // The preview never writes: the file is as it was.
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([expired, active, edited]);
+    expect(run({ AGENTHUB_HOME: hub }, "host", "cooldown", "pi", "--until", "1h").code).toBe(0);
+    expect((JSON.parse(readFileSync(file, "utf8")) as { host: string }[]).map(entry => entry.host)).toEqual(["claude", "pi"]);
     // An unreadable or malformed file is treated as no cooldown.
     writeFileSync(file, "not json");
     expect(JSON.parse(run({ AGENTHUB_HOME: hub, PATH: bin }, "host", "--pr", "449", "--implementer", "codex", "--json").stdout))
@@ -622,7 +632,46 @@ test("a cooldown is never written inside the current worktree (#286)", () => {
     const result = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "cooldown", "kimi", "--until", "2h"],
       { cwd: repo, env: { ...process.env, AGENTHUB_HOME: join(repo, "hub"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toContain("the cooldown is never kept there");
+    expect(result.stderr.toString()).toContain("the host cooldown is never kept there");
     expect(existsSync(join(repo, "hub"))).toBe(false);
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("a cooldown write fails closed in a checkout git cannot read, and its I/O errors name no raw path (#286)", () => {
+  const repo = temp("arev-cooldown-repo-"), hub = temp("arev-cooldown-hub-");
+  try {
+    // A `.git` git cannot follow: the containment check cannot be answered, so nothing is written.
+    writeFileSync(join(repo, ".git"), "gitdir: /nonexistent/gitdir\n");
+    const noGit = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "cooldown", "kimi", "--until", "2h"],
+      { cwd: repo, env: { ...process.env, AGENTHUB_HOME: join(repo, "hub") } });
+    expect(noGit.exitCode).toBe(1);
+    expect(noGit.stderr.toString()).toContain("so where the host cooldown lives cannot be checked");
+    expect(existsSync(join(repo, "hub"))).toBe(false);
+    // A review directory that cannot be created is a refusal with a screened path, not the system error.
+    writeFileSync(join(hub, "review"), "a file where the directory goes");
+    const blocked = run({ AGENTHUB_HOME: hub }, "host", "cooldown", "kimi", "--until", "2h");
+    expect(blocked.code).toBe(1);
+    expect(blocked.stderr).toContain("Cannot write the host cooldown file");
+    expect(blocked.stderr).not.toContain("ENOTDIR");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(hub, { recursive: true, force: true });
+  }
+});
+
+test("a cooldown that blocks the same-family fallback is named with its end (#286)", () => {
+  const hub = temp("arev-cooldown-hub-"), bin = temp("arev-cooldown-bin-");
+  try {
+    writeFileSync(join(bin, "kimi"), "#!/bin/sh\n", { mode: 0o755 });
+    const env = { AGENTHUB_HOME: hub, PATH: bin };
+    expect(run(env, "host", "--pr", "449", "--implementer", "kimi", "--json").stdout).toContain('"same-family fallback"');
+    expect(run(env, "host", "cooldown", "kimi", "--until", "2h").code).toBe(0);
+    const json = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "kimi", "--json").stdout);
+    expect(json.host).toBeUndefined();
+    expect(json.considered.at(-1)).toEqual({ host: "kimi", skipped: "cooldown", until: json.cooldowns[0].until });
+    expect(json.next).toContain("arev host cooldown kimi --clear");
+  } finally {
+    rmSync(hub, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
 });

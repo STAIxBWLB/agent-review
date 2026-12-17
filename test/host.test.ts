@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HOST_ORDER, KNOWN_HOSTS, availableHosts, hostConfigPath, chooseHost, modelOf, onPath } from "../src/host.ts";
+import { HOST_ORDER, KNOWN_HOSTS, availableHosts, cooldownUntil, hostConfigPath, chooseHost, modelOf, onPath, quotaExhausted } from "../src/host.ts";
 
 const temp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 const BLOCKED = "blocked: no review host can run";
@@ -196,7 +196,7 @@ test("arev host without --implementer or --pr is refused, and an unknown host id
     // The table row is what `arev host --help` prints, so the help text spells the repeatable flag the same way.
     const help = run({ PATH: bin }, "host", "--help");
     expect(help.code).toBe(0);
-    expect(help.stdout).toBe("Usage: arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json]\n");
+    expect(help.stdout).toBe("Usage: arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json] | host cooldown HOST (--until TIME|DURATION | --clear)\n");
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }
@@ -472,4 +472,126 @@ test("arev host --worktree --json with no eligible host names none, the next ste
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// Issue #286: a host whose quota ran out stays out of default rotation until its cooldown ends.
+test("cooldownUntil takes a future duration or an ISO time and nothing else (#286 AC3)", () => {
+  const now = Date.parse("2026-12-17T00:00:00Z");
+  expect(cooldownUntil("30m", now)).toBe(now + 30 * 60_000);
+  expect(cooldownUntil("5h", now)).toBe(now + 5 * 3_600_000);
+  expect(cooldownUntil("7d", now)).toBe(now + 7 * 86_400_000);
+  expect(cooldownUntil("2026-12-24T09:00:00Z", now)).toBe(Date.parse("2026-12-24T09:00:00Z"));
+  for (const bad of ["0h", "5", "h", "-1h", "5w", "1.5h", "tomorrow", "1734000000", "2026-13-45"]) {
+    expect(cooldownUntil(bad, now)).toBeUndefined();
+  }
+});
+
+test("quotaExhausted reads only the last Kimi turn in a real session wire log (#286 AC1)", () => {
+  const home = temp("arev-kimi-quota-");
+  try {
+    const event = readFileSync(join(import.meta.dir, "fixtures", "kimi-quota", "wire.jsonl"), "utf8");
+    const wire = join(home, "sessions", "wd_x", "session_y", "agents", "main");
+    mkdirSync(wire, { recursive: true });
+    expect(quotaExhausted("kimi", home)).toBe(false);
+    writeFileSync(join(wire, "wire.jsonl"), '{"type":"turn.begin"}\n' + event);
+    expect(quotaExhausted("kimi", home)).toBe(true);
+    // The marker belongs to Kimi alone, and a later turn that ended normally supersedes it.
+    expect(quotaExhausted("codex", home)).toBe(false);
+    expect(quotaExhausted("kimi", undefined)).toBe(false);
+    writeFileSync(join(wire, "wire.jsonl"), event + '{"type":"turn.ended","reason":"completed"}\n');
+    expect(quotaExhausted("kimi", home)).toBe(false);
+    // A failed turn for any other error is not a quota marker.
+    writeFileSync(join(wire, "wire.jsonl"), event.replace("APIProviderQuotaExhaustedError", "APIConnectionError"));
+    expect(quotaExhausted("kimi", home)).toBe(false);
+    // A session reached through a symlink is not read: the reviewer could point it anywhere.
+    rmSync(join(home, "sessions"), { recursive: true });
+    const outside = temp("arev-kimi-outside-");
+    try {
+      mkdirSync(join(outside, "session_z", "agents", "main"), { recursive: true });
+      writeFileSync(join(outside, "session_z", "agents", "main", "wire.jsonl"), event);
+      mkdirSync(join(home, "sessions"));
+      symlinkSync(outside, join(home, "sessions", "wd_link"));
+      expect(quotaExhausted("kimi", home)).toBe(false);
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("arev host cooldown sets and clears a cooldown that arev host then skips (#286 AC2, AC3)", () => {
+  const hub = temp("arev-cooldown-hub-"), bin = temp("arev-cooldown-bin-");
+  try {
+    for (const host of HOST_ORDER) writeFileSync(join(bin, host), "#!/bin/sh\n", { mode: 0o755 });
+    const env = { AGENTHUB_HOME: hub, PATH: bin };
+    const set = run(env, "host", "cooldown", "kimi", "--until", "2h");
+    expect(set.code, set.stderr).toBe(0);
+    expect(set.stdout).toMatch(/^cooldown: kimi until \d{4}-\d{2}-\d{2}T/);
+    // 449 % 3 = 2: kimi first, under cooldown, so the rotation falls through to claude.
+    const json = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "codex", "--json").stdout);
+    expect(json).toMatchObject({ host: "claude", reason: "fallback",
+      considered: [{ host: "kimi", skipped: "cooldown", until: expect.any(String) }],
+      cooldowns: [{ host: "kimi", source: "manual", since: expect.any(String), until: expect.any(String) }] });
+    const text = run(env, "host", "--pr", "449", "--implementer", "codex").stdout;
+    expect(text).toContain("  kimi: cooldown until ");
+    expect(text).toContain("cooldown: kimi until ");
+    // With every other host gone too, the blocked answer says how to end the cooldown.
+    const blocked = run(env, "host", "--pr", "449", "--implementer", "codex", "--unavailable", "claude,codex", "--json");
+    expect(blocked.code).not.toBe(0);
+    expect(JSON.parse(blocked.stdout).next).toContain("arev host cooldown kimi --clear");
+    expect(run(env, "host", "cooldown", "kimi", "--clear")).toMatchObject({ code: 0, stdout: "cooldown: kimi cleared\n" });
+    const cleared = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "codex", "--json").stdout);
+    expect(cleared).toMatchObject({ host: "kimi", reason: "rotation" });
+    expect(cleared.cooldowns).toBeUndefined();
+  } finally {
+    rmSync(hub, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("an expired cooldown is ignored and dropped from the file (#286 AC2)", () => {
+  const hub = temp("arev-cooldown-hub-"), bin = temp("arev-cooldown-bin-");
+  try {
+    for (const host of HOST_ORDER) writeFileSync(join(bin, host), "#!/bin/sh\n", { mode: 0o755 });
+    const file = join(hub, "review", "host-cooldown.json");
+    mkdirSync(join(hub, "review"), { recursive: true });
+    const expired = { host: "kimi", since: "2026-01-01T00:00:00Z", until: "2026-01-01T05:00:00Z", source: "observed" };
+    const active = { host: "claude", since: "2026-01-01T00:00:00Z", until: "2999-01-01T00:00:00Z", source: "manual" };
+    writeFileSync(file, JSON.stringify([expired, active]));
+    const json = JSON.parse(run({ AGENTHUB_HOME: hub, PATH: bin }, "host", "--pr", "449", "--implementer", "codex", "--json").stdout);
+    expect(json).toMatchObject({ host: "kimi", reason: "rotation", cooldowns: [{ host: "claude" }] });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([active]);
+    // An unreadable or malformed file is treated as no cooldown.
+    writeFileSync(file, "not json");
+    expect(JSON.parse(run({ AGENTHUB_HOME: hub, PATH: bin }, "host", "--pr", "449", "--implementer", "codex", "--json").stdout))
+      .toMatchObject({ host: "kimi", reason: "rotation" });
+  } finally {
+    rmSync(hub, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("arev host cooldown refuses an unknown host, a past time and a missing or doubled choice (#286 AC3)", () => {
+  const hub = temp("arev-cooldown-hub-");
+  try {
+    const env = { AGENTHUB_HOME: hub };
+    for (const args of [["qwen", "--until", "2h"], ["kimi", "--until", "2020-01-01T00:00:00Z"], ["kimi", "--until", "soon"],
+      ["kimi"], ["kimi", "--until", "2h", "--clear"], ["--until", "2h"], ["kimi", "codex", "--clear"]]) {
+      const result = run(env, "host", "cooldown", ...args);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.stdout).toBe("");
+    }
+    expect(existsSync(join(hub, "review", "host-cooldown.json"))).toBe(false);
+  } finally { rmSync(hub, { recursive: true, force: true }); }
+});
+
+test("concurrent cooldown writes always leave a parseable file (#286 AC5)", async () => {
+  const hub = temp("arev-cooldown-hub-");
+  try {
+    const env = { ...process.env, AGENTHUB_HOME: hub };
+    const writers = Array.from({ length: 8 }, (_, i) => Bun.spawn([process.execPath, resolve(import.meta.dir, "../bin/arev.js"),
+      "host", "cooldown", HOST_ORDER[i % 3]!, ...(i % 4 === 3 ? ["--clear"] : ["--until", `${i + 1}h`])], { env, stdout: "ignore", stderr: "ignore" }));
+    expect(await Promise.all(writers.map(writer => writer.exited))).toEqual(Array(8).fill(0));
+    const entries = JSON.parse(readFileSync(join(hub, "review", "host-cooldown.json"), "utf8")) as { host: string }[];
+    expect(Array.isArray(entries)).toBe(true);
+    expect(entries.every(entry => HOST_ORDER.includes(entry.host))).toBe(true);
+    expect(readdirSync(join(hub, "review")).filter(name => name.endsWith(".tmp"))).toEqual([]);
+  } finally { rmSync(hub, { recursive: true, force: true }); }
 });

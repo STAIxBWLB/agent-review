@@ -11,13 +11,14 @@
  * - `--implementer` is any identity, not only a review host: an implementer can be a peer that is never a host (`qwen`),
  *   and the script's `choices=ORDER` would have refused to name it.
  */
-import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, resolve, sep } from "node:path";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
-import { comparablePath, secretShaped } from "./ledger.ts";
+import { comparablePath, reviewHome, secretShaped } from "./ledger.ts";
 import { PacketUsageError } from "./packet.ts";
 import { PR_NUMBER } from "./record.ts";
 import { repositoryRoot } from "./review-git.ts";
@@ -265,20 +266,165 @@ export function codexReasoningEffort(home: string, env: Readonly<Record<string, 
   return (CODEX_REASONING_EFFORTS as readonly unknown[]).includes(value) ? value as string : undefined;
 }
 
+/**
+ * How long a host whose quota ran out stays out of default rotation when it names no reset time (issue #286). Kimi's
+ * weekly window can outlast it, which costs one failed run per period; `arev host cooldown --until` sets a longer one.
+ */
+export const DEFAULT_COOLDOWN_MS = 5 * 60 * 60 * 1000;
+const MAX_COOLDOWN_BYTES = 64 * 1024, MAX_WIRE_BYTES = 16 * 1024 * 1024;
+
+/** One host kept out of default rotation until `until` (issue #286): seen out of quota by arev run, or set by a person. */
+export interface Cooldown { host: string; since: string; until: string; source: "observed" | "manual" }
+
+/** The per-user cooldown file, beside the ledgers and outside every repository, so every worktree and caller sees it. */
+export function cooldownPath(): string {
+  return join(reviewHome(), "review", "host-cooldown.json");
+}
+
+function readCooldowns(path: string): Cooldown[] {
+  let text: string;
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > MAX_COOLDOWN_BYTES) return [];
+    text = readFileSync(path, "utf8");
+  } catch { return []; }
+  let document: unknown;
+  // ponytail: an unreadable file counts as no cooldown, so rotation can cost one failed run; the next write replaces it.
+  try { document = JSON.parse(text); } catch { return []; }
+  if (!Array.isArray(document)) return [];
+  const time = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+  return document.filter((entry): entry is Cooldown => entry !== null && typeof entry === "object"
+    && KNOWN_HOSTS.includes(entry.host) && time(entry.since) && time(entry.until)
+    && (entry.source === "observed" || entry.source === "manual"))
+    .map(({ host, since, until, source }) => ({ host, since, until, source }));
+}
+
+/** Replace the file whole: a temp file renamed over it, so a concurrent reader or writer never sees a partial one. */
+function writeCooldowns(path: string, entries: readonly Cooldown[]): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temp, JSON.stringify(entries, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  renameSync(temp, path);
+}
+
+/** The hosts under an active cooldown. An expired entry is ignored, and removed from the file when it can be. */
+export function activeCooldowns(now = Date.now()): Map<string, Cooldown> {
+  const path = cooldownPath(), entries = readCooldowns(path);
+  const active = entries.filter(entry => Date.parse(entry.until) > now);
+  if (active.length !== entries.length) {
+    try { writeCooldowns(path, active); } catch { /* the next write drops them; reading never fails on it */ }
+  }
+  return new Map(active.map(entry => [entry.host, entry]));
+}
+
+/** Set a host's cooldown, or clear it with undefined. Other hosts' active entries are kept; expired ones are dropped. */
+export function setCooldown(host: string, entry: Omit<Cooldown, "host"> | undefined, now = Date.now()): void {
+  const path = cooldownPath();
+  const kept = readCooldowns(path).filter(item => item.host !== host && Date.parse(item.until) > now);
+  writeCooldowns(path, entry === undefined ? kept : [...kept, { host, ...entry }]);
+}
+
+/**
+ * Whether a host's own record of this run says its quota ran out (issue #286 T1). Only a captured marker counts:
+ *
+ * - Kimi 2.10.1 (captured 2026-12-17) exits 1 with no quota text on stdout or stderr. Its session wire log in the
+ *   temporary KIMI_CODE_HOME arev created ends the turn with `turn.ended`, `reason: "failed"` and
+ *   `error.name: "APIProviderQuotaExhaustedError"` (status 429). It names no reset time.
+ * - Claude and Codex are manual-only: their quota output was not captured, so `arev host cooldown` marks them.
+ *
+ * Read after the reviewer exits and before that home is removed. Symlinks are not followed: the host writes the tree.
+ */
+export function quotaExhausted(host: string, configHome: string | undefined): boolean {
+  if (host !== "kimi" || configHome === undefined) return false;
+  const directories = (path: string) => {
+    try { return readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(path, entry.name)); }
+    catch { return []; }
+  };
+  for (const session of directories(join(configHome, "sessions")).flatMap(directories)) {
+    const wire = join(session, "agents", "main", "wire.jsonl");
+    let text: string;
+    try {
+      const stat = lstatSync(wire);
+      if (!stat.isFile() || stat.size > MAX_WIRE_BYTES) continue;
+      text = readFileSync(wire, "utf8");
+    } catch { continue; }
+    const ended = text.split("\n").filter(line => line.startsWith('{"type":"turn.ended"')).at(-1);
+    if (ended === undefined) continue;
+    try {
+      const event = JSON.parse(ended) as { reason?: unknown; error?: { name?: unknown } | null };
+      if (event.reason === "failed" && event.error?.name === "APIProviderQuotaExhaustedError") return true;
+    } catch { /* a cut line is no marker */ }
+  }
+  return false;
+}
+
+/** A `--until` value: a duration such as 30m, 5h or 7d from now, or a time Date.parse reads. Undefined when neither. */
+export function cooldownUntil(value: string, now = Date.now()): number | undefined {
+  const duration = /^([1-9][0-9]{0,5})([mhd])$/.exec(value);
+  if (duration) return now + Number(duration[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[duration[2] as "m" | "h" | "d"];
+  const time = /^[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(value) ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(time) ? undefined : time;
+}
+
+/** `arev host cooldown HOST (--until TIME|DURATION | --clear)`: a person's mark, for a host with no captured marker. */
+function cooldownCommand(args: readonly string[]): number {
+  const usage = "Run arev host cooldown HOST --until TIME|DURATION, or arev host cooldown HOST --clear.";
+  let parsed;
+  try {
+    parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true,
+      options: { until: { type: "string" }, clear: { type: "boolean" } } });
+  } catch {
+    throw new PacketUsageError(usage);
+  }
+  const { values, positionals } = parsed;
+  const host = positionals[0];
+  if (positionals.length !== 1 || host === undefined || (values.until === undefined) === (values.clear !== true)) throw new PacketUsageError(usage);
+  if (!KNOWN_HOSTS.includes(host)) throw new PacketUsageError(`arev does not know the host ${echoIdentity(host)}: cooldown takes ${KNOWN_HOSTS.join(", ")}.`);
+  if (values.clear) {
+    setCooldown(host, undefined);
+    console.log(`cooldown: ${host} cleared`);
+    return EXIT.ok;
+  }
+  const now = Date.now(), until = cooldownUntil(values.until!, now);
+  if (until === undefined || until <= now) {
+    throw new PacketUsageError("--until takes a duration such as 30m, 5h or 7d, or a future time such as 2026-12-24T09:00:00Z.");
+  }
+  const entry = { since: new Date(now).toISOString(), until: new Date(until).toISOString(), source: "manual" as const };
+  setCooldown(host, entry, now);
+  console.log(`cooldown: ${host} until ${entry.until}`);
+  return EXIT.ok;
+}
+
+/**
+ * Choose from `eligible` minus the hosts under cooldown, and name each host skipped for its cooldown, with its end
+ * (issue #286). chooseHost and the core HostChoice are unchanged: this is the caller filter around them.
+ */
+export function chooseOutsideCooldown(pr: number, implementer: string, eligible: ReadonlySet<string>, order: readonly string[],
+  cooldowns: ReadonlyMap<string, Cooldown>) {
+  const choice = chooseHost(pr, implementer, new Set([...eligible].filter(host => !cooldowns.has(host))), order);
+  return { ...choice, considered: choice.considered.map(item => {
+    const cooldown = item.skipped === "unavailable" && eligible.has(item.host) ? cooldowns.get(item.host) : undefined;
+    return cooldown === undefined ? item : { host: item.host, skipped: "cooldown" as const, until: cooldown.until };
+  }) };
+}
+
 /** A comma-separated or repeated flag's ids, in the order given. */
 function ids(values: readonly string[] | undefined): string[] {
   return (values ?? []).flatMap(value => value.split(",")).map(value => value.trim()).filter(Boolean);
 }
 
 /**
- * `arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID...] [--worktree] [--json]`.
+ * `arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID...] [--worktree] [--json]`, and
+ * `arev host cooldown HOST (--until TIME|DURATION | --clear)`.
  *
  * Writes no ledger and starts no reviewer: the answer is the choice and the model, and `--json` prints them for an agent
  * that would otherwise parse the lines. Without `--worktree` it reads no repository; with it, it reads only the worktree
  * root, to apply the runner's executable lookup (issue #241).
  */
 export function hostCommand(cwd: string, args: readonly string[]): number {
-  const usage = "Choose arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json]. "
+  if (args[0] === "cooldown") return cooldownCommand(args.slice(1));
+  const usage = "Choose arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json], "
+    + "or set a cooldown with arev host cooldown HOST --until TIME|DURATION or --clear. "
     + "Repeat --unavailable once per host, or comma-separate its ids; a bare second id is a positional and is refused.";
   const options = { pr: { type: "string" }, implementer: { type: "string" }, hosts: { type: "string", multiple: true },
     unavailable: { type: "string", multiple: true }, json: { type: "boolean" }, worktree: { type: "boolean" } } as const;
@@ -314,14 +460,19 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   }
 
   // `--worktree` (issue #241 AC2) answers from the runner's own lookup in this worktree, with each host's executable and
-  // reporting path. It starts no reviewer and no probe and writes nothing, so what it cannot test is listed as unknown,
-  // and it never says a review completed or will complete. Without it the output is byte-identical to before.
+  // reporting path. It starts no reviewer and no probe, and writes nothing but the removal of an expired cooldown, which
+  // any read does. What it cannot test is listed as unknown, and it never says a review completed or will complete.
+  // Without it the output is byte-identical to before.
   const pathValue = process.env.PATH ?? "";
   const preview = values.worktree ? previewHosts(cwd, repositoryRoot(cwd), pathValue, order) : undefined;
   const available = preview === undefined ? availableHosts(unavailable, pathValue, order)
     : new Set([...preview.available].filter(host => !unavailable.has(host)));
-  const choice = chooseHost(Number(pr), implementer, available, order);
+  const cooldowns = activeCooldowns();
+  const choice = chooseOutsideCooldown(Number(pr), implementer, available, order, cooldowns);
   const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
+  const cooling = [...cooldowns.values()];
+  // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early.
+  const wait = cooling.length === 0 ? "" : `, or end a cooldown early with ${cooling.map(item => `arev host cooldown ${item.host} --clear`).join(" or ")}`;
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
   // A chosen host whose reporting prerequisite is missing would be refused by arev run, never replaced: exit 1 then.
@@ -330,19 +481,20 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
     ? `put the installed arev command on PATH outside this worktree: arev run would refuse ${choice.host}, never switch hosts`
     : choice.host === undefined
     ? preview === undefined
-      ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable, then run arev host again`
-      : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable, then run arev host --worktree again`
+      ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable${wait}, then run arev host again`
+      : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable${wait}, then run arev host --worktree again`
     : undefined;
   const untested = [...PREVIEW_UNKNOWN];
 
   if (values.json) {
     console.log(JSON.stringify({ ...choice, ...(model === undefined ? {} : { model }), ...(next === undefined ? {} : { next }),
-      ...(preview === undefined ? {} : { preview: { started: "none", hosts: preview.hosts, unknown: untested, ...(refused ? { run: "refused" } : {}) } }) }, null, 2));
+      ...(preview === undefined ? {} : { preview: { started: "none", hosts: preview.hosts, unknown: untested, ...(refused ? { run: "refused" } : {}) } }),
+      ...(cooling.length === 0 ? {} : { cooldowns: cooling }) }, null, 2));
   } else {
     console.log(`host: ${choice.host ?? "none"}`);
     if (model !== undefined) console.log(`model: ${model}`);
     console.log(`reason: ${choice.reason}`);
-    for (const item of choice.considered) console.log(`  ${item.host}: ${item.skipped}`);
+    for (const item of choice.considered) console.log(`  ${item.host}: ${item.skipped}${"until" in item ? ` until ${item.until}` : ""}`);
     if (preview !== undefined) {
       console.log("preview: worktree-aware, no reviewer started");
       for (const host of order) {
@@ -352,6 +504,7 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
       console.log(`unknown: ${untested.join(", ")}`);
       if (refused) console.log(`run: refused for ${choice.host}, missing arev for mcp`);
     }
+    for (const item of cooling) console.log(`cooldown: ${item.host} until ${item.until} (${item.source})`);
     if (next !== undefined) console.log(`next: ${next}`);
   }
   return choice.host === undefined || refused ? EXIT.fail : EXIT.ok;

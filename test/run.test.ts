@@ -2015,6 +2015,16 @@ test("default rotation never reaches Pi, which runs only through --host (#241 AC
   expect(starts()).toBe(0);
 });
 
+test("a refusal with no rotation host on PATH still names a cooldown waiting for one (#286)", () => {
+  const { cli, out, starts } = reviewer("json", "# Review\n", "pi");
+  expect(cli("host", "cooldown", "kimi", "--until", "2h").status).toBe(0);
+  const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("kimi is also under a quota cooldown until ");
+  expect(result.stderr).toContain("arev host cooldown kimi --clear");
+  expect(starts()).toBe(0);
+});
+
 test("arev host --worktree names the host arev run picks and refuses when arev is missing, with no start (#241 AC2)", () => {
   const { cli, out, arev, starts } = reviewer("json");
   rmSync(arev);

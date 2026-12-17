@@ -727,10 +727,10 @@ test("a cooldown that blocks the same-family fallback is named with its end (#28
     // Named in --unavailable, the cooled host keeps that reason, and the advice says the list alone will not free it.
     const listed = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "qwen", "--hosts", "kimi", "--unavailable", "kimi", "--json").stdout);
     expect(listed.considered).toEqual([{ host: "kimi", skipped: "unavailable" }]);
-    expect(listed.next).toContain("kimi is also under a quota cooldown, so once available it waits out the cooldown or needs arev host cooldown kimi --clear");
+    expect(listed.next).toContain(`kimi is also under a quota cooldown until ${listed.cooldowns[0].until}, so once available it waits that out or needs arev host cooldown kimi --clear`);
     // So does the implementer named in --unavailable, whose same-family fallback the list blocks first.
     const own = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "kimi", "--hosts", "kimi", "--unavailable", "kimi", "--json").stdout);
-    expect(own.next).toContain("kimi is also under a quota cooldown, so once available it waits out the cooldown");
+    expect(own.next).toContain("kimi is also under a quota cooldown until ");
   } finally {
     rmSync(hub, { recursive: true, force: true });
     rmSync(bin, { recursive: true, force: true });
@@ -752,7 +752,7 @@ test("issue 286: a clear tied to the entry seen keeps one set since, and the adv
     if (saved === undefined) delete process.env.AGENTHUB_HOME; else process.env.AGENTHUB_HOME = saved;
     rmSync(hub, { recursive: true, force: true });
   }
-  expect(cooldownAdvice([])).toBe("");
-  expect(cooldownAdvice([{ host: "kimi", needsArev: false }, { host: "codex", needsArev: true }])).toBe(
+  expect(cooldownAdvice([], HOST_ORDER, new Map())).toBe("");
+  expect(cooldownAdvice([{ host: "kimi", needsArev: false }, { host: "codex", needsArev: true }], HOST_ORDER, new Map())).toBe(
     ", or end a cooldown early with arev host cooldown kimi --clear or arev host cooldown codex --clear together with the installed arev command on PATH outside this worktree");
 });

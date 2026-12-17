@@ -832,11 +832,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const arevMissing = hostExecutable("arev", pathEnv, path => !insideWorktree(root, path)) === undefined;
     throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi"
       + cooldownAdvice(choice.considered.filter(item => "until" in item)
-        .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") }))));
+        .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") })), HOST_ORDER, cooldowns));
   }
   const cooldown = options.host === undefined ? undefined : cooldowns.get(host);
   if (cooldown !== undefined) {
-    console.error(`arev run: warning: ${host} is under a quota cooldown until ${cooldown.until}; running it because --host names it`);
+    console.error(`arev run: warning: ${host} is under a quota cooldown until ${cooldown.until}; --host names it, so the cooldown does not keep it out`);
   }
   observed.host = host;
   const homes = hostConfigHomes(cwd, root, host);

@@ -798,7 +798,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   // Resolve relative PATH entries before changing cwd; the checkout cannot change which binary runs.
   const { pathEnv, executables } = runnerExecutables(cwd, root, process.env.PATH ?? "");
   // A host whose quota ran out is left out of default rotation until its cooldown ends (issue #286); --host still runs it.
-  const cooldowns = activeCooldowns();
+  const cooldowns = activeCooldowns(root);
   const choice = options.host === undefined
     ? chooseOutsideCooldown(Number(options.pr ?? 0), options.implementer,
       // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
@@ -810,9 +810,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const host = choice.host;
   const executable = host === undefined ? undefined : executables.get(host);
   if (host === undefined || executable === undefined) {
-    const cooling = [...cooldowns.keys()].filter(id => executables.has(id));
+    const cooling = choice.considered.filter(item => "until" in item).map(item => item.host);
     throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi"
-      + (options.host === undefined && cooling.length ? `, or end the cooldown with arev host cooldown ${cooling[0]} --clear` : ""));
+      + (cooling.length ? `, or end a cooldown early with ${cooling.map(id => `arev host cooldown ${id} --clear`).join(" or ")}` : ""));
   }
   const cooldown = options.host === undefined ? undefined : cooldowns.get(host);
   if (cooldown !== undefined) {
@@ -1033,8 +1033,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         // No retry and no other host: the cooldown only keeps default rotation off this host until it resets (#286).
         const now = Date.now(), until = new Date(now + DEFAULT_COOLDOWN_MS).toISOString();
         try {
-          setCooldown(host, { since: new Date(now).toISOString(), until, source: "observed" }, now);
-          console.error(`arev run: ${host} quota exhausted; out of default rotation until ${until}`);
+          // A later cooldown already set, such as a person's --until 7d, stays: the effective end is printed.
+          const effective = setCooldown(root, host, { since: new Date(now).toISOString(), until, source: "observed" }, now);
+          console.error(`arev run: ${host} quota exhausted; out of default rotation until ${effective?.until ?? until}`);
         } catch {
           console.error(`arev run: warning: ${host} quota exhausted, but its cooldown could not be written`);
         }
@@ -1096,7 +1097,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
     // A valid report from a host named under cooldown shows its quota is back (issue #286 AC4).
     if (cooldown !== undefined) {
-      try { setCooldown(host, undefined); console.error(`arev run: ${host} cooldown cleared by this review`); }
+      try { setCooldown(root, host, undefined); console.error(`arev run: ${host} cooldown cleared by this review`); }
       catch { console.error(`arev run: warning: the cooldown on ${host} could not be cleared; run arev host cooldown ${host} --clear`); }
     }
     if (pr !== undefined) {

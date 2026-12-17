@@ -554,11 +554,13 @@ use the caller's working directory and the environment keys listed in
 `MCP_ENV_KEYS`. Socket clients supply these in their hello frame.
 
 `arev host cooldown HOST --until TIME|DURATION` keeps a host out of default
-rotation until a time (`2026-12-24T09:00:00Z`) or for a duration (`30m`, `5h`,
-`7d`), and `arev host cooldown HOST --clear` ends that early. `arev run` sets
-one itself when a host's own record shows its quota ran out (see Running a
-review). Cooldowns are per user, in `$AGENTHUB_HOME/review/host-cooldown.json`,
-so every worktree and caller sees them. While one is active, `arev host` and
+rotation until an ISO time with a zone (`2026-12-24T09:00:00Z`) or for a
+duration (`30m`, `5h`, `7d`), and `arev host cooldown HOST --clear` ends that
+early. `arev run` sets one itself when a host's own record shows its quota ran
+out (see Running a review); it never shortens a later cooldown already set.
+Cooldowns are per user, in `$AGENTHUB_HOME/review/host-cooldown.json`, so every
+worktree and caller sees them. Like the ledger, the file is never written
+inside the current worktree: an `AGENTHUB_HOME` there is refused. While one is active, `arev host` and
 `arev run` without `--host` skip that host as `cooldown` with its `until`, and
 fall through as they do for `--unavailable`; an expired entry is ignored and
 dropped. `--json` then adds `cooldowns`, each with `host`, `since`, `until` and

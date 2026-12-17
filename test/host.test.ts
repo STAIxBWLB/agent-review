@@ -481,7 +481,10 @@ test("cooldownUntil takes a future duration or an ISO time and nothing else (#28
   expect(cooldownUntil("5h", now)).toBe(now + 5 * 3_600_000);
   expect(cooldownUntil("7d", now)).toBe(now + 7 * 86_400_000);
   expect(cooldownUntil("2026-12-24T09:00:00Z", now)).toBe(Date.parse("2026-12-24T09:00:00Z"));
-  for (const bad of ["0h", "5", "h", "-1h", "5w", "1.5h", "tomorrow", "1734000000", "2026-13-45"]) {
+  expect(cooldownUntil("2026-12-24T18:00+09:00", now)).toBe(Date.parse("2026-12-24T09:00:00Z"));
+  // A real calendar day with a zone, nothing Date.parse would roll over or read loosely.
+  for (const bad of ["0h", "5", "h", "-1h", "5w", "1.5h", "tomorrow", "1734000000", "2026-13-45", "2027-02-31T09:00:00Z",
+    "2026-12-24", "2026-12-24T09:00:00", "2026-12-24T09:00:00Z (note)"]) {
     expect(cooldownUntil(bad, now)).toBeUndefined();
   }
 });
@@ -503,6 +506,17 @@ test("quotaExhausted reads only the last Kimi turn in a real session wire log (#
     // A failed turn for any other error is not a quota marker.
     writeFileSync(join(wire, "wire.jsonl"), event.replace("APIProviderQuotaExhaustedError", "APIConnectionError"));
     expect(quotaExhausted("kimi", home)).toBe(false);
+    // Earlier traffic past the read limit cannot hide the last turn: only the tail is read.
+    writeFileSync(join(wire, "wire.jsonl"), `{"type":"turn.begin","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` + event);
+    expect(quotaExhausted("kimi", home)).toBe(true);
+    // A linked `main` inside a real session is not followed either.
+    const elsewhere = temp("arev-kimi-elsewhere-");
+    try {
+      writeFileSync(join(elsewhere, "wire.jsonl"), event);
+      rmSync(wire, { recursive: true });
+      symlinkSync(elsewhere, wire);
+      expect(quotaExhausted("kimi", home)).toBe(false);
+    } finally { rmSync(elsewhere, { recursive: true, force: true }); }
     // A session reached through a symlink is not read: the reviewer could point it anywhere.
     rmSync(join(home, "sessions"), { recursive: true });
     const outside = temp("arev-kimi-outside-");
@@ -532,6 +546,9 @@ test("arev host cooldown sets and clears a cooldown that arev host then skips (#
     const text = run(env, "host", "--pr", "449", "--implementer", "codex").stdout;
     expect(text).toContain("  kimi: cooldown until ");
     expect(text).toContain("cooldown: kimi until ");
+    // A selection the cooled host is not part of is not told to clear it.
+    const unrelated = run(env, "host", "--pr", "449", "--implementer", "qwen", "--hosts", "claude", "--unavailable", "claude", "--json");
+    expect(JSON.parse(unrelated.stdout).next).not.toContain("cooldown");
     // With every other host gone too, the blocked answer says how to end the cooldown.
     const blocked = run(env, "host", "--pr", "449", "--implementer", "codex", "--unavailable", "claude,codex", "--json");
     expect(blocked.code).not.toBe(0);
@@ -552,9 +569,11 @@ test("an expired cooldown is ignored and dropped from the file (#286 AC2)", () =
     for (const host of HOST_ORDER) writeFileSync(join(bin, host), "#!/bin/sh\n", { mode: 0o755 });
     const file = join(hub, "review", "host-cooldown.json");
     mkdirSync(join(hub, "review"), { recursive: true });
-    const expired = { host: "kimi", since: "2026-01-01T00:00:00Z", until: "2026-01-01T05:00:00Z", source: "observed" };
-    const active = { host: "claude", since: "2026-01-01T00:00:00Z", until: "2999-01-01T00:00:00Z", source: "manual" };
-    writeFileSync(file, JSON.stringify([expired, active]));
+    const expired = { host: "kimi", since: "2026-01-01T00:00:00.000Z", until: "2026-01-01T05:00:00.000Z", source: "observed" };
+    const active = { host: "claude", since: "2026-01-01T00:00:00.000Z", until: "2999-01-01T00:00:00.000Z", source: "manual" };
+    // A hand edit that is not arev's own ISO form is dropped, never echoed: here a parenthesized line break.
+    const edited = { host: "codex", since: "2026-01-01T00:00:00.000Z", until: "2999-01-01T00:00:00Z (x\ny)", source: "manual" };
+    writeFileSync(file, JSON.stringify([expired, active, edited]));
     const json = JSON.parse(run({ AGENTHUB_HOME: hub, PATH: bin }, "host", "--pr", "449", "--implementer", "codex", "--json").stdout);
     expect(json).toMatchObject({ host: "kimi", reason: "rotation", cooldowns: [{ host: "claude" }] });
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([active]);
@@ -594,4 +613,16 @@ test("concurrent cooldown writes always leave a parseable file (#286 AC5)", asyn
     expect(entries.every(entry => HOST_ORDER.includes(entry.host))).toBe(true);
     expect(readdirSync(join(hub, "review")).filter(name => name.endsWith(".tmp"))).toEqual([]);
   } finally { rmSync(hub, { recursive: true, force: true }); }
+});
+
+test("a cooldown is never written inside the current worktree (#286)", () => {
+  const repo = temp("arev-cooldown-repo-");
+  try {
+    expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+    const result = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "cooldown", "kimi", "--until", "2h"],
+      { cwd: repo, env: { ...process.env, AGENTHUB_HOME: join(repo, "hub"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("the cooldown is never kept there");
+    expect(existsSync(join(repo, "hub"))).toBe(false);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });

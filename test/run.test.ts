@@ -1847,6 +1847,16 @@ for (const [mode, host, outcome] of [["failed", "kimi", "nonzero-exit"], ["faile
   });
 }
 
+test("a quota failure under a longer cooldown keeps that cooldown's end (#286)", () => {
+  const { cli, home, out } = reviewer("quota", "# Review\n", "kimi");
+  expect(cli("host", "cooldown", "kimi", "--until", "7d").status).toBe(0);
+  const [manual] = JSON.parse(readFileSync(cooldownFile(home), "utf8")) as { until: string }[];
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(causeOf(result.stderr)).toBe("quota-exhausted");
+  expect(result.stderr).toContain(`out of default rotation until ${manual!.until}`);
+  expect(JSON.parse(readFileSync(cooldownFile(home), "utf8"))).toEqual([manual]);
+});
+
 test("default rotation skips a host under cooldown, and arev host says so (#286 AC2)", () => {
   const { cli, dir, home, out, bin, sandbox } = reviewer("json", "# Review\n", "claude");
   // A kimi on PATH that would mark its own start: the cooldown, not a missing executable, is what skips it.

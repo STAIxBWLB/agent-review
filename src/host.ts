@@ -18,10 +18,10 @@ import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
-import { comparablePath, reviewHome, secretShaped } from "./ledger.ts";
+import { comparablePath, Refusal, reviewHome, secretShaped, shown } from "./ledger.ts";
 import { PacketUsageError } from "./packet.ts";
 import { PR_NUMBER } from "./record.ts";
-import { repositoryRoot } from "./review-git.ts";
+import { repositoryRoot, reviewGit } from "./review-git.ts";
 
 /** The default rotation order and the only ids `--hosts`, `--unavailable` and a host config accept. */
 export const HOST_ORDER: readonly string[] = ["claude", "codex", "kimi"];
@@ -271,7 +271,7 @@ export function codexReasoningEffort(home: string, env: Readonly<Record<string, 
  * weekly window can outlast it, which costs one failed run per period; `arev host cooldown --until` sets a longer one.
  */
 export const DEFAULT_COOLDOWN_MS = 5 * 60 * 60 * 1000;
-const MAX_COOLDOWN_BYTES = 64 * 1024, MAX_WIRE_BYTES = 16 * 1024 * 1024;
+const MAX_COOLDOWN_BYTES = 64 * 1024, MAX_WIRE_BYTES = 1024 * 1024;
 
 /** One host kept out of default rotation until `until` (issue #286): seen out of quota by arev run, or set by a person. */
 export interface Cooldown { host: string; since: string; until: string; source: "observed" | "manual" }
@@ -292,15 +292,29 @@ function readCooldowns(path: string): Cooldown[] {
   // ponytail: an unreadable file counts as no cooldown, so rotation can cost one failed run; the next write replaces it.
   try { document = JSON.parse(text); } catch { return []; }
   if (!Array.isArray(document)) return [];
-  const time = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+  // arev writes only toISOString values, so a hand edit that is not one exactly is dropped rather than echoed.
+  const time = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+    && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
   return document.filter((entry): entry is Cooldown => entry !== null && typeof entry === "object"
     && KNOWN_HOSTS.includes(entry.host) && time(entry.since) && time(entry.until)
     && (entry.source === "observed" || entry.source === "manual"))
     .map(({ host, since, until, source }) => ({ host, since, until, source }));
 }
 
-/** Replace the file whole: a temp file renamed over it, so a concurrent reader or writer never sees a partial one. */
-function writeCooldowns(path: string, entries: readonly Cooldown[]): void {
+/**
+ * Replace the file whole: a temp file renamed over it, so a concurrent reader or writer never sees a partial one.
+ * Like the ledger, it is never written inside the current worktree (an AGENTHUB_HOME pointed there is refused).
+ */
+function writeCooldowns(cwd: string, path: string, entries: readonly Cooldown[]): void {
+  const top = reviewGit(cwd, ["rev-parse", "--show-toplevel"]);
+  if (top.status === 0) {
+    const root = comparablePath(top.stdout.replace(/\r?\n$/, ""));
+    const target = comparablePath(path);
+    if (target === root || target.startsWith(root + sep)) {
+      throw new Refusal(`AGENTHUB_HOME resolves inside this worktree (${shown(dirname(dirname(path)))}); the cooldown is never kept there`,
+        `set AGENTHUB_HOME to a directory outside ${shown(root)}`);
+    }
+  }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temp, JSON.stringify(entries, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -308,20 +322,27 @@ function writeCooldowns(path: string, entries: readonly Cooldown[]): void {
 }
 
 /** The hosts under an active cooldown. An expired entry is ignored, and removed from the file when it can be. */
-export function activeCooldowns(now = Date.now()): Map<string, Cooldown> {
+export function activeCooldowns(cwd: string, now = Date.now()): Map<string, Cooldown> {
   const path = cooldownPath(), entries = readCooldowns(path);
   const active = entries.filter(entry => Date.parse(entry.until) > now);
   if (active.length !== entries.length) {
-    try { writeCooldowns(path, active); } catch { /* the next write drops them; reading never fails on it */ }
+    try { writeCooldowns(cwd, path, active); } catch { /* the next write drops them; reading never fails on it */ }
   }
   return new Map(active.map(entry => [entry.host, entry]));
 }
 
-/** Set a host's cooldown, or clear it with undefined. Other hosts' active entries are kept; expired ones are dropped. */
-export function setCooldown(host: string, entry: Omit<Cooldown, "host"> | undefined, now = Date.now()): void {
-  const path = cooldownPath();
-  const kept = readCooldowns(path).filter(item => item.host !== host && Date.parse(item.until) > now);
-  writeCooldowns(path, entry === undefined ? kept : [...kept, { host, ...entry }]);
+/**
+ * Set a host's cooldown, or clear it with undefined. Other hosts' active entries are kept; expired ones are dropped.
+ * Returns the entry in effect. An observed cooldown never shortens an active one: a person's `--until 7d` outlasts it.
+ */
+export function setCooldown(cwd: string, host: string, entry: Omit<Cooldown, "host"> | undefined, now = Date.now()): Cooldown | undefined {
+  const path = cooldownPath(), active = readCooldowns(path).filter(item => Date.parse(item.until) > now);
+  const current = active.find(item => item.host === host);
+  const next = entry === undefined ? undefined
+    : entry.source === "observed" && current !== undefined && Date.parse(current.until) >= Date.parse(entry.until) ? current
+    : { host, ...entry };
+  writeCooldowns(cwd, path, [...active.filter(item => item.host !== host), ...(next === undefined ? [] : [next])]);
+  return next;
 }
 
 /**
@@ -340,13 +361,24 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
     try { return readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(path, entry.name)); }
     catch { return []; }
   };
-  for (const session of directories(join(configHome, "sessions")).flatMap(directories)) {
-    const wire = join(session, "agents", "main", "wire.jsonl");
+  // Every component is checked as a real directory, so a link the reviewer leaves cannot point at another session.
+  const real = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
+  const sessions = join(configHome, "sessions");
+  if (!real(sessions)) return false;
+  for (const session of directories(sessions).flatMap(directories)) {
+    const main = join(session, "agents", "main"), wire = join(main, "wire.jsonl");
+    if (!real(join(session, "agents")) || !real(main)) continue;
     let text: string;
     try {
       const stat = lstatSync(wire);
-      if (!stat.isFile() || stat.size > MAX_WIRE_BYTES) continue;
-      text = readFileSync(wire, "utf8");
+      if (!stat.isFile()) continue;
+      // Only the tail: the last turn ends the log, and earlier traffic of any size cannot hide it.
+      const fd = openSync(wire, "r");
+      try {
+        const length = Math.min(stat.size, MAX_WIRE_BYTES), buffer = Buffer.alloc(length);
+        readSync(fd, buffer, 0, length, stat.size - length);
+        text = buffer.toString("utf8");
+      } finally { closeSync(fd); }
     } catch { continue; }
     const ended = text.split("\n").filter(line => line.startsWith('{"type":"turn.ended"')).at(-1);
     if (ended === undefined) continue;
@@ -358,16 +390,21 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
   return false;
 }
 
-/** A `--until` value: a duration such as 30m, 5h or 7d from now, or a time Date.parse reads. Undefined when neither. */
+/** A `--until` value: a duration such as 30m, 5h or 7d from now, or an ISO time with a zone. Undefined when neither. */
 export function cooldownUntil(value: string, now = Date.now()): number | undefined {
   const duration = /^([1-9][0-9]{0,5})([mhd])$/.exec(value);
   if (duration) return now + Number(duration[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[duration[2] as "m" | "h" | "d"];
-  const time = /^[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(value) ? Date.parse(value) : Number.NaN;
-  return Number.isNaN(time) ? undefined : time;
+  // An ISO time with a zone, on a real calendar day: Date.parse alone rolls 02-31 over to March.
+  const iso = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!iso) return undefined;
+  const [year, month, day] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  const time = Date.parse(value);
+  return Number.isNaN(time) || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day ? undefined : time;
 }
 
 /** `arev host cooldown HOST (--until TIME|DURATION | --clear)`: a person's mark, for a host with no captured marker. */
-function cooldownCommand(args: readonly string[]): number {
+function cooldownCommand(cwd: string, args: readonly string[]): number {
   const usage = "Run arev host cooldown HOST --until TIME|DURATION, or arev host cooldown HOST --clear.";
   let parsed;
   try {
@@ -381,7 +418,7 @@ function cooldownCommand(args: readonly string[]): number {
   if (positionals.length !== 1 || host === undefined || (values.until === undefined) === (values.clear !== true)) throw new PacketUsageError(usage);
   if (!KNOWN_HOSTS.includes(host)) throw new PacketUsageError(`arev does not know the host ${echoIdentity(host)}: cooldown takes ${KNOWN_HOSTS.join(", ")}.`);
   if (values.clear) {
-    setCooldown(host, undefined);
+    setCooldown(cwd, host, undefined);
     console.log(`cooldown: ${host} cleared`);
     return EXIT.ok;
   }
@@ -390,7 +427,7 @@ function cooldownCommand(args: readonly string[]): number {
     throw new PacketUsageError("--until takes a duration such as 30m, 5h or 7d, or a future time such as 2026-12-24T09:00:00Z.");
   }
   const entry = { since: new Date(now).toISOString(), until: new Date(until).toISOString(), source: "manual" as const };
-  setCooldown(host, entry, now);
+  setCooldown(cwd, host, entry, now);
   console.log(`cooldown: ${host} until ${entry.until}`);
   return EXIT.ok;
 }
@@ -422,7 +459,7 @@ function ids(values: readonly string[] | undefined): string[] {
  * root, to apply the runner's executable lookup (issue #241).
  */
 export function hostCommand(cwd: string, args: readonly string[]): number {
-  if (args[0] === "cooldown") return cooldownCommand(args.slice(1));
+  if (args[0] === "cooldown") return cooldownCommand(cwd, args.slice(1));
   const usage = "Choose arev host --pr N --implementer ID [--hosts LIST] [--unavailable ID]... [--worktree] [--json], "
     + "or set a cooldown with arev host cooldown HOST --until TIME|DURATION or --clear. "
     + "Repeat --unavailable once per host, or comma-separate its ids; a bare second id is a positional and is refused.";
@@ -467,12 +504,14 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const preview = values.worktree ? previewHosts(cwd, repositoryRoot(cwd), pathValue, order) : undefined;
   const available = preview === undefined ? availableHosts(unavailable, pathValue, order)
     : new Set([...preview.available].filter(host => !unavailable.has(host)));
-  const cooldowns = activeCooldowns();
+  const cooldowns = activeCooldowns(cwd);
   const choice = chooseOutsideCooldown(Number(pr), implementer, available, order, cooldowns);
   const model = choice.host === undefined ? undefined : modelOf(choice.host, process.env.HOME ?? homedir(), process.env);
   const cooling = [...cooldowns.values()];
-  // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early.
-  const wait = cooling.length === 0 ? "" : `, or end a cooldown early with ${cooling.map(item => `arev host cooldown ${item.host} --clear`).join(" or ")}`;
+  // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
+  // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
+  const skipped = choice.considered.filter(item => "until" in item).map(item => item.host);
+  const wait = skipped.length === 0 ? "" : `, or end a cooldown early with ${skipped.map(host => `arev host cooldown ${host} --clear`).join(" or ")}`;
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
   // A chosen host whose reporting prerequisite is missing would be refused by arev run, never replaced: exit 1 then.

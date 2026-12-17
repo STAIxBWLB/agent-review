@@ -2068,6 +2068,12 @@ test("arev host --worktree puts arev first when the host back first would still 
   expect(mixed().next).toStartWith("put the installed arev command on PATH outside this worktree and wait");
   expect(cli("host", "cooldown", "kimi", "--until", "1h").status).toBe(0);
   expect(mixed().next).toStartWith("wait for the quota cooldown to end");
+  // Cooldowns ending together both lift, and rotation picks between them by PR: Kimi for 7, Codex for 8.
+  const together = new Date(Date.now() + 7_200_000).toISOString();
+  for (const id of ["codex", "kimi"]) expect(cli("host", "cooldown", id, "--until", together).status).toBe(0);
+  const tied = (pr: string) => JSON.parse(cli("host", "--pr", pr, "--implementer", "qwen", "--hosts", "codex,kimi", "--worktree", "--json").stdout).next;
+  expect(tied("7")).toStartWith("wait for the quota cooldown to end");
+  expect(tied("8")).toStartWith("put the installed arev command on PATH outside this worktree and wait");
   expect(starts()).toBe(0);
   expect(existsSync(kimiStarted)).toBe(false);
 });

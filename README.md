@@ -37,7 +37,7 @@ For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` 
 
 <!-- arev commands:start -->
 
-- `arev host`: Choose the reviewer host for a pull request and the model it will use
+- `arev host`: Choose the reviewer host for a pull request and the model it will use, or keep a host out of rotation until its quota resets
 - `arev packet`: Build a review packet
 - `arev rules`: Read the rules that apply to paths
 - `arev import`: Import a legacy review report or build a packet from an ares study
@@ -553,6 +553,22 @@ for each same-user Unix socket connection. Both stdio and socket sessions
 use the caller's working directory and the environment keys listed in
 `MCP_ENV_KEYS`. Socket clients supply these in their hello frame.
 
+`arev host cooldown HOST --until TIME|DURATION` keeps a host (`claude`, `codex`
+or `kimi`; opt-in Pi never rotates) out of default rotation until an ISO time with a zone (`2026-12-24T09:00:00Z`) or for a
+duration (`30m`, `5h`, `7d`), and `arev host cooldown HOST --clear` ends that
+early. `arev run` sets one itself when a host's own record shows its quota ran
+out (see Running a review); it never shortens a later cooldown already set.
+Cooldowns are per user, in `$AGENTHUB_HOME/review/host-cooldown.json`, so every
+worktree and caller sees them. Like the ledger, the file is never written
+inside the current worktree: an `AGENTHUB_HOME` there is refused. While one is
+active, `arev host` and `arev run` without `--host` skip that host as
+`cooldown` with its `until`, and fall through as they do for `--unavailable`,
+including a same-family fallback the cooldown blocks. An expired entry is
+ignored; only the next cooldown write drops it, so the preview stays read-only.
+`--json` then adds `cooldowns`, each with `host`, `since`, `until` and
+`source` (`observed` or `manual`). An explicit `--host` still runs the host,
+with a warning, and a valid report from it clears the cooldown.
+
 `arev manifest --json` reports the package version, command names, MCP tools
 and environment key names used by the shared server.
 
@@ -560,17 +576,25 @@ and environment key names used by the shared server.
 
 When `arev run` fails after the reviewer process started, it prints
 `arev run: failure cause: <cause>` before the refusal, with one of
-`spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`,
+`spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`, `quota-exhausted`,
 `unsupported-output`, `withheld-output`, `invalid-report`, `changed-checkout`,
 `recording-error`, `cleanup-failure` or `unknown`. arev names only what it observed itself, so a
-reviewer's own login or quota text is `unknown` or `nonzero-exit`.
+reviewer's own login or quota text is `unknown` or `nonzero-exit`. The one
+exception is `quota-exhausted`, set only from a captured marker: for Kimi, the
+last turn in its one session log under the temporary Kimi home ends with
+`APIProviderQuotaExhaustedError` (a home with more than one session attributes
+nothing). It also sets a 5-hour cooldown for that host (`arev host cooldown`),
+since Kimi names no reset time, and the next step is to wait or name another
+`--host`. Claude and Codex have
+no captured marker, so their quota failures stay `nonzero-exit`; mark them with
+`arev host cooldown`.
 `nonzero-exit` is a numeric exit code, and an exit by a signal arev did not
 send is `unknown`. `invalid-report` is a JSON report refused against this run's
 packet before anything is written. A failure while recording it (the ledger,
 its lock or I/O) is `recording-error`, and a failure while importing a printed
 brief is `unknown`. A cleanup failure after the review was recorded keeps the
-record and says so. A run never retries, switches an explicitly chosen host or
-remembers a failure.
+record and says so. A run never retries or switches an explicitly chosen host,
+and remembers no failure other than a quota cooldown.
 
 ### Counting run attempts
 

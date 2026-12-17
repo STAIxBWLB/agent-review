@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
-import { chooseHost, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, modelOf, runnerExecutables } from "./host.ts";
+import { activeCooldowns, chooseOutsideCooldown, DEFAULT_COOLDOWN_MS, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
@@ -423,11 +423,13 @@ function piLineFilter(keep: (line: Buffer) => void, overflow: () => void): { pus
 
 /**
  * Why a started reviewer produced no review, as arev itself observed it (issue #241 AC4). One closed list, also used by
- * later work: arev never reads a login, quota or provider cause out of a reviewer's own text, so anything it cannot
- * attribute is `unknown`. `cleanup-failure` after a recorded review keeps that record and does not rerun the host.
+ * later work: arev never reads a login or provider cause out of a reviewer's own text, so anything it cannot attribute
+ * is `unknown`. The one exception is `quota-exhausted`, set only from a captured per-host marker (`quotaExhausted`,
+ * issue #286). `cleanup-failure` after a recorded review keeps that record and does not rerun the host.
  */
-export const RUN_FAILURE_CAUSES = ["spawn-failure", "timeout", "output-limit", "nonzero-exit", "unsupported-output",
-  "withheld-output", "invalid-report", "changed-checkout", "recording-error", "cleanup-failure", "unknown"] as const;
+export const RUN_FAILURE_CAUSES = ["spawn-failure", "timeout", "output-limit", "nonzero-exit", "quota-exhausted",
+  "unsupported-output", "withheld-output", "invalid-report", "changed-checkout", "recording-error", "cleanup-failure",
+  "unknown"] as const;
 export type RunFailureCause = typeof RUN_FAILURE_CAUSES[number];
 
 function runReviewer(
@@ -783,6 +785,24 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
   }
 }
 
+/**
+ * Keep a host whose quota ran out off default rotation (#286). No retry and no other host: the cooldown only keeps
+ * rotation away until it resets, and a later cooldown already set, such as a person's --until 7d, stays.
+ */
+function holdQuota(root: string, host: string): string | undefined {
+  const now = Date.now(), until = new Date(now + DEFAULT_COOLDOWN_MS).toISOString();
+  try {
+    const effective = setCooldown(root, host, { since: new Date(now).toISOString(), until, source: "observed" }, now)?.until ?? until;
+    console.error(`arev run: ${host} quota exhausted; out of default rotation until ${effective}`);
+    return effective;
+  } catch (error) {
+    // A Refusal's text is already screened; any other error is named by nothing but this fixed line.
+    const repair = error instanceof Refusal ? ` (${error.message}; ${error.next}, or run arev host cooldown ${host} --until 5h)` : "";
+    console.error(`arev run: warning: ${host} quota exhausted, but its cooldown could not be written${repair}`);
+    return undefined;
+  }
+}
+
 async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, root: string, observed: RunObservation): Promise<number> {
   let ci: PrCiSnapshot | undefined;
   const bundle = buildPacket(root, requestFor(root, options), { onPrCi: snapshot => { ci = snapshot; } });
@@ -795,15 +815,29 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   }
   // Resolve relative PATH entries before changing cwd; the checkout cannot change which binary runs.
   const { pathEnv, executables } = runnerExecutables(cwd, root, process.env.PATH ?? "");
+  // A host whose quota ran out is left out of default rotation until its cooldown ends (issue #286); --host still runs it.
+  const cooldowns = activeCooldowns();
   const choice = options.host === undefined
-    ? chooseHost(Number(options.pr ?? 0), options.implementer,
+    ? chooseOutsideCooldown(Number(options.pr ?? 0), options.implementer,
       // An opt-in host such as Pi is chosen only through --host, never as the same-family fallback (issue #207).
-      new Set([...executables.keys()].filter(host => HOST_ORDER.includes(host))), HOST_ORDER)
-    : { host: options.host };
+      new Set([...executables.keys()].filter(host => HOST_ORDER.includes(host))), HOST_ORDER, cooldowns)
+    : { host: options.host, considered: [] };
+  for (const item of choice.considered) {
+    if ("until" in item) console.error(`arev run: ${item.host} skipped: quota cooldown until ${item.until}`);
+  }
   const host = choice.host;
   const executable = host === undefined ? undefined : executables.get(host);
   if (host === undefined || executable === undefined) {
-    throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi");
+    // Claude and Codex report through MCP, so a cooled one also needs arev; Kimi's need is known only after its probe.
+    const arevMissing = hostExecutable("arev", pathEnv, path => !insideWorktree(root, path)) === undefined;
+    throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi"
+      // An explicit --host is not kept out by a cooldown, so only default rotation is told about one.
+      + (options.host !== undefined ? "" : cooldownAdvice(choice.considered.filter(item => "until" in item)
+        .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") })), HOST_ORDER, cooldowns)));
+  }
+  const cooldown = options.host === undefined ? undefined : cooldowns.get(host);
+  if (cooldown !== undefined) {
+    console.error(`arev run: warning: ${host} is under a quota cooldown until ${cooldown.until}; --host names it, so the cooldown does not keep it out`);
   }
   observed.host = host;
   const homes = hostConfigHomes(cwd, root, host);
@@ -880,6 +914,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   let screening: Screening = { refused: [], warned: [] };
   let piEvents: string | undefined;
   let streamRefusal: Refusal | undefined;
+  let quota = false;
+  // The cooldown end when the quota marker was seen and saved, "" when the save failed.
+  let quotaUntil: string | undefined;
   const retained = () => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
@@ -920,6 +957,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         observed.cause = "spawn-failure";
         throw error;
       });
+      // Kimi's quota marker lives only in its temporary home's session log (issue #286): read before that home is
+      // removed, and saved at once, so a cleanup or output refusal after this still keeps default rotation off the host.
+      // Only the reviewer's own numeric nonzero exit counts, as for nonzero-exit below.
+      quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome);
+      if (quota) quotaUntil = holdQuota(root, host) ?? "";
     } finally {
       try {
         try { screening = screenReviewerFiles(out); }
@@ -1012,7 +1054,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     }
     if (outcome.reason !== undefined || outcome.code !== 0) {
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
-      observed.cause = typeof outcome.code === "number" ? "nonzero-exit" : "unknown";
+      observed.cause = typeof outcome.code !== "number" ? "unknown" : quota ? "quota-exhausted" : "nonzero-exit";
+      // There is no report to correct: the host had no quota left, so the next step is time or another host.
+      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or rerun arev run with --host naming another reviewer and a fresh --out directory`;
       throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {
@@ -1068,6 +1112,15 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     }
     observed.recorded = id;
     console.log(`Recorded review ${id} for head ${head}. Artifacts are in ${shown(out)}.`);
+    // A valid report from a host named under cooldown shows its quota is back (issue #286 AC4).
+    if (cooldown !== undefined) {
+      try {
+        console.error(setCooldown(root, host, undefined, Date.now(), cooldown) === undefined
+          ? `arev run: ${host} cooldown cleared by this review`
+          : `arev run: ${host} cooldown kept: it was set again during this review`);
+      }
+      catch { console.error(`arev run: warning: the cooldown on ${host} could not be cleared; run arev host cooldown ${host} --clear`); }
+    }
     if (pr !== undefined) {
       for (const line of renderRoundSignal(readLedger(root), pr, settings.stopAfter)) console.log(line);
     }

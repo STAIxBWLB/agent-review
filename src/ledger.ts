@@ -373,21 +373,29 @@ export function ledgerPath(cwd: string, options: { home?: string } = {}): string
     throw new Refusal("the origin remote does not name a plain repository path, so the ledger directory is refused",
       "set origin to a plain host/owner/repo URL, or remove it to key the ledger by the working tree");
   }
+  refuseInsideWorktree(cwd, home, [path], "the ledger");
+  return path;
+}
+
+/**
+ * Refuse when `home` or any of `paths` resolves inside the worktree around `cwd`: what is kept under `home` (the ledger,
+ * the host cooldown file) would travel with the branch. `what` names it in the refusal.
+ */
+export function refuseInsideWorktree(cwd: string, home: string, paths: readonly string[], what: string): void {
   const top = git(cwd, ["rev-parse", "--show-toplevel"]);
   if (top) {
     const root = comparablePath(top), inside = (candidate: string) => candidate === root || candidate.startsWith(root + sep);
-    if (inside(comparablePath(path)) || inside(comparablePath(home))) {
-      throw new Refusal(`AGENTHUB_HOME resolves inside the reviewed worktree (${shown(home)}); the ledger is never kept there`,
+    if ([...paths, home].some(candidate => inside(comparablePath(candidate)))) {
+      throw new Refusal(`AGENTHUB_HOME resolves inside the reviewed worktree (${shown(home)}); ${what} is never kept there`,
         `set AGENTHUB_HOME to a directory outside ${shown(top)}`);
     }
   } else if (gitMarkerAtOrAbove(cwd)) {
     // The probe failed where a `.git` exists, so this is a checkout whose root arev cannot read (dubious ownership, an
-    // unreadable gitdir) and the containment check would be skipped rather than answered. A refusal there is the only
-    // fail-closed read; the same empty probe outside any repository is the supported case, which stays readable.
-    throw new Refusal(`arev cannot read the worktree root of ${shown(cwd)}, so where the ledger lives cannot be checked`,
+    // unreadable gitdir, no git on PATH) and the containment check would be skipped rather than answered. A refusal
+    // there is the only fail-closed read; the same empty probe outside any repository is the supported case.
+    throw new Refusal(`arev cannot read the worktree root of ${shown(cwd)}, so where ${what} lives cannot be checked`,
       "run arev from inside the checkout and make sure git can read it (git status)");
   }
-  return path;
 }
 
 /**

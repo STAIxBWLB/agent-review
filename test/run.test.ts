@@ -29,7 +29,7 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -246,7 +246,17 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       truncateSync(sessions + "/large.jsonl", 4 * 1024 * 1024 + 1);
       symlinkSync(${JSON.stringify(probeHomesFile)}, sessions + "/external-file");
       symlinkSync(${JSON.stringify(userHome)}, sessions + "/external-dir");
-      if (mode === "removal-fails" || mode === "removal-and-review-fail") chmodSync(sessions + "/nested", 0o500);
+      if (mode === "removal-fails" || mode === "removal-and-review-fail" || mode === "quota-removal-fails") chmodSync(sessions + "/nested", 0o500);
+      // Issue #286 T1: Kimi 2.10.1 out of quota prints only a generic stderr line and exits 1; the captured turn.ended
+      // event in its session wire log is the one marker.
+      if (mode === "quota" || mode === "quota-removal-fails" || mode === "quota-secret") {
+        const wire = sessions + "/wd_fixture/session_fixture/agents/main";
+        mkdirSync(wire, { recursive: true });
+        writeFileSync(wire + "/wire.jsonl", '{"type":"turn.begin"}\\n' + readFileSync(${JSON.stringify(join(import.meta.dir, "fixtures", "kimi-quota", "wire.jsonl"))}, "utf8"));
+        console.error("kimi version 2.10.1\\nerror: failed to run prompt: Prompt turn ended with reason: failed");
+        if (mode === "quota-secret") console.log("ghp_" + "f".repeat(36));
+        process.exit(1);
+      }
     } else if (host === "pi") {
       if (!process.argv.includes("--no-mcp") || process.argv.includes("--agent-dir")) process.exit(9);
     } else if (!process.argv.includes("read-only")) process.exit(9);
@@ -1810,6 +1820,100 @@ test.each(causes)("a %s reviewer fails with the cause %s, no record and exactly 
   }
 });
 
+// Issue #286: a captured quota marker is its own cause and keeps the host out of default rotation for a while.
+const cooldownFile = (home: string) => join(home, "review", "host-cooldown.json");
+
+test("a Kimi run whose session log shows its quota ran out fails as quota-exhausted with one cooldown (#286 AC1)", () => {
+  const { cli, dir, home, out, starts } = reviewer("quota", "# Review\n", "kimi");
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(causeOf(result.stderr)).toBe("quota-exhausted");
+  expect(result.stderr).toContain("arev run: kimi quota exhausted; out of default rotation until ");
+  // There is no report to correct, so the next step is time or another host.
+  expect(result.stderr).toMatch(/→ wait until \S+, or rerun arev run with --host naming another reviewer/);
+  expect(result.stderr).not.toContain("arev import");
+  // No retry and no other host (#241): one start, nothing recorded.
+  expect(starts()).toBe(1);
+  expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
+  const entries = JSON.parse(readFileSync(cooldownFile(home), "utf8")) as { host: string; since: string; until: string; source: string }[];
+  expect(entries).toEqual([{ host: "kimi", since: expect.any(String), until: expect.any(String), source: "observed" }]);
+  expect(Date.parse(entries[0]!.until) - Date.parse(entries[0]!.since)).toBe(5 * 60 * 60 * 1000);
+});
+
+// A refusal after the reviewer exits (its home not removable, its output withheld) keeps its own cause, and the quota
+// it reported is still held.
+for (const [mode, cause] of [["quota-removal-fails", "quota-exhausted"], ["quota-secret", "withheld-output"]] as const) {
+  test(`a ${mode} Kimi run still holds its quota cooldown (#286 AC1)`, () => {
+    const { cli, home, out, hostHomesFile } = reviewer(mode, "# Review\n", "kimi");
+    const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+    try {
+      expect(result.status).toBe(1);
+      expect(causeOf(result.stderr)).toBe(cause);
+      expect(result.stderr).toContain("arev run: kimi quota exhausted; out of default rotation until ");
+      if (mode === "quota-removal-fails") expect(result.stderr).toContain("Cannot remove the temporary Kimi home");
+      expect(JSON.parse(readFileSync(cooldownFile(home), "utf8"))).toMatchObject([{ host: "kimi", source: "observed" }]);
+    } finally {
+      // The home this run could not remove is kept by design; the test removes it.
+      const { KIMI_CODE_HOME: isolatedHome } = JSON.parse(readFileSync(hostHomesFile, "utf8"));
+      const blocked = join(isolatedHome, "sessions", "nested");
+      if (existsSync(blocked)) chmodSync(blocked, 0o700);
+      rmSync(dirname(isolatedHome), { recursive: true, force: true });
+    }
+  });
+}
+
+for (const [mode, host, outcome] of [["failed", "kimi", "nonzero-exit"], ["failed", "codex", "nonzero-exit"],
+  ["json", "kimi", undefined], ["blocking", "codex", undefined]] as const) {
+  test(`a ${mode} ${host} run writes no cooldown (#286 AC1, AC5)`, () => {
+    const { cli, home, out } = reviewer(mode, "# Review\n", host);
+    const result = cli("run", "--host", host, "--implementer", "qwen", "--out", out);
+    expect(result.status, result.stderr).toBe(outcome === undefined ? 0 : 1);
+    expect(causeOf(result.stderr)).toBe(outcome);
+    expect(existsSync(cooldownFile(home))).toBe(false);
+  });
+}
+
+test("a quota failure under a longer cooldown keeps that cooldown's end (#286)", () => {
+  const { cli, home, out } = reviewer("quota", "# Review\n", "kimi");
+  expect(cli("host", "cooldown", "kimi", "--until", "7d").status).toBe(0);
+  const [manual] = JSON.parse(readFileSync(cooldownFile(home), "utf8")) as { until: string }[];
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(causeOf(result.stderr)).toBe("quota-exhausted");
+  expect(result.stderr).toContain(`out of default rotation until ${manual!.until}`);
+  expect(JSON.parse(readFileSync(cooldownFile(home), "utf8"))).toEqual([manual]);
+});
+
+test("default rotation skips a host under cooldown, and arev host says so (#286 AC2)", () => {
+  const { cli, dir, home, out, bin, sandbox } = reviewer("json", "# Review\n", "claude");
+  // A kimi on PATH that would mark its own start: the cooldown, not a missing executable, is what skips it.
+  const kimiStarted = join(sandbox, "kimi-started");
+  writeFileSync(join(bin, "kimi"), `#!/bin/sh\necho started > ${JSON.stringify(kimiStarted)}\nexit 1\n`, { mode: 0o755 });
+  expect(cli("host", "cooldown", "kimi", "--until", "2h").status).toBe(0);
+  // PR 7 rotates to codex, the implementer, then kimi, then claude.
+  const preview = cli("host", "--pr", "7", "--implementer", "codex", "--json");
+  expect(preview.status, preview.stderr).toBe(0);
+  const answer = JSON.parse(preview.stdout);
+  expect(answer).toMatchObject({ host: "claude", reason: "implementer skip", considered: [
+    { host: "codex", skipped: "implementer" }, { host: "kimi", skipped: "cooldown", until: expect.any(String) }],
+    cooldowns: [{ host: "kimi", source: "manual" }] });
+  const result = cli("run", "--pr", "7", "--implementer", "codex", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain(`arev run: kimi skipped: quota cooldown until ${JSON.parse(preview.stdout).considered[1].until}`);
+  expect(existsSync(kimiStarted)).toBe(false);
+  expect(readLedger(dir, { home }).find(event => event.type === "record")).toMatchObject({ record: { reviewer: { id: "claude" } } });
+});
+
+test("an explicit --host under cooldown runs with a warning, and its valid report clears the cooldown (#286 AC4)", () => {
+  const { cli, home, out, starts } = reviewer("json", "# Review\n", "kimi");
+  expect(cli("host", "cooldown", "kimi", "--until", "2h").status).toBe(0);
+  const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain("arev run: warning: kimi is under a quota cooldown until ");
+  expect(result.stderr).toContain("arev run: kimi cooldown cleared by this review");
+  expect(starts()).toBe(1);
+  expect(JSON.parse(readFileSync(cooldownFile(home), "utf8"))).toEqual([]);
+});
+
 test("a reviewer executable that cannot be started fails as spawn-failure (#241 AC4)", () => {
   const { cli, dir, home, out, executable, starts } = reviewer("json");
   writeFileSync(executable, "#!/nonexistent/arev-fixture-interpreter\n", { mode: 0o755 });
@@ -1908,6 +2012,20 @@ test("default rotation never reaches Pi, which runs only through --host (#241 AC
   const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("No selected reviewer executable is available");
+  expect(starts()).toBe(0);
+});
+
+test("a refusal with no rotation host on PATH still names a cooldown waiting for one (#286)", () => {
+  const { cli, out, starts } = reviewer("json", "# Review\n", "pi");
+  expect(cli("host", "cooldown", "kimi", "--until", "2h").status).toBe(0);
+  const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("kimi is also under a quota cooldown until ");
+  expect(result.stderr).toContain("arev host cooldown kimi --clear");
+  // An explicit host ignores the cooldown, so its refusal never offers to clear one.
+  const named = cli("run", "--host", "kimi", "--pr", "7", "--implementer", "qwen", "--out", join(out, "kimi"));
+  expect(named.stderr).toContain("No selected reviewer executable is available");
+  expect(named.stderr).not.toContain("cooldown");
   expect(starts()).toBe(0);
 });
 

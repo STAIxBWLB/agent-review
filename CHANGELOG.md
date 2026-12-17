@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `arev run` names a new failure cause, `quota-exhausted`, when Kimi's session log shows its quota ran out, and keeps that host out of default rotation for 5 hours. `arev host cooldown HOST --until TIME|DURATION` and `--clear` set or end a cooldown by hand, `arev host` skips a host under cooldown as `cooldown` and `--json` lists active ones as `cooldowns`. An explicit `--host` still runs it with a warning, and a valid report clears it. `CORE_CONTRACT` stays 3.2.0 (#286).
+
 ## 0.32.0
 
 A trusted host can record one decision or disposition its conductor was directly

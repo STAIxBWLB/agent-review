@@ -15,6 +15,8 @@ Use `arev host --pr N --implementer ID` to preview reviewer selection, and add
 reviewer, labels login, quota and completion as unknown, and exits 1 when the
 host `arev run` would pick would be refused for a missing `arev`. A failed run names
 one `arev run: failure cause:`. Rerun yourself if you choose, arev never retries.
+A `quota-exhausted` host stays out of default rotation until its cooldown ends;
+`arev host cooldown HOST --until 7d` or `--clear` sets or ends one by hand.
 Use `arev run --pr N --implementer ID --out DIR` to build the contract-bearing
 packet, run the reviewer read-only and record its report. In a run session,
 read the packet with `arev_packet` and submit once through `arev_record`.

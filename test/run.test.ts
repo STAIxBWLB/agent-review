@@ -2030,7 +2030,7 @@ test("a refusal with no rotation host on PATH still names a cooldown waiting for
 });
 
 test("a refusal with every rotation host present and cooled names waiting, not PATH (#288)", () => {
-  const { cli, out, bin, sandbox, starts } = reviewer("json");
+  const { cli, out, bin, sandbox, arev, starts } = reviewer("json");
   // The added hosts mark any start, since the fixture counts only its own codex.
   const started = join(sandbox, "other-host-started");
   for (const host of ["claude", "kimi"]) writeFileSync(join(bin, host), `#!/bin/sh\necho ${host} >> ${JSON.stringify(started)}\nexit 1\n`, { mode: 0o755 });
@@ -2040,17 +2040,26 @@ test("a refusal with every rotation host present and cooled names waiting, not P
   expect(result.stderr).toContain("wait for the quota cooldown to end, or select an available --host such as pi");
   expect(result.stderr).not.toContain("on PATH");
   expect(result.stderr).toContain("arev host cooldown codex --clear");
+  // Without arev, the cooled Claude and Codex would still be refused, so arev comes before waiting.
+  rmSync(arev);
+  const noArev = cli("run", "--pr", "7", "--implementer", "qwen", "--out", join(out, "no-arev"));
+  expect(noArev.stderr).toContain("put the installed arev command on PATH outside this worktree and wait for the quota cooldown to end");
   expect(starts()).toBe(0);
   expect(existsSync(started)).toBe(false);
 });
 
 test("arev host --worktree puts arev first when the cooled host would still need it (#288)", () => {
-  const { cli, arev, starts } = reviewer("json");
+  const { cli, arev, bin, starts } = reviewer("json");
   expect(cli("host", "cooldown", "codex", "--until", "2h").status).toBe(0);
   rmSync(arev);
   const preview = cli("host", "--pr", "7", "--implementer", "qwen", "--hosts", "codex", "--worktree", "--json");
   expect(preview.status).toBe(1);
   expect(JSON.parse(preview.stdout).next).toStartWith("put the installed arev command on PATH outside this worktree and wait for the quota cooldown to end");
+  // Also with a cooled Kimi beside it, which needs no arev: rotation may take Codex first once both end.
+  writeFileSync(join(bin, "kimi"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  expect(cli("host", "cooldown", "kimi", "--until", "3h").status).toBe(0);
+  const mixed = cli("host", "--pr", "7", "--implementer", "qwen", "--hosts", "codex,kimi", "--worktree", "--json");
+  expect(JSON.parse(mixed.stdout).next).toStartWith("put the installed arev command on PATH outside this worktree and wait");
   expect(starts()).toBe(0);
 });
 

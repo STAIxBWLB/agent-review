@@ -2022,6 +2022,10 @@ test("a refusal with no rotation host on PATH still names a cooldown waiting for
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("kimi is also under a quota cooldown until ");
   expect(result.stderr).toContain("arev host cooldown kimi --clear");
+  // An explicit host ignores the cooldown, so its refusal never offers to clear one.
+  const named = cli("run", "--host", "kimi", "--pr", "7", "--implementer", "qwen", "--out", join(out, "kimi"));
+  expect(named.stderr).toContain("No selected reviewer executable is available");
+  expect(named.stderr).not.toContain("cooldown");
   expect(starts()).toBe(0);
 });
 

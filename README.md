@@ -553,8 +553,8 @@ for each same-user Unix socket connection. Both stdio and socket sessions
 use the caller's working directory and the environment keys listed in
 `MCP_ENV_KEYS`. Socket clients supply these in their hello frame.
 
-`arev host cooldown HOST --until TIME|DURATION` keeps a host out of default
-rotation until an ISO time with a zone (`2026-12-24T09:00:00Z`) or for a
+`arev host cooldown HOST --until TIME|DURATION` keeps a host (`claude`, `codex`
+or `kimi`; opt-in Pi never rotates) out of default rotation until an ISO time with a zone (`2026-12-24T09:00:00Z`) or for a
 duration (`30m`, `5h`, `7d`), and `arev host cooldown HOST --clear` ends that
 early. `arev run` sets one itself when a host's own record shows its quota ran
 out (see Running a review); it never shortens a later cooldown already set.

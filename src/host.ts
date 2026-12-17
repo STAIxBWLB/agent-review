@@ -296,7 +296,7 @@ function readCooldowns(path: string): Cooldown[] {
   const time = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
     && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
   return document.filter((entry): entry is Cooldown => entry !== null && typeof entry === "object"
-    && KNOWN_HOSTS.includes(entry.host) && time(entry.since) && time(entry.until)
+    && HOST_ORDER.includes(entry.host) && time(entry.since) && time(entry.until)
     && (entry.source === "observed" || entry.source === "manual"))
     .map(({ host, since, until, source }) => ({ host, since, until, source }));
 }
@@ -381,16 +381,25 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
     if (!real(join(session, "agents")) || !real(main)) continue;
     let text: string;
     try {
-      const stat = lstatSync(wire);
-      if (!stat.isFile()) continue;
-      // Only the tail: the last turn ends the log, and earlier traffic of any size cannot hide it.
-      const fd = openSync(wire, "r");
+      // Opened without following a link or waiting on a pipe, and checked on the open file, so a log swapped after a
+      // look cannot be read in its place.
+      const fd = openSync(wire, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile()) return false;
+        // Only the tail: the last turn ends the log, and earlier traffic of any size cannot hide it.
         const length = Math.min(stat.size, MAX_WIRE_BYTES), buffer = Buffer.alloc(length);
-        readSync(fd, buffer, 0, length, stat.size - length);
+        let size = 0;
+        while (size < length) {
+          const read = readSync(fd, buffer, size, length - size, stat.size - length + size);
+          if (read === 0) break;
+          size += read;
+        }
+        // A tail read short may miss the last turn, so it decides nothing.
+        if (size < length) return false;
         text = buffer.toString("utf8");
       } finally { closeSync(fd); }
-    } catch { continue; }
+    } catch { return false; }
     // The last whole turn.ended record decides, whatever its key order or spacing; a cut line is no record.
     for (const line of text.split("\n").reverse()) {
       if (!line.includes("turn.ended")) continue;
@@ -443,7 +452,8 @@ function cooldownCommand(cwd: string, args: readonly string[]): number {
   if (new Set(names).size !== names.length) throw new PacketUsageError(usage);
   const host = positionals[0];
   if (positionals.length !== 1 || host === undefined || (values.until === undefined) === (values.clear !== true)) throw new PacketUsageError(usage);
-  if (!KNOWN_HOSTS.includes(host)) throw new PacketUsageError(`arev does not know the host ${echoIdentity(host)}: cooldown takes ${KNOWN_HOSTS.join(", ")}.`);
+  // Pi is opt-in, chosen only by --host, so it never enters rotation and has no cooldown (#286 out of scope).
+  if (!HOST_ORDER.includes(host)) throw new PacketUsageError(`arev has no cooldown for the host ${echoIdentity(host)}: cooldown takes ${HOST_ORDER.join(", ")}.`);
   if (values.clear) {
     setCooldown(cwd, host, undefined);
     console.log(`cooldown: ${host} cleared`);
@@ -540,12 +550,13 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const cooling = [...cooldowns.values()];
   // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
   // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
-  // A host named in --unavailable keeps that reason, but dropping it from the list would still meet its cooldown.
-  const listed = choice.considered.filter(item => item.skipped === "unavailable" && unavailable.has(item.host) && cooldowns.has(item.host))
-    .map(item => item.host);
+  // A cooled host kept out for another reason (--unavailable, no executable, the implementer) keeps that reason, but once
+  // that is fixed it still meets its cooldown.
+  const named = new Set(choice.considered.filter(item => "until" in item).map(item => item.host));
+  const listed = order.filter(host => cooldowns.has(host) && !named.has(host));
   const wait = cooldownAdvice(choice.considered.filter(item => "until" in item)
     .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" })))
-    + listed.map(host => `; ${host} is also under a quota cooldown, so dropped from --unavailable it waits out the cooldown`
+    + listed.map(host => `; ${host} is also under a quota cooldown, so once available it waits out the cooldown`
       + ` or needs arev host cooldown ${host} --clear`).join("");
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).

@@ -1844,13 +1844,21 @@ test("a Kimi run whose session log shows its quota ran out fails as quota-exhaus
 // it reported is still held.
 for (const [mode, cause] of [["quota-removal-fails", "quota-exhausted"], ["quota-secret", "withheld-output"]] as const) {
   test(`a ${mode} Kimi run still holds its quota cooldown (#286 AC1)`, () => {
-    const { cli, home, out } = reviewer(mode, "# Review\n", "kimi");
+    const { cli, home, out, hostHomesFile } = reviewer(mode, "# Review\n", "kimi");
     const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
-    expect(result.status).toBe(1);
-    expect(causeOf(result.stderr)).toBe(cause);
-    expect(result.stderr).toContain("arev run: kimi quota exhausted; out of default rotation until ");
-    if (mode === "quota-removal-fails") expect(result.stderr).toContain("Cannot remove the temporary Kimi home");
-    expect(JSON.parse(readFileSync(cooldownFile(home), "utf8"))).toMatchObject([{ host: "kimi", source: "observed" }]);
+    try {
+      expect(result.status).toBe(1);
+      expect(causeOf(result.stderr)).toBe(cause);
+      expect(result.stderr).toContain("arev run: kimi quota exhausted; out of default rotation until ");
+      if (mode === "quota-removal-fails") expect(result.stderr).toContain("Cannot remove the temporary Kimi home");
+      expect(JSON.parse(readFileSync(cooldownFile(home), "utf8"))).toMatchObject([{ host: "kimi", source: "observed" }]);
+    } finally {
+      // The home this run could not remove is kept by design; the test removes it.
+      const { KIMI_CODE_HOME: isolatedHome } = JSON.parse(readFileSync(hostHomesFile, "utf8"));
+      const blocked = join(isolatedHome, "sessions", "nested");
+      if (existsSync(blocked)) chmodSync(blocked, 0o700);
+      rmSync(dirname(isolatedHome), { recursive: true, force: true });
+    }
   });
 }
 

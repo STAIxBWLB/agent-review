@@ -612,8 +612,8 @@ test("an expired cooldown is ignored, left in place by a read, and dropped by th
     expect(json).toMatchObject({ host: "kimi", reason: "rotation", cooldowns: [{ host: "claude" }] });
     // The preview never writes: the file is as it was.
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([expired, active, edited]);
-    expect(run({ AGENTHUB_HOME: hub }, "host", "cooldown", "pi", "--until", "1h").code).toBe(0);
-    expect((JSON.parse(readFileSync(file, "utf8")) as { host: string }[]).map(entry => entry.host)).toEqual(["claude", "pi"]);
+    expect(run({ AGENTHUB_HOME: hub }, "host", "cooldown", "codex", "--until", "1h").code).toBe(0);
+    expect((JSON.parse(readFileSync(file, "utf8")) as { host: string }[]).map(entry => entry.host)).toEqual(["claude", "codex"]);
     // An unreadable or malformed file is treated as no cooldown.
     writeFileSync(file, "not json");
     expect(JSON.parse(run({ AGENTHUB_HOME: hub, PATH: bin }, "host", "--pr", "449", "--implementer", "codex", "--json").stdout))
@@ -628,7 +628,7 @@ test("arev host cooldown refuses an unknown host, a past time and a missing or d
   const hub = temp("arev-cooldown-hub-");
   try {
     const env = { AGENTHUB_HOME: hub };
-    for (const args of [["qwen", "--until", "2h"], ["kimi", "--until", "2020-01-01T00:00:00Z"], ["kimi", "--until", "soon"],
+    for (const args of [["qwen", "--until", "2h"], ["pi", "--until", "1h"], ["kimi", "--until", "2020-01-01T00:00:00Z"], ["kimi", "--until", "soon"],
       ["kimi"], ["kimi", "--until", "2h", "--clear"], ["--until", "2h"], ["kimi", "codex", "--clear"],
       ["kimi", "--until", "7d", "--until", "30m"], ["kimi", "--clear", "--clear"]]) {
       const result = run(env, "host", "cooldown", ...args);
@@ -727,7 +727,10 @@ test("a cooldown that blocks the same-family fallback is named with its end (#28
     // Named in --unavailable, the cooled host keeps that reason, and the advice says the list alone will not free it.
     const listed = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "qwen", "--hosts", "kimi", "--unavailable", "kimi", "--json").stdout);
     expect(listed.considered).toEqual([{ host: "kimi", skipped: "unavailable" }]);
-    expect(listed.next).toContain("kimi is also under a quota cooldown, so dropped from --unavailable it waits out the cooldown or needs arev host cooldown kimi --clear");
+    expect(listed.next).toContain("kimi is also under a quota cooldown, so once available it waits out the cooldown or needs arev host cooldown kimi --clear");
+    // So does the implementer named in --unavailable, whose same-family fallback the list blocks first.
+    const own = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "kimi", "--hosts", "kimi", "--unavailable", "kimi", "--json").stdout);
+    expect(own.next).toContain("kimi is also under a quota cooldown, so once available it waits out the cooldown");
   } finally {
     rmSync(hub, { recursive: true, force: true });
     rmSync(bin, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HOST_ORDER, KNOWN_HOSTS, activeCooldowns, availableHosts, cooldownAdvice, cooldownUntil, hostConfigPath, chooseHost, modelOf, onPath,
@@ -525,6 +525,14 @@ test("quotaExhausted reads only the last Kimi turn in a real session wire log (#
     expect(quotaExhausted("kimi", home)).toBe(false);
     rmSync(join(home, "sessions", "wd_x", "session_z"), { recursive: true });
     expect(quotaExhausted("kimi", home)).toBe(true);
+    // A listing that cannot be read could hide a session: nothing is attributed then either.
+    const hidden = join(home, "sessions", "wd_y");
+    mkdirSync(join(hidden, "session_w"), { recursive: true });
+    chmodSync(hidden, 0o000);
+    try { expect(quotaExhausted("kimi", home)).toBe(false); }
+    finally { chmodSync(hidden, 0o755); }
+    rmSync(hidden, { recursive: true });
+    expect(quotaExhausted("kimi", home)).toBe(true);
     // Earlier traffic past the read limit cannot hide the last turn: only the tail is read.
     writeFileSync(join(wire, "wire.jsonl"), `{"type":"turn.begin","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` + event);
     expect(quotaExhausted("kimi", home)).toBe(true);
@@ -716,6 +724,10 @@ test("a cooldown that blocks the same-family fallback is named with its end (#28
     expect(json.host).toBeUndefined();
     expect(json.considered.at(-1)).toEqual({ host: "kimi", skipped: "cooldown", until: json.cooldowns[0].until });
     expect(json.next).toContain("arev host cooldown kimi --clear");
+    // Named in --unavailable, the cooled host keeps that reason, and the advice says the list alone will not free it.
+    const listed = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "qwen", "--hosts", "kimi", "--unavailable", "kimi", "--json").stdout);
+    expect(listed.considered).toEqual([{ host: "kimi", skipped: "unavailable" }]);
+    expect(listed.next).toContain("kimi is also under a quota cooldown, so dropped from --unavailable it waits out the cooldown or needs arev host cooldown kimi --clear");
   } finally {
     rmSync(hub, { recursive: true, force: true });
     rmSync(bin, { recursive: true, force: true });

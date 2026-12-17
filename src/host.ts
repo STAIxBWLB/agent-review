@@ -362,9 +362,11 @@ export function setCooldown(cwd: string, host: string, entry: Omit<Cooldown, "ho
  */
 export function quotaExhausted(host: string, configHome: string | undefined): boolean {
   if (host !== "kimi" || configHome === undefined) return false;
+  // A listing that fails could hide a session, so the count below would be wrong: nothing is attributed then.
+  let unlisted = false;
   const directories = (path: string) => {
     try { return readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(path, entry.name)); }
-    catch { return []; }
+    catch { unlisted = true; return []; }
   };
   // Every component is checked as a real directory, so a link the reviewer leaves cannot point at another session.
   const real = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
@@ -373,7 +375,7 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
   // The home is fresh for this run, so it holds one session; with more, which one is the review is unknown, whatever
   // each log holds, and nothing is attributed.
   const candidates = directories(sessions).flatMap(directories);
-  if (candidates.length !== 1) return false;
+  if (unlisted || candidates.length !== 1) return false;
   for (const session of candidates) {
     const main = join(session, "agents", "main"), wire = join(main, "wire.jsonl");
     if (!real(join(session, "agents")) || !real(main)) continue;
@@ -538,8 +540,13 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const cooling = [...cooldowns.values()];
   // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
   // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
+  // A host named in --unavailable keeps that reason, but dropping it from the list would still meet its cooldown.
+  const listed = choice.considered.filter(item => item.skipped === "unavailable" && unavailable.has(item.host) && cooldowns.has(item.host))
+    .map(item => item.host);
   const wait = cooldownAdvice(choice.considered.filter(item => "until" in item)
-    .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" })));
+    .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" })))
+    + listed.map(host => `; ${host} is also under a quota cooldown, so dropped from --unavailable it waits out the cooldown`
+      + ` or needs arev host cooldown ${host} --clear`).join("");
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
   // A chosen host whose reporting prerequisite is missing would be refused by arev run, never replaced: exit 1 then.

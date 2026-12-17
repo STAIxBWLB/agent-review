@@ -2044,6 +2044,7 @@ test("a refusal with every rotation host present and cooled names waiting, not P
   rmSync(arev);
   const noArev = cli("run", "--pr", "7", "--implementer", "qwen", "--out", join(out, "no-arev"));
   expect(noArev.stderr).toContain("put the installed arev command on PATH outside this worktree and wait for the quota cooldown to end");
+  expect(noArev.stderr).toContain("arev host cooldown kimi --clear together with the installed arev command on PATH outside this worktree if kimi has an MCP flag");
   // Once Kimi's cooldown ends first, rotation takes Kimi, which can report without arev (#291).
   expect(cli("host", "cooldown", "kimi", "--until", "1h").status).toBe(0);
   const kimiFirst = cli("run", "--pr", "7", "--implementer", "qwen", "--out", join(out, "kimi-first"));

@@ -833,7 +833,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     // With every rotation host on PATH, only a cooldown emptied the choice, and PATH is not the step (issue #288).
     const cooledOnly = options.host === undefined && HOST_ORDER.every(id => executables.has(id));
     const cooled = choice.considered.filter(item => "until" in item)
-      .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") }));
+      // Kimi needs arev only if its CLI has an MCP flag, which is not probed while it cools.
+      .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "kimi" ? "if mcp flag" as const : id === "claude" || id === "codex") }));
     // Only the host back first decides whether arev is a step (issue #291).
     const back = cooledOnly ? firstBack(Number(options.pr ?? 0), options.implementer, rotation, HOST_ORDER, cooldowns) : undefined;
     throw new Refusal("No selected reviewer executable is available", (cooledOnly

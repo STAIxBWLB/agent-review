@@ -427,7 +427,7 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
  * The cooldown part of a refusal's next step. A host that also needs the arev command for its MCP report is named with
  * it, since clearing alone would not let that host run.
  */
-export function cooldownAdvice(hosts: readonly { host: string; needsArev: boolean }[], order: readonly string[],
+export function cooldownAdvice(hosts: readonly { host: string; needsArev: boolean | "if mcp flag" }[], order: readonly string[],
   cooldowns: ReadonlyMap<string, Cooldown>): string {
   const named = new Set(hosts.map(item => item.host));
   // A cooled host kept out for another reason (--unavailable, no executable, the implementer) keeps that reason, but once
@@ -435,7 +435,8 @@ export function cooldownAdvice(hosts: readonly { host: string; needsArev: boolea
   const others = order.filter(host => cooldowns.has(host) && !named.has(host)).map(host => `; ${host} is also under a quota`
     + ` cooldown until ${cooldowns.get(host)?.until}, so once available it waits that out or needs arev host cooldown ${host} --clear`);
   return (hosts.length === 0 ? "" : `, or end a cooldown early with ${hosts.map(({ host, needsArev }) => `arev host cooldown ${host} --clear`
-    + (needsArev ? " together with the installed arev command on PATH outside this worktree" : "")).join(" or ")}`) + others.join("");
+    + (needsArev === "if mcp flag" ? ` together with the installed arev command on PATH outside this worktree if ${host} has an MCP flag`
+      : needsArev ? " together with the installed arev command on PATH outside this worktree" : "")).join(" or ")}`) + others.join("");
 }
 
 /** A `--until` value: a duration such as 30m, 5h or 7d from now, or an ISO time with a zone. Undefined when neither. */
@@ -592,7 +593,8 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
   // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
   const cooled = choice.considered.filter(item => "until" in item)
-    .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" }));
+    .map(({ host }) => { const reporting = preview?.hosts[host]?.reporting;
+      return { host, needsArev: reporting === "missing arev for mcp" || (reporting?.includes("refused if kimi") ? "if mcp flag" as const : false) }; });
   const wait = cooldownAdvice(cooled, order, cooldowns);
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).

@@ -15,7 +15,10 @@ Use `asuite update arev` or `bun add -g @staix/agent-review@0.32.0`.
 `CORE_CONTRACT` moves from 3.1.0 to 3.2.0: the core adds `conductorSnapshot` and
 `applyConductorAction`. Every existing core call returns what 0.31.0 returned, and
 existing ledgers replay unchanged. A consumer that uses the new calls checks for
-contract minor 2 before importing them.
+contract minor 2 before importing them. Before a host writes delegated actions to
+a shared ledger, update every reader of that ledger, agent-hub's installed core
+included, to 0.32.0 or later: an older reader ignores which record a delegated
+disposition belongs to and can apply it to a replacement review of the same head.
 
 ## 0.31.0
 

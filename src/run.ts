@@ -830,10 +830,17 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   if (host === undefined || executable === undefined) {
     // Claude and Codex report through MCP, so a cooled one also needs arev; Kimi's need is known only after its probe.
     const arevMissing = hostExecutable("arev", pathEnv, path => !insideWorktree(root, path)) === undefined;
-    throw new Refusal("No selected reviewer executable is available", "put claude, codex or kimi on PATH, or select an available --host such as pi"
+    // With every rotation host on PATH, only a cooldown emptied the choice, and PATH is not the step (issue #288).
+    const cooledOnly = options.host === undefined && HOST_ORDER.every(id => executables.has(id));
+    const cooled = choice.considered.filter(item => "until" in item)
+      .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") }));
+    // Whichever cooled host rotation takes first, one that reports through MCP still needs arev, so arev comes first.
+    throw new Refusal("No selected reviewer executable is available", (cooledOnly
+      ? (cooled.some(item => item.needsArev) ? "put the installed arev command on PATH outside this worktree and " : "")
+        + "wait for the quota cooldown to end"
+      : "put claude, codex or kimi on PATH") + ", or select an available --host such as pi"
       // An explicit --host is not kept out by a cooldown, so only default rotation is told about one.
-      + (options.host !== undefined ? "" : cooldownAdvice(choice.considered.filter(item => "until" in item)
-        .map(({ host: id }) => ({ host: id, needsArev: arevMissing && (id === "claude" || id === "codex") })), HOST_ORDER, cooldowns)));
+      + (options.host !== undefined ? "" : cooldownAdvice(cooled, HOST_ORDER, cooldowns)));
   }
   const cooldown = options.host === undefined ? undefined : cooldowns.get(host);
   if (cooldown !== undefined) {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { HOST_ORDER, KNOWN_HOSTS, activeCooldowns, availableHosts, cooldownAdvice, cooldownUntil, hostConfigPath, chooseHost, modelOf, onPath,
   quotaExhausted, setCooldown } from "../src/host.ts";
 
@@ -735,6 +735,47 @@ test("a cooldown that blocks the same-family fallback is named with its end (#28
   } finally {
     rmSync(hub, { recursive: true, force: true });
     rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("a selection blocked only by cooldowns names waiting, not PATH (#288)", () => {
+  const hub = temp("arev-cooldown-only-hub-"), bin = temp("arev-cooldown-only-bin-");
+  try {
+    writeFileSync(join(bin, "kimi"), "#!/bin/sh\n", { mode: 0o755 });
+    const env = { AGENTHUB_HOME: hub, PATH: bin };
+    expect(run(env, "host", "cooldown", "kimi", "--until", "2h").code).toBe(0);
+    const json = run(env, "host", "--pr", "449", "--implementer", "codex", "--hosts", "kimi", "--json");
+    expect(json.code).toBe(1);
+    expect(JSON.parse(json.stdout).next)
+      .toBe("wait for the quota cooldown to end, or end a cooldown early with arev host cooldown kimi --clear, then run arev host again");
+    // A host that is missing as well still gets the PATH step first.
+    const missing = JSON.parse(run(env, "host", "--pr", "449", "--implementer", "qwen", "--hosts", "kimi,claude", "--json").stdout);
+    expect(missing.next).toStartWith("put one of kimi, claude on PATH");
+  } finally {
+    rmSync(hub, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("a link or a pipe at the cooldown path reads as no cooldown, without blocking (#288)", () => {
+  const hub = temp("arev-cooldown-read-"), saved = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = hub;
+  try {
+    const file = join(hub, "review", "host-cooldown.json"), outside = join(hub, "outside.json");
+    mkdirSync(dirname(file), { recursive: true });
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    writeFileSync(outside, JSON.stringify([{ host: "kimi", since: new Date().toISOString(), until, source: "manual" }]));
+    symlinkSync(outside, file);
+    expect(activeCooldowns().size).toBe(0);
+    rmSync(file);
+    expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
+    expect(activeCooldowns().size).toBe(0);
+    rmSync(file);
+    renameSync(outside, file);
+    expect([...activeCooldowns().keys()]).toEqual(["kimi"]);
+  } finally {
+    if (saved === undefined) delete process.env.AGENTHUB_HOME; else process.env.AGENTHUB_HOME = saved;
+    rmSync(hub, { recursive: true, force: true });
   }
 });
 

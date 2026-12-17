@@ -12,7 +12,7 @@
  *   and the script's `choices=ORDER` would have refused to name it.
  */
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, existsSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, existsSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -310,6 +310,9 @@ function writeCooldowns(cwd: string, path: string, entries: readonly Cooldown[])
   // Asked from cwd and from the file's own place too, so a run from outside a checkout cannot write into one.
   let existing = dirname(path);
   while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
+  // Resolved, so a linked home is checked where it really is, even when git cannot answer and only `.git` is looked for.
+  try { existing = realpathSync(existing); }
+  catch { throw new Refusal(`Cannot resolve where the host cooldown file ${shown(path)} lives`, `check that ${shown(existing)} can be read`); }
   for (const from of [cwd, existing]) refuseInsideWorktree(from, reviewHome(), [dirname(path)], "the host cooldown");
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
@@ -317,8 +320,10 @@ function writeCooldowns(cwd: string, path: string, entries: readonly Cooldown[])
     writeFileSync(temp, JSON.stringify(entries, null, 2) + "\n", { flag: "wx", mode: 0o600 });
     renameSync(temp, path);
   } catch {
+    try { rmSync(temp, { force: true }); } catch { /* the refusal below still names the place to repair */ }
     // The system error names the path unscreened; the refusal names it through shown().
-    throw new Refusal(`Cannot write the host cooldown file ${shown(path)}`, `check that ${shown(dirname(path))} is a writable directory`);
+    throw new Refusal(`Cannot write the host cooldown file ${shown(path)}`,
+      `check that ${shown(dirname(path))} is a writable directory and ${shown(path)} is a regular file or absent`);
   }
 }
 
@@ -361,6 +366,9 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
   const real = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
   const sessions = join(configHome, "sessions");
   if (!real(configHome) || !real(sessions)) return false;
+  // The home is fresh for this run, so it should hold one main session; with more, which is the review is unknown and
+  // nothing is attributed.
+  const verdicts: boolean[] = [];
   for (const session of directories(sessions).flatMap(directories)) {
     const main = join(session, "agents", "main"), wire = join(main, "wire.jsonl");
     if (!real(join(session, "agents")) || !real(main)) continue;
@@ -382,11 +390,11 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
       let event: { type?: unknown; reason?: unknown; error?: { name?: unknown } | null };
       try { event = JSON.parse(line); } catch { continue; }
       if (event?.type !== "turn.ended") continue;
-      if (event.reason === "failed" && event.error?.name === "APIProviderQuotaExhaustedError") return true;
+      verdicts.push(event.reason === "failed" && event.error?.name === "APIProviderQuotaExhaustedError");
       break;
     }
   }
-  return false;
+  return verdicts.length === 1 && verdicts[0] === true;
 }
 
 /** A `--until` value: a duration such as 30m, 5h or 7d from now, or an ISO time with a zone. Undefined when neither. */
@@ -517,7 +525,9 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const cooling = [...cooldowns.values()];
   // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
   // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
-  const skipped = choice.considered.filter(item => "until" in item).map(item => item.host);
+  // A previewed host that also lacks arev for its MCP report is not offered: clearing alone would not let it run.
+  const skipped = choice.considered.filter(item => "until" in item
+    && preview?.hosts[item.host]?.reporting !== "missing arev for mcp").map(item => item.host);
   const wait = skipped.length === 0 ? "" : `, or end a cooldown early with ${skipped.map(host => `arev host cooldown ${host} --clear`).join(" or ")}`;
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).

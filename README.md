@@ -581,9 +581,11 @@ When `arev run` fails after the reviewer process started, it prints
 `recording-error`, `cleanup-failure` or `unknown`. arev names only what it observed itself, so a
 reviewer's own login or quota text is `unknown` or `nonzero-exit`. The one
 exception is `quota-exhausted`, set only from a captured marker: for Kimi, the
-last turn in its session log under the temporary Kimi home ends with
-`APIProviderQuotaExhaustedError`. It also sets a 5-hour cooldown for that host
-(`arev host cooldown`), since Kimi names no reset time. Claude and Codex have
+last turn in its one session log under the temporary Kimi home ends with
+`APIProviderQuotaExhaustedError` (a home with more than one session attributes
+nothing). It also sets a 5-hour cooldown for that host (`arev host cooldown`),
+since Kimi names no reset time, and the next step is to wait or name another
+`--host`. Claude and Codex have
 no captured marker, so their quota failures stay `nonzero-exit`; mark them with
 `arev host cooldown`.
 `nonzero-exit` is a numeric exit code, and an exit by a signal arev did not

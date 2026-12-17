@@ -511,6 +511,13 @@ test("quotaExhausted reads only the last Kimi turn in a real session wire log (#
     // A failed turn for any other error is not a quota marker.
     writeFileSync(join(wire, "wire.jsonl"), event.replace("APIProviderQuotaExhaustedError", "APIConnectionError"));
     expect(quotaExhausted("kimi", home)).toBe(false);
+    // A second session in the same home makes the run ambiguous: nothing is attributed.
+    const other = join(home, "sessions", "wd_x", "session_z", "agents", "main");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "wire.jsonl"), event.replace("APIProviderQuotaExhaustedError", "APIConnectionError"));
+    writeFileSync(join(wire, "wire.jsonl"), event);
+    expect(quotaExhausted("kimi", home)).toBe(false);
+    rmSync(join(home, "sessions", "wd_x", "session_z"), { recursive: true });
     // Earlier traffic past the read limit cannot hide the last turn: only the tail is read.
     writeFileSync(join(wire, "wire.jsonl"), `{"type":"turn.begin","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` + event);
     expect(quotaExhausted("kimi", home)).toBe(true);
@@ -640,6 +647,21 @@ test("a cooldown is never written inside the current worktree (#286)", () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain("the host cooldown is never kept there");
     expect(existsSync(join(repo, "hub"))).toBe(false);
+    // A home linked into a checkout git cannot read is checked where it really is: only there is its `.git` found.
+    const broken = temp("arev-cooldown-broken-"), link = join(tmpdir(), `arev-cooldown-link-${process.pid}`);
+    writeFileSync(join(broken, ".git"), "gitdir: /nonexistent/gitdir\n");
+    mkdirSync(join(broken, "sub"));
+    symlinkSync(join(broken, "sub"), link);
+    try {
+      const linked = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "cooldown", "kimi", "--until", "2h"],
+        { cwd: tmpdir(), env: { ...process.env, AGENTHUB_HOME: link } });
+      expect(linked.exitCode).toBe(1);
+      expect(linked.stderr.toString()).toContain("so where the host cooldown lives cannot be checked");
+      expect(existsSync(join(broken, "sub", "review"))).toBe(false);
+    } finally {
+      rmSync(link, { force: true });
+      rmSync(broken, { recursive: true, force: true });
+    }
     // Run from outside the checkout, the file's own place is still checked.
     const outside = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "cooldown", "kimi", "--until", "2h"],
       { cwd: tmpdir(), env: { ...process.env, AGENTHUB_HOME: join(repo, "hub"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
@@ -665,6 +687,11 @@ test("a cooldown write fails closed in a checkout git cannot read, and its I/O e
     expect(blocked.code).toBe(1);
     expect(blocked.stderr).toContain("Cannot write the host cooldown file");
     expect(blocked.stderr).not.toContain("ENOTDIR");
+    // A directory where the file goes: the refusal, and no temporary file left behind.
+    rmSync(join(hub, "review"));
+    mkdirSync(join(hub, "review", "host-cooldown.json"), { recursive: true });
+    expect(run({ AGENTHUB_HOME: hub }, "host", "cooldown", "kimi", "--until", "2h").code).toBe(1);
+    expect(readdirSync(join(hub, "review"))).toEqual(["host-cooldown.json"]);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(hub, { recursive: true, force: true });

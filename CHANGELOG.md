@@ -4,8 +4,9 @@
 
 ## 0.33.0
 
-A host whose quota ran out is kept out of default rotation for a while, and a refusal
-that only a cooldown caused says to wait or clear it, not to fix PATH.
+When Kimi's quota runs out, Kimi is kept out of default rotation for a while; Claude
+and Codex are kept out only once marked with `arev host cooldown HOST --until DURATION`.
+A refusal that only a cooldown caused says to wait or clear it, not to fix PATH.
 
 - `arev run` names a new failure cause, `quota-exhausted`, when Kimi's session log shows its quota ran out, and keeps that host out of default rotation for 5 hours. `arev host cooldown HOST --until TIME|DURATION` and `--clear` set or end a cooldown by hand, `arev host` skips a host under cooldown as `cooldown` and `--json` lists active ones as `cooldowns`. An explicit `--host` still runs it with a warning, and a valid report clears it. `CORE_CONTRACT` stays 3.2.0 (#286).
 - When only a quota cooldown leaves `arev host` or `arev run` with no host, the next step says to wait for it or clear it, not to fix PATH. The cooldown file is opened without following a link or waiting on a pipe, and its type and size are checked on the open file (#288).

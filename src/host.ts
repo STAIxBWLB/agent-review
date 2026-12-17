@@ -216,7 +216,7 @@ function readSmallFile(path: string, max: number): Buffer | undefined {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > max) return undefined;
-    // One byte past the cap, so a file that grew after fstat is caught too.
+    // Reads at most one byte past the cap, so a file that grew after fstat is caught and discarded whole.
     const buffer = Buffer.alloc(max + 1);
     let bytes = 0;
     while (bytes < buffer.length) {
@@ -567,8 +567,9 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
   const cooling = [...cooldowns.values()];
   // A host kept out by its quota cooldown comes back on its own at `until`; a person may end it early. Only a host this
   // selection would otherwise take is named, so the advice never lifts an exclusion that would not help.
-  const wait = cooldownAdvice(choice.considered.filter(item => "until" in item)
-    .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" })), order, cooldowns);
+  const cooled = choice.considered.filter(item => "until" in item)
+    .map(({ host }) => ({ host, needsArev: preview?.hosts[host]?.reporting === "missing arev for mcp" }));
+  const wait = cooldownAdvice(cooled, order, cooldowns);
   // One instruction, two surfaces: `--json` carries it as `next` and the text branch prints it, so an agent reading the
   // JSON learns the same step as a person reading the lines (issue #32).
   // A chosen host whose reporting prerequisite is missing would be refused by arev run, never replaced: exit 1 then.
@@ -580,7 +581,9 @@ export function hostCommand(cwd: string, args: readonly string[]): number {
     ? `put the installed arev command on PATH outside this worktree: arev run would refuse ${choice.host}, never switch hosts`
     : choice.host === undefined
     ? cooledOnly
-      ? `wait for the quota cooldown to end${wait}, then run ${again} again`
+      // A cooled host that reports through MCP would still be refused once its cooldown ends, so arev comes first.
+      ? (cooled.length > 0 && cooled.every(item => item.needsArev) ? "put the installed arev command on PATH outside this worktree and " : "")
+        + `wait for the quota cooldown to end${wait}, then run ${again} again`
       : preview === undefined
       ? `put one of ${order.join(", ")} on PATH and drop it from --unavailable${wait}, then run ${again} again`
       : `put one of ${order.join(", ")} and arev on PATH outside this worktree and drop it from --unavailable${wait}, then run ${again} again`

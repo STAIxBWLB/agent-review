@@ -2030,14 +2030,27 @@ test("a refusal with no rotation host on PATH still names a cooldown waiting for
 });
 
 test("a refusal with every rotation host present and cooled names waiting, not PATH (#288)", () => {
-  const { cli, out, bin, starts } = reviewer("json");
-  for (const host of ["claude", "kimi"]) writeFileSync(join(bin, host), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const { cli, out, bin, sandbox, starts } = reviewer("json");
+  // The added hosts mark any start, since the fixture counts only its own codex.
+  const started = join(sandbox, "other-host-started");
+  for (const host of ["claude", "kimi"]) writeFileSync(join(bin, host), `#!/bin/sh\necho ${host} >> ${JSON.stringify(started)}\nexit 1\n`, { mode: 0o755 });
   for (const host of ["claude", "codex", "kimi"]) expect(cli("host", "cooldown", host, "--until", "2h").status).toBe(0);
   const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("wait for the quota cooldown to end, or select an available --host such as pi");
   expect(result.stderr).not.toContain("on PATH");
   expect(result.stderr).toContain("arev host cooldown codex --clear");
+  expect(starts()).toBe(0);
+  expect(existsSync(started)).toBe(false);
+});
+
+test("arev host --worktree puts arev first when the cooled host would still need it (#288)", () => {
+  const { cli, arev, starts } = reviewer("json");
+  expect(cli("host", "cooldown", "codex", "--until", "2h").status).toBe(0);
+  rmSync(arev);
+  const preview = cli("host", "--pr", "7", "--implementer", "qwen", "--hosts", "codex", "--worktree", "--json");
+  expect(preview.status).toBe(1);
+  expect(JSON.parse(preview.stdout).next).toStartWith("put the installed arev command on PATH outside this worktree and wait for the quota cooldown to end");
   expect(starts()).toBe(0);
 });
 

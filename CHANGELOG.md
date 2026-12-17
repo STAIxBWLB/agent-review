@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+## 0.32.0
+
+A trusted host can record one decision or disposition its conductor was directly
+instructed to make, attributed to the agent that ran it.
+
 - Core 3.2.0 adds `conductorSnapshot` and `applyConductorAction` for one host-verified decision or disposition. `arev show` identifies the executing peer and instruction. Identical retries return the existing event (#283).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.32.0`.
+`CORE_CONTRACT` moves from 3.1.0 to 3.2.0: the core adds `conductorSnapshot` and
+`applyConductorAction`. Every existing core call returns what 0.31.0 returned, and
+existing ledgers replay unchanged. A consumer that uses the new calls checks for
+contract minor 2 before importing them.
 
 ## 0.31.0
 

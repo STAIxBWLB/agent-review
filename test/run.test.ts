@@ -2067,6 +2067,7 @@ test("arev host --worktree puts arev first when the host back first would still 
   expect(cli("host", "cooldown", "kimi", "--until", "3h").status).toBe(0);
   const mixed = () => JSON.parse(cli("host", "--pr", "7", "--implementer", "qwen", "--hosts", "codex,kimi", "--worktree", "--json").stdout);
   expect(mixed().next).toStartWith("put the installed arev command on PATH outside this worktree and wait");
+  expect(mixed().next).toContain("arev host cooldown kimi --clear together with the installed arev command on PATH outside this worktree if kimi has an MCP flag");
   expect(cli("host", "cooldown", "kimi", "--until", "1h").status).toBe(0);
   expect(mixed().next).toStartWith("wait for the quota cooldown to end (kimi then needs the installed arev command on PATH outside this worktree if it has an MCP flag)");
   // An earlier Kimi cooldown outside --hosts changes nothing for a Codex-only preview.

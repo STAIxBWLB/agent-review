@@ -789,13 +789,17 @@ export async function runCommand(cwd: string, args: readonly string[]): Promise<
  * Keep a host whose quota ran out off default rotation (#286). No retry and no other host: the cooldown only keeps
  * rotation away until it resets, and a later cooldown already set, such as a person's --until 7d, stays.
  */
-function holdQuota(root: string, host: string): void {
+function holdQuota(root: string, host: string): string | undefined {
   const now = Date.now(), until = new Date(now + DEFAULT_COOLDOWN_MS).toISOString();
   try {
-    const effective = setCooldown(root, host, { since: new Date(now).toISOString(), until, source: "observed" }, now);
-    console.error(`arev run: ${host} quota exhausted; out of default rotation until ${effective?.until ?? until}`);
-  } catch {
-    console.error(`arev run: warning: ${host} quota exhausted, but its cooldown could not be written`);
+    const effective = setCooldown(root, host, { since: new Date(now).toISOString(), until, source: "observed" }, now)?.until ?? until;
+    console.error(`arev run: ${host} quota exhausted; out of default rotation until ${effective}`);
+    return effective;
+  } catch (error) {
+    // A Refusal's text is already screened; any other error is named by nothing but this fixed line.
+    const repair = error instanceof Refusal ? ` (${error.message}; ${error.next}, or run arev host cooldown ${host} --until 5h)` : "";
+    console.error(`arev run: warning: ${host} quota exhausted, but its cooldown could not be written${repair}`);
+    return undefined;
   }
 }
 
@@ -908,6 +912,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   let piEvents: string | undefined;
   let streamRefusal: Refusal | undefined;
   let quota = false;
+  // The cooldown end when the quota marker was seen and saved, "" when the save failed.
+  let quotaUntil: string | undefined;
   const retained = () => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
@@ -952,7 +958,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // removed, and saved at once, so a cleanup or output refusal after this still keeps default rotation off the host.
       // Only the reviewer's own numeric nonzero exit counts, as for nonzero-exit below.
       quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome);
-      if (quota) holdQuota(root, host);
+      if (quota) quotaUntil = holdQuota(root, host) ?? "";
     } finally {
       try {
         try { screening = screenReviewerFiles(out); }
@@ -1046,6 +1052,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     if (outcome.reason !== undefined || outcome.code !== 0) {
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
       observed.cause = typeof outcome.code !== "number" ? "unknown" : quota ? "quota-exhausted" : "nonzero-exit";
+      // There is no report to correct: the host had no quota left, so the next step is time or another host.
+      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or rerun arev run with --host naming another reviewer and a fresh --out directory`;
       throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {

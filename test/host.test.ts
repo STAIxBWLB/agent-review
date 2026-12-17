@@ -484,7 +484,7 @@ test("cooldownUntil takes a future duration or an ISO time and nothing else (#28
   expect(cooldownUntil("2026-12-24T18:00+09:00", now)).toBe(Date.parse("2026-12-24T09:00:00Z"));
   // A real calendar day with a zone, nothing Date.parse would roll over or read loosely.
   for (const bad of ["0h", "5", "h", "-1h", "5w", "1.5h", "tomorrow", "1734000000", "2026-13-45", "2027-02-31T09:00:00Z",
-    "2026-12-24", "2026-12-24T09:00:00", "2026-12-24T09:00:00Z (note)"]) {
+    "2026-12-24", "2026-12-24T09:00:00", "2026-12-24T09:00:00Z (note)", "9999-12-31T23:59:59-05:00"]) {
     expect(cooldownUntil(bad, now)).toBeUndefined();
   }
 });
@@ -503,6 +503,11 @@ test("quotaExhausted reads only the last Kimi turn in a real session wire log (#
     expect(quotaExhausted("kimi", undefined)).toBe(false);
     writeFileSync(join(wire, "wire.jsonl"), event + '{"type":"turn.ended","reason":"completed"}\n');
     expect(quotaExhausted("kimi", home)).toBe(false);
+    // Key order and spacing do not matter: the parsed record decides, in either direction.
+    writeFileSync(join(wire, "wire.jsonl"), event + '{"agentId":"main", "type": "turn.ended","reason":"completed"}\n');
+    expect(quotaExhausted("kimi", home)).toBe(false);
+    writeFileSync(join(wire, "wire.jsonl"), event.replace('{"type":"turn.ended"', '{ "type": "turn.ended"'));
+    expect(quotaExhausted("kimi", home)).toBe(true);
     // A failed turn for any other error is not a quota marker.
     writeFileSync(join(wire, "wire.jsonl"), event.replace("APIProviderQuotaExhaustedError", "APIConnectionError"));
     expect(quotaExhausted("kimi", home)).toBe(false);
@@ -602,7 +607,8 @@ test("arev host cooldown refuses an unknown host, a past time and a missing or d
   try {
     const env = { AGENTHUB_HOME: hub };
     for (const args of [["qwen", "--until", "2h"], ["kimi", "--until", "2020-01-01T00:00:00Z"], ["kimi", "--until", "soon"],
-      ["kimi"], ["kimi", "--until", "2h", "--clear"], ["--until", "2h"], ["kimi", "codex", "--clear"]]) {
+      ["kimi"], ["kimi", "--until", "2h", "--clear"], ["--until", "2h"], ["kimi", "codex", "--clear"],
+      ["kimi", "--until", "7d", "--until", "30m"], ["kimi", "--clear", "--clear"]]) {
       const result = run(env, "host", "cooldown", ...args);
       expect(result.code, args.join(" ")).toBe(2);
       expect(result.stdout).toBe("");
@@ -633,6 +639,12 @@ test("a cooldown is never written inside the current worktree (#286)", () => {
       { cwd: repo, env: { ...process.env, AGENTHUB_HOME: join(repo, "hub"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain("the host cooldown is never kept there");
+    expect(existsSync(join(repo, "hub"))).toBe(false);
+    // Run from outside the checkout, the file's own place is still checked.
+    const outside = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../bin/arev.js"), "host", "cooldown", "kimi", "--until", "2h"],
+      { cwd: tmpdir(), env: { ...process.env, AGENTHUB_HOME: join(repo, "hub"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+    expect(outside.exitCode).toBe(1);
+    expect(outside.stderr.toString()).toContain("the host cooldown is never kept there");
     expect(existsSync(join(repo, "hub"))).toBe(false);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });

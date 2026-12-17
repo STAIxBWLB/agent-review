@@ -12,7 +12,7 @@
  *   and the script's `choices=ORDER` would have refused to name it.
  */
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, existsSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -307,7 +307,10 @@ function readCooldowns(path: string): Cooldown[] {
  */
 function writeCooldowns(cwd: string, path: string, entries: readonly Cooldown[]): void {
   // The directory, not the file: a final link to an outside file would pass while rename replaces the link in place.
-  refuseInsideWorktree(cwd, reviewHome(), [dirname(path)], "the host cooldown");
+  // Asked from cwd and from the file's own place too, so a run from outside a checkout cannot write into one.
+  let existing = dirname(path);
+  while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
+  for (const from of [cwd, existing]) refuseInsideWorktree(from, reviewHome(), [dirname(path)], "the host cooldown");
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -373,12 +376,15 @@ export function quotaExhausted(host: string, configHome: string | undefined): bo
         text = buffer.toString("utf8");
       } finally { closeSync(fd); }
     } catch { continue; }
-    const ended = text.split("\n").filter(line => line.startsWith('{"type":"turn.ended"')).at(-1);
-    if (ended === undefined) continue;
-    try {
-      const event = JSON.parse(ended) as { reason?: unknown; error?: { name?: unknown } | null };
+    // The last whole turn.ended record decides, whatever its key order or spacing; a cut line is no record.
+    for (const line of text.split("\n").reverse()) {
+      if (!line.includes("turn.ended")) continue;
+      let event: { type?: unknown; reason?: unknown; error?: { name?: unknown } | null };
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event?.type !== "turn.ended") continue;
       if (event.reason === "failed" && event.error?.name === "APIProviderQuotaExhaustedError") return true;
-    } catch { /* a cut line is no marker */ }
+      break;
+    }
   }
   return false;
 }
@@ -393,7 +399,9 @@ export function cooldownUntil(value: string, now = Date.now()): number | undefin
   const [year, month, day] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
   const calendar = new Date(Date.UTC(year, month - 1, day));
   const time = Date.parse(value);
-  return Number.isNaN(time) || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day ? undefined : time;
+  // The stored form is a four-digit-year toISOString, so a zone that carries the time past 9999 is refused here.
+  return Number.isNaN(time) || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day
+    || new Date(time).getUTCFullYear() > 9999 ? undefined : time;
 }
 
 /** `arev host cooldown HOST (--until TIME|DURATION | --clear)`: a person's mark, for a host with no captured marker. */
@@ -401,12 +409,15 @@ function cooldownCommand(cwd: string, args: readonly string[]): number {
   const usage = "Run arev host cooldown HOST --until TIME|DURATION, or arev host cooldown HOST --clear.";
   let parsed;
   try {
-    parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true,
+    parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true, tokens: true,
       options: { until: { type: "string" }, clear: { type: "boolean" } } });
   } catch {
     throw new PacketUsageError(usage);
   }
-  const { values, positionals } = parsed;
+  const { values, positionals, tokens } = parsed;
+  // parseArgs keeps the last of a repeated option; a second --until or --clear is a usage error, not a silent override.
+  const names = tokens.filter(token => token.kind === "option").map(token => token.name);
+  if (new Set(names).size !== names.length) throw new PacketUsageError(usage);
   const host = positionals[0];
   if (positionals.length !== 1 || host === undefined || (values.until === undefined) === (values.clear !== true)) throw new PacketUsageError(usage);
   if (!KNOWN_HOSTS.includes(host)) throw new PacketUsageError(`arev does not know the host ${echoIdentity(host)}: cooldown takes ${KNOWN_HOSTS.join(", ")}.`);

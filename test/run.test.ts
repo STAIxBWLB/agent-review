@@ -1829,6 +1829,9 @@ test("a Kimi run whose session log shows its quota ran out fails as quota-exhaus
   expect(result.status).toBe(1);
   expect(causeOf(result.stderr)).toBe("quota-exhausted");
   expect(result.stderr).toContain("arev run: kimi quota exhausted; out of default rotation until ");
+  // There is no report to correct, so the next step is time or another host.
+  expect(result.stderr).toMatch(/→ wait until \S+, or rerun arev run with --host naming another reviewer/);
+  expect(result.stderr).not.toContain("arev import");
   // No retry and no other host (#241): one start, nothing recorded.
   expect(starts()).toBe(1);
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);

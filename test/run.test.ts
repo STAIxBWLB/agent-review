@@ -2,9 +2,10 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { createReviewerParent, listCheckouts, type RetainedCheckout } from "../src/checkouts.ts";
 import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
@@ -30,7 +31,9 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "dirty-marker" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+type RetentionMode = "dirty" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary";
+
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -218,6 +221,14 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         process.env.AREV_FIXTURE_CHECKOUT_ENV || !readFileSync(checkout + "/bunfig.toml", "utf8").includes("Reviewed configuration")) process.exit(18);
     const packet = JSON.parse(readFileSync(out + "/packet.json", "utf8"));
     if (process.env.OPENAI_API_KEY) process.exit(9);
+    if (mode === "key-boundary") {
+      const input = JSON.stringify([process.argv, process.env]);
+      const seed = Buffer.from("AREV-KEY".repeat(4));
+      for (const encoding of ["utf8", "hex", "base64"]) {
+        if (input.includes(seed.toString(encoding).slice(0, 24))) process.exit(23);
+      }
+      writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
+    }
     // The reviewer's whole environment, as this process received it, so the test can read what was neutralized.
     writeFileSync(${JSON.stringify(envFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => key.startsWith("GIT_") || key === "AGENTHUB_HOME").sort())));
@@ -271,6 +282,32 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     if (mode === "timeout") { await Bun.sleep(60_000); process.exit(1); }
     if (mode === "dirty" || mode === "dirty-marker") writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
     if (mode === "dirty-marker") writeFileSync(checkout + "/../arev-retained.json", "existing file");
+    if (mode.startsWith("planted-") || mode === "blocked-receipts") {
+      const { basename, dirname, join } = await import("node:path");
+      const parent = dirname(checkout);
+      writeFileSync(join(checkout, "changed-by-reviewer.txt"), "fixture edit");
+      const repository = ${JSON.stringify(realpathSync(repo.dir))};
+      const marker = JSON.stringify({ v: 1, repository, gitDir: join(repository, ".git"),
+        head: packet.subject.head, at: "2025-01-02T03:04:05.000Z" });
+      if (mode === "planted-marker" || mode === "planted-both") writeFileSync(join(parent, "arev-retained.json"), marker);
+      const project = dirname(dirname(parent));
+      const receipts = join(project, "retention-receipts");
+      if (mode === "blocked-receipts") symlinkSync(${JSON.stringify(memoryHome)}, receipts);
+      if (mode === "planted-receipt" || mode === "planted-both") {
+        const { createHash, generateKeyPairSync, sign } = await import("node:crypto");
+        const digest = input => createHash("sha256").update(input).digest("hex");
+        const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+        const stat = statSync(parent, { bigint: true });
+        const body = { v: 1, status: "verified", project: digest(project), parent: basename(parent),
+          device: String(stat.dev), inode: String(stat.ino), markerSha256: digest(marker),
+          key: publicKey.export({ type: "spki", format: "der" }).toString("hex") };
+        const signature = sign(null, Buffer.from(JSON.stringify(body)), privateKey).toString("hex");
+        mkdirSync(receipts, { mode: 0o700 });
+        const forged = JSON.stringify({ ...body, signature }) + "\\n";
+        writeFileSync(join(receipts, basename(parent) + "." + "0".repeat(32) + ".json"), forged);
+        writeFileSync(join(out, "planted.json"), forged);
+      }
+    }
     if (mode === "secret") {
       const canary = "ghp_" + "a".repeat(36);
       process.stdout.write(canary.slice(0, 10));
@@ -560,7 +597,7 @@ esac
 });
 
 // The fixture owns both roots, including when the fake host leaves a checkout behind.
-function retainedRun(mode: "dirty" | "dirty-marker" = "dirty") {
+function retainedRun(mode: RetentionMode = "dirty") {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "arev-checkouts-test-")));
   scratch.push(base);
   // A temporary root can have an aliased ancestor, as on macOS.
@@ -584,7 +621,9 @@ function retainedRun(mode: "dirty" | "dirty-marker" = "dirty") {
   expect(result.stderr).toContain(checkout);
   expect(readdirSync(temp).filter(name => name.startsWith("arev-review-worktree-"))).toEqual([]);
   const marker = join(parent, "arev-retained.json");
-  const snapshot = () => [registered(), checkoutTree(dirname(parent)), checkoutTree(temp), checkoutTree(join(run.dir, ".git", "worktrees"))];
+  const receipts = join(dirname(dirname(parent)), "retention-receipts");
+  const snapshot = () => [registered(), checkoutTree(dirname(parent)), checkoutTree(temp), checkoutTree(join(run.dir, ".git", "worktrees")),
+    existsSync(receipts) ? checkoutTree(receipts) : null];
   const list = () => {
     const before = snapshot();
     const listed = run.cli("checkouts", "list", "--json");
@@ -592,7 +631,7 @@ function retainedRun(mode: "dirty" | "dirty-marker" = "dirty") {
     expect(snapshot()).toEqual(before);
     return JSON.parse(listed.stdout).checkouts as RetainedCheckout[];
   };
-  return { ...run, temp, checkout, parent, marker, registered, snapshot, list };
+  return { ...run, temp, checkout, parent, marker, receipts, registered, snapshot, list };
 }
 
 // Compare the synthetic files themselves, including the Git index and both worktree links, without following links.
@@ -608,16 +647,17 @@ test("checkouts list reports the retained head and marker age without touching t
   const marker = JSON.parse(readFileSync(f.marker, "utf8"));
   expect(marker).toMatchObject({ v: 1, repository: realpathSync(f.dir), gitDir: join(realpathSync(f.dir), ".git"), head: f.head });
   expect(Date.parse(marker.at)).toBeLessThanOrEqual(Date.now());
-  // Make retention time distinct from every file timestamp.
-  marker.at = new Date(Date.now() - 3_600_000).toISOString();
-  writeFileSync(f.marker, JSON.stringify(marker));
+  // Advance the clock without invalidating the signed marker.
+  const later = inReviewSession({ cwd: f.dir, env: { ...process.env, AGENTHUB_HOME: f.home } },
+    () => listCheckouts(f.dir, Date.parse(marker.at) + 3_600_000).checkouts.find(item => item.path === f.parent));
+  expect(later?.ageMs).toBe(3_600_000);
   const listed = f.list();
   expect(listed).toMatchObject([{ location: "retained", path: f.parent, checkout: f.checkout, repository: marker.repository, head: f.head, state: "changed" }]);
-  expect(listed[0]!.ageMs).toBeGreaterThanOrEqual(3_600_000);
+  expect(listed[0]!.ageMs).toBeGreaterThanOrEqual(0);
   const before = f.snapshot();
   const text = f.cli("checkouts", "list");
   expect(text.status, text.stderr).toBe(0);
-  for (const field of [f.checkout, "changed", "1h", f.head.slice(0, 12), marker.repository]) expect(text.stdout).toContain(field);
+  for (const field of [f.checkout, "changed", "0m", f.head.slice(0, 12), marker.repository]) expect(text.stdout).toContain(field);
   expect(f.cli("checkouts", "remove", "--all").status).toBe(2);
   expect(f.cli("checkouts", "list", "--changed", f.parent).status).toBe(2);
   expect(f.snapshot()).toEqual(before);
@@ -631,12 +671,163 @@ test("checkouts list reports the retained head and marker age without touching t
   expect(f.registered()).toContain("prunable");
 });
 
+const unknownRetention = { state: "unknown", repository: null, head: null, ageMs: null };
+
+test("#301 the signing key stays out of reviewer argv, environment, files and diagnostics", () => {
+  const f = reviewer("key-boundary");
+  const diag = privateDir(f.sandbox);
+  // Substitute a recognizable synthetic Ed25519 seed in a separate runner process only.
+  const setup = `
+    import { mock } from "bun:test";
+    import crypto from "node:crypto";
+    const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from("AREV-KEY".repeat(4))]);
+    const privateKey = crypto.createPrivateKey({ key: der, type: "pkcs8", format: "der" });
+    const publicKey = crypto.createPublicKey(privateKey);
+    mock.module("node:crypto", () => ({ ...crypto, generateKeyPairSync: () => ({ privateKey, publicKey }) }));
+    const { main } = await import(${JSON.stringify(new URL("../src/cli.ts", import.meta.url).href)});
+    process.exitCode = await main(["run", "--host", "codex", "--implementer", "qwen",
+      "--out", ${JSON.stringify(f.out)}, "--diagnostic", ${JSON.stringify(diag)}]);
+  `;
+  const result = spawnSync(process.execPath, ["--no-env-file", "-e", setup], { cwd: f.dir, encoding: "utf8",
+    env: { HOME: f.userHome, PATH: f.bin + ":/usr/bin:/bin", AGENTHUB_HOME: f.home, TMPDIR: f.sandbox,
+      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir } });
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain("failure cause: changed-checkout");
+  expect(resultOf(diag)).toMatchObject([{ outcome: "changed-checkout", recorded: false }]);
+  const seed = Buffer.from("AREV-KEY".repeat(4));
+  const key = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
+  const der = createPublicKey(createPrivateKey({ key, type: "pkcs8", format: "der" })).export({ type: "spki", format: "der" });
+  const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
+  expect(basename(parent)).toBe("arev-review-worktree-" + createHash("sha256").update(der).digest("hex"));
+  const scan = (file: string): void => {
+    const stat = lstatSync(file);
+    if (stat.isDirectory()) for (const name of readdirSync(file)) scan(join(file, name));
+    if (stat.isFile()) check(readFileSync(file));
+  };
+  const check = (bytes: Buffer) => {
+    for (const encoding of ["utf8", "hex", "base64"] as const) expect(bytes.includes(seed.toString(encoding).slice(0, 24))).toBe(false);
+  };
+  check(Buffer.from(result.stdout + result.stderr));
+  for (const directory of [f.home, f.sandbox, f.dir]) scan(directory);
+});
+
+test("#301 a well-formed marker planted by the fake reviewer cannot establish an unchanged checkout", () => {
+  const f = retainedRun("planted-marker");
+  const marker = { v: 1, repository: realpathSync(f.dir), gitDir: join(realpathSync(f.dir), ".git"),
+    head: f.head, at: "2025-01-02T03:04:05.000Z" };
+  expect(readFileSync(f.marker, "utf8")).toBe(JSON.stringify(marker));
+  expect(readFileSync(join(f.checkout, "changed-by-reviewer.txt"), "utf8")).toBe("fixture edit");
+  expect(f.registered()).toContain(f.checkout);
+  // A clean status would now agree with every field of the reviewer's own marker.
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const queried = join(f.sandbox, "queried-checkout");
+  const git = join(f.bin, "git");
+  const realGit = readlinkSync(git);
+  rmSync(git);
+  writeFileSync(git, `#!/bin/sh
+for arg do
+  if [ "$arg" = ${JSON.stringify(f.checkout)} ]; then touch ${JSON.stringify(queried)}; fi
+done
+exec ${JSON.stringify(realGit)} "$@"
+`, { mode: 0o755 });
+  expect(f.list()).toMatchObject([unknownRetention]);
+  const result = f.cli("checkouts", "list");
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("unknown  unknown  unknown  unknown");
+  expect(result.stdout).not.toContain(f.head.slice(0, 12));
+  expect(result.stdout).not.toContain(marker.repository);
+  expect(readFileSync(f.marker, "utf8")).toBe(JSON.stringify(marker));
+  expect(existsSync(queried)).toBe(false);
+});
+
 test("a marker write failure preserves the void review, checkout and existing file (#296)", () => {
   const f = retainedRun("dirty-marker");
   expect(readLedger(f.dir, { home: f.home }).some(event => event.type === "record")).toBe(false);
   expect(readFileSync(f.marker, "utf8")).toBe("existing file");
   expect(readFileSync(join(f.checkout, "changed-by-reviewer.txt"), "utf8")).toBe("fixture edit");
   expect(f.list()).toMatchObject([{ checkout: f.checkout, state: "unknown", head: null, ageMs: null }]);
+});
+
+test.each(["planted-receipt", "planted-both"] as const)("#301 %s keeps the existing evidence and never endorses it", mode => {
+  const f = retainedRun(mode);
+  const files = readdirSync(f.receipts);
+  expect(files).toHaveLength(2);
+  const planted = basename(f.parent) + "." + "0".repeat(32) + ".json";
+  expect(readFileSync(join(f.receipts, planted))).toEqual(readFileSync(join(f.out, "planted.json")));
+  const negative = join(f.receipts, files.find(name => name !== planted)!);
+  expect(JSON.parse(readFileSync(negative, "utf8"))).toEqual({ v: 1, status: "unverified" });
+  expect(f.list()).toMatchObject([unknownRetention]);
+  expect(existsSync(f.marker)).toBe(mode === "planted-both");
+  if (mode === "planted-both") {
+    // Even without the runner's negative receipt the reviewer's own signing key cannot verify this parent.
+    rmSync(negative);
+    rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+    expect(f.list()).toMatchObject([unknownRetention]);
+  }
+});
+
+test("#301 a blocked receipt directory preserves the void review and never writes through a symlink", () => {
+  const f = retainedRun("blocked-receipts");
+  expect(readlinkSync(f.receipts)).toBe(f.memoryHome);
+  expect(readdirSync(f.memoryHome)).toEqual([]);
+  expect(readFileSync(join(f.checkout, "changed-by-reviewer.txt"), "utf8")).toBe("fixture edit");
+  expect(f.list()).toMatchObject([unknownRetention]);
+  expect(f.registered()).toContain(f.checkout);
+});
+
+test("#301 exact marker bytes and a single intact receipt must agree with the original parent", () => {
+  const f = retainedRun();
+  const receipt = join(f.receipts, readdirSync(f.receipts)[0]!);
+  expect(statSync(f.receipts).mode & 0o777).toBe(0o700);
+  expect(statSync(receipt).mode & 0o777).toBe(0o600);
+  const proof = readFileSync(receipt);
+  const marker = readFileSync(f.marker);
+  appendFileSync(f.marker, " ");
+  expect(f.list()).toMatchObject([unknownRetention]);
+  writeFileSync(f.marker, marker);
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(proof.toString()), signature: "0".repeat(128) }) + "\n");
+  expect(f.list()).toMatchObject([unknownRetention]);
+  writeFileSync(receipt, proof);
+  const duplicate = join(f.receipts, basename(f.parent) + ".bad");
+  writeFileSync(duplicate, proof);
+  expect(f.list()).toMatchObject([unknownRetention]);
+  rmSync(duplicate);
+  expect(f.list()).toMatchObject([{ state: "changed", head: f.head }]);
+  // Replaying the identical files at the same path on a different inode cannot restore a positive row.
+  renameSync(f.parent, f.parent + "-backup");
+  mkdirSync(f.parent, { mode: 0o700 });
+  writeFileSync(f.marker, marker);
+  expect(f.list()).toMatchObject([unknownRetention]);
+});
+
+test("#301 missing, oversized or symlinked receipts and symlinked receipt directories are unverified", () => {
+  const f = retainedRun();
+  const receipt = join(f.receipts, readdirSync(f.receipts)[0]!);
+  const saved = join(f.sandbox, "saved-receipt");
+  renameSync(receipt, saved);
+  expect(f.list()).toMatchObject([unknownRetention]);
+  symlinkSync(saved, receipt);
+  expect(f.list()).toMatchObject([unknownRetention]);
+  rmSync(receipt);
+  writeFileSync(receipt, Buffer.alloc(16_385));
+  expect(f.list()).toMatchObject([unknownRetention]);
+  renameSync(saved, receipt);
+  renameSync(f.receipts, f.receipts + "-saved");
+  symlinkSync(f.receipts + "-saved", f.receipts);
+  expect(f.list()).toMatchObject([unknownRetention]);
+});
+
+test("#301 moving the parent and receipt together to another project invalidates the receipt", () => {
+  const f = retainedRun();
+  const original = dirname(f.receipts);
+  f.git("remote", "set-url", "origin", "https://github.com/owner/another.git");
+  const other = dirname(retainedRoot(f));
+  renameSync(original, other);
+  const before = checkoutTree(other);
+  const result = f.cli("checkouts", "list", "--json");
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).checkouts).toMatchObject([unknownRetention]);
+  expect(checkoutTree(other)).toEqual(before);
 });
 
 test("checkouts list ignores backups and never follows a checkout, marker, Git link or parent symlink (#296)", () => {
@@ -665,6 +856,22 @@ test("checkouts list ignores backups and never follows a checkout, marker, Git l
   expect(f.list()).toMatchObject(unknown);
 });
 
+test("#301 a symlink introduced above a verified Git directory cannot produce unchanged", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const saved = join(f.sandbox, "saved-repo");
+  renameSync(f.dir, saved);
+  try {
+    symlinkSync(saved, f.dir);
+    const result = f.cli("checkouts", "list", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).checkouts).toMatchObject([{ state: "changed", head: f.head }]);
+  } finally {
+    if (existsSync(f.dir)) rmSync(f.dir);
+    renameSync(saved, f.dir);
+  }
+});
+
 test("checkouts list disables Git filter commands and treats a failed status as changed (#296)", () => {
   const f = retainedRun();
   rmSync(join(f.checkout, "changed-by-reviewer.txt"));
@@ -682,15 +889,32 @@ test("checkouts list disables Git filter commands and treats a failed status as 
   expect(f.list()).toMatchObject([{ state: "changed" }]);
 });
 
-test("checkouts list screens output and refuses an unreadable temporary root (#296)", () => {
+test("#301 a wholly fabricated parent with its own key can verify, but paths are still screened (#296)", () => {
   const f = retainedRun();
   const secret = "ghp_" + "a".repeat(36);
   const marker = JSON.parse(readFileSync(f.marker, "utf8"));
-  writeFileSync(f.marker, JSON.stringify({ ...marker, repository: join(f.dir, secret) }));
-  expect(f.list()).toMatchObject([{ repository: "<withheld>" }]);
+  const digest = (input: string | Buffer) => createHash("sha256").update(input).digest("hex");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const der = publicKey.export({ type: "spki", format: "der" });
+  const parent = "arev-review-worktree-" + digest(der);
+  const directory = join(dirname(f.parent), parent);
+  mkdirSync(directory, { mode: 0o700 });
+  const stat = lstatSync(directory, { bigint: true });
+  const bytes = JSON.stringify({ ...marker, repository: join(f.dir, secret) }) + "\n";
+  writeFileSync(join(directory, "arev-retained.json"), bytes);
+  const body = { v: 1, status: "verified", project: digest(dirname(f.receipts)), parent,
+    device: String(stat.dev), inode: String(stat.ino), markerSha256: digest(bytes), key: der.toString("hex") };
+  const signature = sign(null, Buffer.from(JSON.stringify(body)), privateKey).toString("hex");
+  writeFileSync(join(f.receipts, parent + "." + "1".repeat(32) + ".json"), JSON.stringify({ ...body, signature }) + "\n");
+  expect(f.list().find(row => row.path === directory)).toMatchObject({ repository: "<withheld>", head: f.head, state: "gone" });
   const text = f.cli("checkouts", "list");
   expect(text.stdout).toContain("<withheld>");
   expect(text.stdout + text.stderr).not.toContain(secret);
+});
+
+test("checkouts list screens output and refuses an unreadable temporary root (#296)", () => {
+  const f = retainedRun();
+  const secret = "ghp_" + "a".repeat(36);
   const sensitiveRoot = join(f.sandbox, secret);
   mkdirSync(join(sensitiveRoot, "arev-review-worktree-ABC123"), { recursive: true });
   const isolated = fixture({ TMPDIR: sensitiveRoot });
@@ -736,6 +960,7 @@ test("#300 a clean run uses a private project parent and leaves no checkout ther
   expect(dirname(parent)).toBe(retained);
   expect(statSync(retained).mode & 0o777).toBe(0o700);
   expect(readdirSync(retained)).toEqual([]);
+  expect(existsSync(join(dirname(retained), "retention-receipts"))).toBe(false);
   expect(readdirSync(temp).filter(name => name.startsWith("arev-review-worktree-"))).toEqual([]);
   expect(f.git("worktree", "list", "--porcelain")).not.toContain(parent);
   expect(JSON.parse(readFileSync(f.envFile, "utf8"))).not.toHaveProperty("AGENTHUB_HOME");
@@ -801,12 +1026,13 @@ test("#300 legacy parents are read-only alongside this project's entries and sur
   const legacy = mkdtempSync(join(f.temp, "arev-review-worktree-"));
   writeFileSync(join(legacy, "arev-retained.json"), readFileSync(f.marker));
   const active = mkdtempSync(join(dirname(f.parent), "arev-review-worktree-"));
+  writeFileSync(join(active, "arev-retained.json"), readFileSync(f.marker));
   const entries = f.list();
   expect(entries).toHaveLength(3);
   expect(entries).toEqual(expect.arrayContaining([
     expect.objectContaining({ path: f.parent, location: "retained", state: "changed" }),
-    expect.objectContaining({ path: active, location: "retained", state: "unknown" }),
-    expect.objectContaining({ path: legacy, location: "legacy", state: "gone" }),
+    expect.objectContaining({ path: active, location: "retained", ...unknownRetention }),
+    expect.objectContaining({ path: legacy, location: "legacy", ...unknownRetention }),
   ]));
   expect(f.cli("checkouts", "list").stdout).toContain("old location");
   f.git("remote", "set-url", "origin", "https://github.com/owner/other.git");

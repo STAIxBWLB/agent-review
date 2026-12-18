@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- `arev run` creates reviewer checkouts under `$AGENTHUB_HOME/review/<project-id>/retained/`. Changed checkouts stay there until manual cleanup. `arev checkouts list` also shows older temporary checkouts as read-only and reports errors reading the old location (#300).
+- `arev run` creates reviewer checkouts under `$AGENTHUB_HOME/review/<project-id>/retained/`. Changed checkouts stay there until manual cleanup. `arev checkouts list` also shows older temporary checkouts as read-only and reports errors reading the old location (#300). It now checks a signed receipt before reporting Git state. Older checkouts and unverified markers show `unknown` with no repository, head or age. Inspect the checkout before cleanup, as a whole directory can still be fabricated (#301).
 
 - Core 3.3.0 adds `applyCarriedFinding` for a host-confirmed fix to an open blocker omitted by a PR approval (#304). The instruction binds both review records. A replacement approval needs fresh consent. Existing delegated resolution still refuses omitted IDs. Upgrade ledger readers and check for the new export before enabling it.
 

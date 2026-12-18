@@ -644,12 +644,6 @@ and parent. A changed checkout stays in place for inspection and voids the
 review. Retained and unfinished runs use disk space until you clean them up.
 There is no scheduled deletion or fallback to temporary storage.
 
-The runner tries to write `arev-retained.json` beside a kept checkout with
-the repository, common Git directory, reviewed head and retention time.
-An existing file is preserved. The list checks the marker's format and owner,
-but another process running as the same user can supply a valid-looking marker.
-Treat the details as unverified and inspect the checkout before manual cleanup.
-
 Run `arev checkouts list` from the reviewed repository. The list reads that
 project's directory and marks entries from versions through 0.34.0 in the
 current temporary directory as `old location (read-only)`. Each row shows
@@ -661,8 +655,31 @@ and location. Add `--json` for the full head, `ageMs`, parent `path`,
 | --- | --- |
 | `changed` | The checkout differs from the reviewed head, or its Git link or status could not be verified. |
 | `unchanged` | The checkout is clean at the reviewed head. |
-| `gone` | The marker remains but the checkout directory is missing. |
-| `unknown` | The marker is missing or invalid. Older or active runs can appear here. The repository, head and age are unknown. |
+| `gone` | The marker verifies but the checkout directory is missing. |
+| `unknown` | The list cannot verify the marker. The repository, head and age each show `unknown` in text and `null` in JSON. |
+
+Only verified entries get a Git status check. An older six-character parent
+suffix, an old temporary checkout, an unfinished run, a failed write, or
+missing, conflicting or invalid evidence gives `unknown`.
+
+Before launch the runner generates a fresh Ed25519 key pair. It names the
+parent `arev-review-worktree-<sha256>` using the public key's SPKI DER hash
+and keeps the private key in memory. If the checkout must stay, the runner
+tries to create `arev-retained.json` beside it after the reviewer exits or
+when the review is already void before launch. The marker records the
+repository, common Git directory, reviewed head and retention time.
+
+The project directory reserves `retained/` and its private sibling
+`retention-receipts/`. A signed v1 receipt in
+`retention-receipts/<parent>.<random>.json` binds the project directory,
+parent name, device and inode to the exact marker bytes. An existing marker
+or receipt for that parent prevents signing. The runner preserves existing
+files and records an unverified result where possible.
+
+This check ties the marker to the original parent. Someone who creates an
+entire parent with their own key and receipt can still produce a matching
+set. The check cannot prevent concurrent replacement or protect a compromised
+runner. Never use the listing alone to decide what to remove.
 
 Listing leaves files and registrations in place. A missing project directory
 is empty. For a refused directory, check its ownership, permissions and any

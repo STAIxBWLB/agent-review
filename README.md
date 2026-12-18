@@ -43,7 +43,7 @@ For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` 
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
 - `arev run`: Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream
-- `arev checkouts`: List the reviewer checkouts arev run kept, or remove them; a changed one only when named with --changed
+- `arev checkouts`: List retained reviewer checkouts and their state
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
@@ -599,28 +599,26 @@ and remembers no failure other than a quota cooldown.
 
 ### Retained reviewer checkouts
 
-When the reviewer changes its checkout, `arev run` voids the review and keeps the
-checkout, a `checkout` under an `arev-review-worktree-*` directory in the system
-temporary directory, still registered as a linked worktree of the reviewed
-repository. `arev checkouts` (or `arev checkouts list [--json]`) lists each one
-with its repository, reviewed head, age and state: `changed`, `unchanged`, or
-`gone` when the checkout directory itself was already deleted. A checkout that
-cannot be verified (its `.git` link was removed, its filters cannot be read) is
-`changed`. A prefix-named directory without the marker `arev run` writes when it
-keeps a checkout (one from an older arev, a run still in progress, a saved copy)
-is `unknown`, with no head or age. Paths and repositories that look like secrets
-are shown as `<withheld>`.
+When a reviewer changes its checkout, `arev run` voids the review and keeps
+the linked worktree. It writes `arev-retained.json` beside the checkout with
+the repository, common Git directory, reviewed head and retention time.
 
-`arev checkouts remove PATH...` or `arev checkouts remove --all` deletes
-unchanged and gone ones. It runs `git worktree remove` for the checkout or, when
-the checkout is gone, removes only that checkout's own registration (never a
-repository-wide prune), and confirms the registration is gone before it deletes
-the directory. If the registrations cannot be read, nothing is deleted. A changed
-or unknown checkout, or a parent holding anything `arev run` did not leave there
-(a saved patch, a moved worktree), needs an explicit choice: it is removed only
-when its path is named with `--changed PATH`, and `--all` skips it. An empty path
-is refused, and every named path must be a listed checkout. Nothing is deleted on
-a timer.
+Run `arev checkouts list` to find these checkouts in the current user's
+temporary directory. Each row shows the checkout path, state, age since
+retention, abbreviated head and repository. Add `--json` for the full head,
+`ageMs`, the parent `path` and the `checkout` path.
+
+| State | Meaning |
+| --- | --- |
+| `changed` | The checkout differs from the reviewed head, or its Git link or status could not be verified. |
+| `unchanged` | The checkout is clean at the reviewed head. |
+| `gone` | The marker remains but the checkout directory is missing. |
+| `unknown` | The marker is missing or invalid. Older or active runs can appear here. The repository, head and age are unknown. |
+
+Listing leaves files and worktree registrations in place. If the temporary
+directory cannot be read, check `TMPDIR` and its permissions. Inspect a
+checkout and save any changes before using `git worktree remove` from the
+reviewed repository.
 
 ### Counting run attempts
 

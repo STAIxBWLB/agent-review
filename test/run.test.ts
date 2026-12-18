@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import type { RetainedCheckout } from "../src/checkouts.ts";
 import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
@@ -552,116 +553,139 @@ esac
   }
 });
 
-// Issue #296: a run's own TMPDIR keeps the listed checkouts to this case.
+// Keep the temporary root private to this test, including when the fake host leaves a checkout behind.
 function retainedRun() {
-  const temp = realpathSync(mkdtempSync(join(tmpdir(), "arev-checkouts-test-")));
-  scratch.push(temp);
-  const run = reviewer("dirty", "# Review\n", "codex", "", { TMPDIR: temp });
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "arev-checkouts-test-")));
+  scratch.push(base);
+  // A temporary root can have an aliased ancestor, as on macOS.
+  const temp = join(base, "real", "tmp");
+  mkdirSync(temp, { recursive: true });
+  symlinkSync(join(base, "real"), join(base, "alias"));
+  const run = reviewer("dirty", "# Review\n", "codex", "", { TMPDIR: join(base, "alias", "tmp") });
   const result = run.cli("run", "--host", "codex", "--implementer", "qwen", "--out", run.out);
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("arev checkouts remove --changed");
-  const registered = () => run.git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!.map(line => line.slice("worktree ".length));
-  const checkout = registered().at(-1)!;
-  expect(checkout.startsWith(temp)).toBe(true);
-  const list = () => JSON.parse(run.cli("checkouts", "--json").stdout).checkouts as { path: string; head: string; ageMs: number; state: string }[];
-  return { ...run, temp, checkout, parent: dirname(checkout), registered, list };
+  expect(result.stderr).toContain("failure cause: changed-checkout");
+  expect(result.stderr).toContain("arev checkouts list");
+  expect(result.stderr).toContain("git worktree remove");
+  expect(result.stderr).not.toContain("arev checkouts remove");
+  const registered = () => run.git("worktree", "list", "--porcelain");
+  const checkout = registered().match(/^worktree (.+)$/gm)!.at(-1)!.slice("worktree ".length);
+  const parent = dirname(checkout);
+  expect(dirname(parent)).toBe(temp);
+  const marker = join(parent, "arev-retained.json");
+  const snapshot = () => [registered(), checkoutTree(temp), checkoutTree(join(run.dir, ".git", "worktrees"))];
+  const list = () => {
+    const before = snapshot();
+    const listed = run.cli("checkouts", "list", "--json");
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(snapshot()).toEqual(before);
+    return JSON.parse(listed.stdout).checkouts as RetainedCheckout[];
+  };
+  return { ...run, temp, checkout, parent, marker, registered, snapshot, list };
 }
 
-test("arev checkouts lists a retained checkout with its head and age, and refuses a changed one without --changed (#296)", () => {
-  const { cli, head, checkout, parent, registered, list } = retainedRun();
-  expect(list()).toMatchObject([{ path: parent, head, state: "changed" }]);
-  expect(list()[0]!.ageMs).toBeGreaterThanOrEqual(0);
-  expect(cli("checkouts").stdout).toContain(head.slice(0, 12));
-  const refused = cli("checkouts", "remove", parent);
-  expect(refused.status).toBe(1);
-  expect(refused.stdout).toContain("--changed");
-  expect(cli("checkouts", "remove", "--all").status).toBe(0);
-  expect(existsSync(join(checkout, "changed-by-reviewer.txt"))).toBe(true);
-  const forced = cli("checkouts", "remove", "--changed", parent);
-  expect(forced.status, forced.stderr).toBe(0);
-  expect(existsSync(parent)).toBe(false);
-  expect(registered()).toHaveLength(1);
-  expect(list()).toEqual([]);
+// Compare the synthetic files themselves, including the Git index and both worktree links, without following links.
+function checkoutTree(path: string): unknown {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) return readlinkSync(path);
+  if (stat.isDirectory()) return readdirSync(path).sort().map(name => [name, checkoutTree(join(path, name))]);
+  return readFileSync(path);
+}
+
+test("checkouts list reports the retained head and marker age without touching the checkout or registration (#296)", () => {
+  const f = retainedRun();
+  const marker = JSON.parse(readFileSync(f.marker, "utf8"));
+  expect(marker).toMatchObject({ v: 1, repository: realpathSync(f.dir), gitDir: join(realpathSync(f.dir), ".git"), head: f.head });
+  expect(Date.parse(marker.at)).toBeLessThanOrEqual(Date.now());
+  // Make retention time distinct from every file timestamp.
+  marker.at = new Date(Date.now() - 3_600_000).toISOString();
+  writeFileSync(f.marker, JSON.stringify(marker));
+  const listed = f.list();
+  expect(listed).toMatchObject([{ path: f.parent, checkout: f.checkout, repository: marker.repository, head: f.head, state: "changed" }]);
+  expect(listed[0]!.ageMs).toBeGreaterThanOrEqual(3_600_000);
+  const before = f.snapshot();
+  const text = f.cli("checkouts", "list");
+  expect(text.status, text.stderr).toBe(0);
+  for (const field of [f.checkout, "changed", "1h", f.head.slice(0, 12), marker.repository]) expect(text.stdout).toContain(field);
+  expect(f.cli("checkouts", "remove", "--all").status).toBe(2);
+  expect(f.cli("checkouts", "list", "--changed", f.parent).status).toBe(2);
+  expect(f.snapshot()).toEqual(before);
+
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  expect(f.list()).toMatchObject([{ state: "unchanged" }]);
+  rmSync(join(f.checkout, ".git"));
+  expect(f.list()).toMatchObject([{ state: "changed" }]);
+  rmSync(f.checkout, { recursive: true });
+  expect(f.list()).toMatchObject([{ state: "gone", head: f.head }]);
+  expect(f.registered()).toContain("prunable");
 });
 
-test("arev checkouts removes an unchanged retained checkout and its worktree registration (#296)", () => {
-  const { cli, checkout, parent, registered, list } = retainedRun();
-  rmSync(join(checkout, "changed-by-reviewer.txt"));
-  expect(list()).toMatchObject([{ path: parent, state: "unchanged" }]);
-  const removed = cli("checkouts", "remove", "--all");
-  expect(removed.status, removed.stderr).toBe(0);
-  expect(existsSync(parent)).toBe(false);
-  expect(registered()).toHaveLength(1);
-});
-
-test("arev checkouts cleans a directory whose checkout is gone and prunes its registration (#296)", () => {
-  const { cli, git, head, checkout, parent, registered, list } = retainedRun();
-  rmSync(checkout, { recursive: true, force: true });
-  expect(git("worktree", "list", "--porcelain")).toContain("prunable");
-  const [gone] = list();
-  expect(gone).toMatchObject({ path: parent, head, state: "gone" });
-  // The age comes from the retention time, not the parent's mtime the deletion just changed.
-  expect(gone!.ageMs).toBeGreaterThan(0);
-  const removed = cli("checkouts", "remove", parent);
-  expect(removed.status, removed.stderr).toBe(0);
-  expect(existsSync(parent)).toBe(false);
-  expect(registered()).toHaveLength(1);
-});
-
-test("arev checkouts keeps unproven parents out of bulk removal and validates every named path (#296)", () => {
-  const { cli, temp, checkout, parent, list } = retainedRun();
-  // A present checkout whose .git link was removed cannot be verified, so it is changed, never gone.
-  rmSync(join(checkout, ".git"));
-  expect(list()).toMatchObject([{ path: parent, state: "changed" }]);
-  // A prefix-named directory without arev's marker (a saved copy, an older run, a run in progress) is unknown.
-  const legacy = join(temp, "arev-review-worktree-legacy1");
-  mkdirSync(join(legacy, "checkout"), { recursive: true });
-  writeFileSync(join(legacy, "saved.txt"), "keep");
-  const backup = join(temp, "arev-review-worktree-abc-backup");
+test("checkouts list ignores backups and never follows a checkout, marker, Git link or parent symlink (#296)", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const backup = f.parent + "-backup";
   mkdirSync(backup);
-  expect(list().map(entry => entry.state).sort()).toEqual(["changed", "unknown"]);
-  expect(cli("checkouts", "remove", "--all").status).toBe(0);
-  expect(existsSync(join(legacy, "saved.txt"))).toBe(true);
-  expect(existsSync(join(checkout, "changed-by-reviewer.txt"))).toBe(true);
-  expect(existsSync(backup)).toBe(true);
-  expect(cli("checkouts", "remove", "--all", "--changed", join(temp, "nothing")).status).toBe(1);
-  expect(cli("checkouts", "remove", "--changed").status).toBe(2);
-  expect(cli("checkouts", "list", "--bogus").status).toBe(2);
-  expect(cli("checkouts", "remove", "--changed", legacy).status).toBe(0);
-  expect(existsSync(legacy)).toBe(false);
+  writeFileSync(join(backup, "arev-retained.json"), readFileSync(f.marker));
+  symlinkSync(f.parent, join(f.temp, "arev-review-worktree-abc123"));
+  const link = join(f.checkout, ".git");
+  renameSync(link, join(backup, "gitfile"));
+  symlinkSync(join(backup, "gitfile"), link);
+  expect(f.list()).toMatchObject([{ path: f.parent, state: "changed" }]);
+  rmSync(link);
+  renameSync(join(backup, "gitfile"), link);
+  renameSync(f.checkout, join(backup, "saved"));
+  symlinkSync(join(backup, "saved"), f.checkout);
+  expect(f.list()).toMatchObject([{ path: f.parent, state: "changed" }]);
+  rmSync(f.marker);
+  const unknown = [{ path: f.parent, state: "unknown", head: null, ageMs: null, repository: null }];
+  expect(f.list()).toMatchObject(unknown);
+  symlinkSync(join(backup, "arev-retained.json"), f.marker);
+  expect(f.list()).toMatchObject(unknown);
+  rmSync(f.marker);
+  writeFileSync(f.marker, "{invalid");
+  expect(f.list()).toMatchObject(unknown);
 });
 
-test("arev checkouts keeps a parent with unexpected files, an empty path and unreadable registrations (#296)", () => {
-  const { cli, git, dir, checkout, parent, registered, list } = retainedRun();
-  rmSync(join(checkout, "changed-by-reviewer.txt"));
-  // An empty --changed value never resolves to the current directory.
-  const empty = spawnSync(process.execPath, [join(import.meta.dir, "..", "bin", "arev.js"), "checkouts", "remove", "--all", "--changed="],
-    { cwd: checkout, env: { ...process.env, TMPDIR: dirname(parent) }, encoding: "utf8" });
-  expect(empty.status, empty.stderr).toBe(2);
-  expect(existsSync(checkout)).toBe(true);
-  // A saved patch beside the checkout keeps the whole parent out of --all.
-  writeFileSync(join(parent, "saved.patch"), "keep");
-  expect(cli("checkouts", "remove", "--all").status).toBe(1);
-  expect(existsSync(join(parent, "saved.patch"))).toBe(true);
-  rmSync(join(parent, "saved.patch"));
-  // Registrations that cannot be read are not proof of absence.
-  const admin = join(dir, ".git", "worktrees");
-  chmodSync(admin, 0o000);
+test("checkouts list disables Git filter commands and treats a failed status as changed (#296)", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const gitDir = join(f.dir, ".git");
+  writeFileSync(join(gitDir, "info", "attributes"), "file.txt filter=marker\n");
+  f.git("config", "filter.marker.clean", "touch filter-ran && cat");
+  f.git("config", "filter.marker.process", "touch process-ran && exit 1");
+  f.git("config", "filter.marker.required", "true");
+  writeFileSync(join(f.checkout, "file.txt"), "after\n");
+  expect(f.list()).toMatchObject([{ state: "unchanged" }]);
+  expect(existsSync(join(f.checkout, "process-ran"))).toBe(false);
+  expect(existsSync(join(f.checkout, "filter-ran"))).toBe(false);
+  const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
+  writeFileSync(join(admin, "index"), "invalid index");
+  expect(f.list()).toMatchObject([{ state: "changed" }]);
+});
+
+test("checkouts list screens output and refuses an unreadable temporary root (#296)", () => {
+  const f = retainedRun();
+  const secret = "ghp_" + "a".repeat(36);
+  const marker = JSON.parse(readFileSync(f.marker, "utf8"));
+  writeFileSync(f.marker, JSON.stringify({ ...marker, repository: join(f.dir, secret) }));
+  expect(f.list()).toMatchObject([{ repository: "<withheld>" }]);
+  const text = f.cli("checkouts", "list");
+  expect(text.stdout).toContain("<withheld>");
+  expect(text.stdout + text.stderr).not.toContain(secret);
+  const sensitiveRoot = join(f.sandbox, secret);
+  mkdirSync(join(sensitiveRoot, "arev-review-worktree-ABC123"), { recursive: true });
+  const isolated = fixture({ TMPDIR: sensitiveRoot });
+  const json = isolated.cli("checkouts", "list", "--json");
+  expect(json.status, json.stderr).toBe(0);
+  expect(JSON.parse(json.stdout).checkouts).toMatchObject([{ path: "<withheld>", checkout: "<withheld>" }]);
+  expect(isolated.cli("checkouts", "list").stdout).not.toContain(secret);
+  chmodSync(f.temp, 0o000);
   try {
-    rmSync(checkout, { recursive: true, force: true });
-    expect(list()).toMatchObject([{ state: "gone" }]);
-    expect(cli("checkouts", "remove", parent).status).toBe(1);
-    expect(existsSync(parent)).toBe(true);
-  } finally { chmodSync(admin, 0o700); }
-  // A relative registration pointer is resolved from its own directory, as Git does.
-  const [name] = readdirSync(admin);
-  const pointer = join(admin, name!, "gitdir");
-  writeFileSync(pointer, relative(join(admin, name!), readFileSync(pointer, "utf8").trim()) + "\n");
-  const removed = cli("checkouts", "remove", parent);
-  expect(removed.status, removed.stdout + removed.stderr).toBe(0);
-  expect(existsSync(join(admin, name!))).toBe(false);
-  expect(registered()).toHaveLength(1);
-  expect(git("worktree", "list", "--porcelain")).not.toContain("prunable");
+    const refused = f.cli("checkouts", "list", "--json");
+    expect(refused.status, refused.stderr).toBe(1);
+    expect(refused.stderr).toContain("TMPDIR");
+    expect(refused.stdout).toBe("");
+  } finally { chmodSync(f.temp, 0o700); }
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {

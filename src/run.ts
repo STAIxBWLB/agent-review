@@ -853,11 +853,13 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   observed.host = host;
   const homes = hostConfigHomes(cwd, root, host);
 
-  if (!options.again && events.some(event => {
+  // A retry printed below repeats this invocation, so it has to carry the --again this head already needs (#311).
+  const recordedAtHead = events.some(event => {
     if (event.type !== "record" || event.record.reviewer.id !== host) return false;
     const subject = event.record.packet.subject;
     return subject.head === head && inThread(subject.pr, subject.head, pr, head);
-  })) {
+  });
+  if (!options.again && recordedAtHead) {
     throw new Refusal(`Host ${host} already recorded a review for head ${head}.`,
       "use the existing record, or pass --again to rerun this reviewer");
   }
@@ -1058,13 +1060,21 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const staged = join(out, RUN_REPORT_FILE);
     const hasStagedReport = existsSync(staged);
     let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
-    // Pi's kept stdout is its event stream, never a report to import, so a Pi failure names the decoded answer once it
-    // exists and otherwise a fresh rerun (#211).
-    let retry = host === "pi"
-      ? "rerun arev run --host pi with a fresh --out directory"
-      : hasStagedReport
-      ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
-      : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
+    // #311: every next step below is a command this caller can type, against the same PR thread. A retry repeats this
+    // invocation: --pr keeps the thread, --implementer is required, the caller's pins are kept, and --again is kept
+    // because a head that already holds this host's record gets here only with it. It names no --out, so a retry writes
+    // its own output directory.
+    const invocation = (forHost: string) => ["arev run",
+      ...(pr === undefined ? [] : ["--pr", String(pr)]),
+      ...(options["expect-base"] === undefined ? [] : ["--expect-base", options["expect-base"]]),
+      ...(options["expect-head"] === undefined ? [] : ["--expect-head", options["expect-head"]]),
+      "--host", forHost, "--implementer", options.implementer,
+      ...(options.again ? ["--again"] : []),
+    ].join(" ");
+    const fresh = (forHost = host) => `rerun ${invocation(forHost)}, which names no --out and so writes a fresh output directory`;
+    // A run that stops before a report is read has nothing to correct, so its next step is the retry itself. Pi's kept
+    // stdout is its event stream, never a report to import (#211).
+    let retry = fresh();
     // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
     // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
     const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
@@ -1084,19 +1094,16 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
       observed.cause = typeof outcome.code !== "number" ? "unknown" : quota ? "quota-exhausted" : "nonzero-exit";
       // There is no report to correct: the host had no quota left, so the next step is time or another host.
-      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or rerun arev run with --host naming another reviewer and a fresh --out directory`;
+      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or rerun arev run with --host naming another reviewer and --implementer ${options.implementer}, naming no --out`;
       throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {
       if (stream.text === undefined) {
         observed.cause = "unsupported-output";
-        throw new Refusal("Pi's output has no final assistant message", "rerun arev run --host pi with a fresh --out directory");
+        throw new Refusal("Pi's output has no final assistant message", retry);
       }
       writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
       file = response;
-      if (options["keep-session"]) {
-        retry = `inspect ${shown(response)} and use arev record or arev import --from brief with a corrected report`;
-      }
       if (stream.model !== undefined) {
         // A short model id can name different models at different providers, so the attested id carries the provider.
         const id = stream.provider === undefined ? stream.model : `${stream.provider}/${stream.model}`;
@@ -1114,15 +1121,21 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
 
     const source = readFileSync(file, "utf8");
     let id: string;
-    // A report refused for what it says keeps its own next step, which asks for a corrected report: the run's generic
-    // retry would send the reviewer back to the same report the ledger just refused (#303).
+    // A report refused for what it says keeps its own next step, which asks for a corrected report: the run's retry
+    // would send the reviewer back to the same report the ledger just refused (#303).
     // The obligation refusal's own next step speaks to the report's author, whose process has exited here, so the run
-    // adds the command the person who ran it can type (#303).
+    // adds the command the person who ran it can type (#303, #311). The correction fits the saved format: `arev record`
+    // reads a JSON report, a printed brief is what `arev import --from brief` reads, and the staged report carries an
+    // empty reviewer that a manual record rejects, so it only repeats.
+    const quote = (path: string) => `'${shown(path).replaceAll("'", "'\\''")}'`;
+    const correct = () => hasStagedReport
+      ? fresh()
+      : lastJsonReport(source, host) === undefined
+      ? `correct ${quote(file)} and import it with arev import --from brief ${quote(file)}, or ${fresh()}`
+      : `correct ${quote(file)} into a report and record it with arev record, or ${fresh()}`;
     const refusal = (error: unknown) =>
       new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report",
-        error instanceof ApprovalObligationRefusal
-          ? `${error.next}; then correct ${shown(file)} and record it with arev record, or rerun arev run --host ${host} with a fresh --out directory`
-          : retry);
+        error instanceof ApprovalObligationRefusal ? `${error.next}; then ${correct()}` : correct());
     // The report is validated against this run's packet before anything is written, so a refusal here is the report's
     // own (#241). A failure of the recording step after it is a recording error (#242): the ledger, its lock or I/O,
     // except the approval obligation, which judges the report and not the write (#303).

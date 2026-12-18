@@ -33,7 +33,7 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
 
 type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary";
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -224,7 +224,17 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       : process.argv[process.argv.indexOf("--add-dir") + 1];
     if (!checkout || checkout === process.cwd() || !process.cwd().endsWith("/launch") ||
         process.env.AREV_FIXTURE_CHECKOUT_ENV || !readFileSync(checkout + "/bunfig.toml", "utf8").includes("Reviewed configuration")) process.exit(18);
-    const packet = JSON.parse(readFileSync(out + "/packet.json", "utf8"));
+    // A retry case runs this reviewer twice: the second start reads the packet arev wrote for its own output directory,
+    // which no --out puts under a fresh temporary path (#311).
+    const attempts = readFileSync(${JSON.stringify(startsFile)}, "utf8").split("\\n").filter(Boolean).length;
+    const retried = mode === "retry-json" || mode === "retry-brief";
+    const runOut = !retried ? out : (() => {
+      const response = process.argv.lastIndexOf("-o");
+      if (response > 0) return process.argv[response + 1].slice(0, process.argv[response + 1].lastIndexOf("/"));
+      const dirs = process.argv.flatMap((arg, index) => arg === "--add-dir" ? [process.argv[index + 1]] : []);
+      return dirs[dirs.length - 1];
+    })();
+    const packet = JSON.parse(readFileSync(runOut + "/packet.json", "utf8"));
     if (process.env.OPENAI_API_KEY) process.exit(9);
     if (mode === "key-boundary") {
       const input = JSON.stringify([process.argv, process.env]);
@@ -414,6 +424,20 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         reviewer, coverage, call, verdict: "approved", findings: [] }, null, 2));
       process.exit(0);
     }
+    if (mode === "retry-json" && attempts === 1) {
+      // Issue #311: the first start stages a report whose packet reference names another head, so the run fails and
+      // prints the command that repeats it; the next start answers with a valid report.
+      const { id: _dropped, ...rest } = packet;
+      writeFileSync(runOut + "/report.json", JSON.stringify({ v: 1, packet: { ...rest, subject: { ...packet.subject, head: "f".repeat(40) } },
+        reviewer, coverage, call, verdict: "approved", findings: [] }, null, 2));
+      process.exit(0);
+    }
+    if (mode === "retry-brief" && attempts === 1) {
+      // The printed brief names a packet the ledger does not hold, which the import refuses before it writes anything.
+      console.log(fence + "json\\n" + JSON.stringify({ head: packet.subject.head, base: packet.subject.base,
+        packet_id: "0".repeat(64), reviewer, coverage, call }) + "\\n" + fence + "\\n## Findings\\nP0: None.\\nP1: None.\\nP2: None.\\nP3: None.");
+      process.exit(0);
+    }
     if (mode === "mismatch") {
       writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
         verdict: "approved", findings: [{ id: "bugs:run-new", term: "bugs", severity: "blocking",
@@ -433,7 +457,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           disposition: "open", origin: "introduced", text: "prefix " + "ghp_" + "f".repeat(36) }] }, null, 2));
       process.exit(0);
     }
-    if (mode === "brief" || mode === "brief-call-false") {
+    if (mode === "brief" || mode === "brief-call-false" || mode === "retry-brief") {
       console.log((host === "kimi" ? "• " : "") + fence + "json\\n" + JSON.stringify({ head: packet.subject.head, base: packet.subject.base,
         packet_id: packet.id, reviewer, coverage, call }) + "\\n" + fence + "\\n## Findings\\nP0: None.\\nP1: None.\\nP2: None.\\nP3: None.");
     } else {
@@ -2097,7 +2121,9 @@ test("an unsuccessful reviewer with a staged report must rerun", () => {
   const { cli, dir, home, out } = reviewer("mcp-failed");
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("rerun arev run with a fresh output directory");
+  // The staged report carries an empty reviewer that `arev record` rejects, so the step repeats the invocation, which
+  // keeps the PR thread and the implementer and writes its own output directory (#311).
+  expect(result.stderr).toContain("  → rerun arev run --pr 7 --host codex --implementer qwen, which names no --out");
   expect(result.stderr).not.toContain("use arev record");
   expect(existsSync(join(out, "report.json"))).toBe(true);
   expect(readLedger(dir, { home }).map(event => event.type)).toEqual(["packet"]);
@@ -2548,7 +2574,7 @@ test("arev run --host pi fails a stream with no final assistant message and reco
   const result = cli("run", "--host", "pi", "--model", "fixture-no-answer", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Pi's output has no final assistant message");
-  expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
+  expect(result.stderr).toContain("rerun arev run --host pi --implementer claude, which names no --out");
   expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });
@@ -2611,7 +2637,7 @@ test("an oversized final Pi answer fails the run instead of recording an earlier
   const result = cli("run", "--host", "pi", "--model", "fixture-oversized", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("the reviewer output exceeded 4 MiB");
-  expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
+  expect(result.stderr).toContain("rerun arev run --host pi --implementer claude, which names no --out");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
@@ -2620,7 +2646,7 @@ test("a failed Pi exit gives a fresh-output rerun step, not the removed stream",
   const result = cli("run", "--host", "pi", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("The reviewer exited unsuccessfully");
-  expect(result.stderr).toContain("rerun arev run --host pi with a fresh --out directory");
+  expect(result.stderr).toContain("rerun arev run --host pi --implementer claude, which names no --out");
   expect(result.stderr).not.toContain("reviewer.stdout");
   expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
 });
@@ -3369,7 +3395,7 @@ test("a JSON report with a malformed packet reference is refused by the run's pa
   expect(result.stderr.split("\n")).toEqual([
     "arev run: failure cause: invalid-report",
     `arev: the report's packet id is not the packet for head ${head} (${packetId})`,
-    `  → inspect ${join(out, "report.json")} and rerun arev run with a fresh output directory`,
+    "  → rerun arev run --host codex --implementer qwen, which names no --out and so writes a fresh output directory",
     "",
   ]);
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
@@ -3402,9 +3428,41 @@ test("a run whose approval abandons the PR's earlier blocker is refused as inval
   expect(lines[2]).toContain("revisit each finding on this head: report it open with verdict changes_requested");
   // The reviewer's process has exited, so the step names the commands the person who ran the review can type.
   expect(lines[2]).toContain("record it with arev record");
-  expect(lines[2]).toContain("rerun arev run --host codex with a fresh --out directory");
+  expect(lines[2]).toContain("rerun arev run --pr 7 --host codex --implementer qwen, which names no --out");
   expect(lines[2]).not.toContain("inspect ");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
+});
+
+// Issue #311 (item 4): the next step a failed run prints is a command the caller can type, and it stays on the same PR
+// thread. The printed command is run as printed - its arguments go to the same entry the fixture's cli uses, with no
+// --out - so it writes its own output directory and the reviewer's second answer is recorded in PR 7's thread.
+for (const [mode, format] of [["retry-json", "json"], ["retry-brief", "brief"]] as const) {
+  test(`the retry a failed run prints runs as printed and records on the same PR thread (${format} report, #311)`, () => {
+    const { cli, dir, home, out, head } = reviewer(mode);
+    const first = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
+    expect(first.status, first.stdout + first.stderr).toBe(1);
+    const printed = /rerun (arev run [^,]*), which names no --out/.exec(first.stderr)?.[1];
+    expect(printed).toBe("arev run --pr 7 --host codex --implementer qwen");
+    const [executable, ...args] = printed!.split(" ");
+    expect(executable).toBe("arev");
+    const retry = cli(...args);
+    expect(retry.status, retry.stdout + retry.stderr).toBe(0);
+    const record = readLedger(dir, { home }).filter(event => event.type === "record").at(-1);
+    expect(record).toMatchObject({ type: "record", record: { packet: { subject: { head, pr: 7 } } } });
+    // A brief is recorded by its own import, and that is the format the ledger holds for it.
+    if (format === "brief") expect(record).toMatchObject({ source: { format: "brief" } });
+    else expect(cli("gate", "--head", head, "--pr", "7").status).toBe(0);
+  }, 40_000);
+}
+
+test("a retry for a head that already holds this host's record keeps --again (#311)", () => {
+  const { cli, dir, home, out, head } = reviewer("retry-json");
+  const prior = earlierRecord(head, []);
+  prior.reviewer.id = "codex";
+  appendEvent(dir, recordEvent(prior), { home });
+  const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out, "--again");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("rerun arev run --pr 7 --host codex --implementer qwen --again, which names no --out");
 });
 
 // Issue #249: a spawn failure whose worktree removal also failed carries cleanup-failure as its outcome. No fixture makes

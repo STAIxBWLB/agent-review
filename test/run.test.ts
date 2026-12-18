@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import type { RetainedCheckout } from "../src/checkouts.ts";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { createReviewerParent, listCheckouts, type RetainedCheckout } from "../src/checkouts.ts";
 import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
-import { mainCheckout, repositoryRoot } from "../src/review-git.ts";
+import { inReviewSession, mainCheckout, repositoryRoot } from "../src/review-git.ts";
 import { RUN_FAILURE_CAUSES, countAttempts, diagnosticResult, reviewerPrompt, type DiagnosticObservation } from "../src/run.ts";
 import { coverageState, gateReport } from "../src/core.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
@@ -220,7 +220,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     if (process.env.OPENAI_API_KEY) process.exit(9);
     // The reviewer's whole environment, as this process received it, so the test can read what was neutralized.
     writeFileSync(${JSON.stringify(envFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => key.startsWith("GIT_")).sort())));
+      .filter(([key]) => key.startsWith("GIT_") || key === "AGENTHUB_HOME").sort())));
     // The host config homes this process received, so a case can read them without asserting on the rest of the env.
     writeFileSync(${JSON.stringify(hostHomesFile)}, JSON.stringify(Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
@@ -455,6 +455,10 @@ test("a dirty reviewer voids the review and retains the checkout", () => {
   rmSync(dirname(retained), { recursive: true });
 });
 
+function retainedRoot({ dir, home }: { dir: string; home: string }): string {
+  return join(dirname(ledgerPath(dir, { home: realpathSync(home) })), "retained");
+}
+
 for (const effect of ["clean", "tracked", "ignored", "direct-audit", "failed"] as const) {
   test(`reviewer hub state stays outside the checkout and is removed (${effect})`, () => {
     const caller = mkdtempSync(join(tmpdir(), "arev-caller-"));
@@ -483,7 +487,7 @@ esac
     const result = f.cli("run", "--host", "claude", "--implementer", "codex", "--out", f.out);
     const temp = dirname(readFileSync(f.runCwdFile, "utf8"));
     const checkout = join(temp, "checkout");
-    expect(temp.startsWith(join(realpathSync(tmpdir()), "arev-review-worktree-"))).toBe(true);
+    expect(temp.startsWith(join(retainedRoot(f), "arev-review-worktree-"))).toBe(true);
     if (existsSync(checkout)) scratch.push(temp);
     const dirty = effect === "tracked" || effect === "ignored" || effect === "direct-audit";
     expect(result.status, result.stderr).toBe(effect === "clean" ? 0 : 1);
@@ -525,7 +529,7 @@ esac
     const result = f.cli("run", "--host", host, "--implementer", "codex", "--out", f.out, "--diagnostic", diag);
     expect(result.status, result.stderr).toBe(1);
     const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
-    expect(dirname(parent)).toBe(temp);
+    expect(dirname(parent)).toBe(retainedRoot(f));
     const state = join(parent, "hub-state");
     expect(existsSync(join(state, "cli-audit", "x.json"))).toBe(true);
     // The earlier Kimi failure retains priority if both removals fail.
@@ -545,16 +549,17 @@ esac
       expect(resultOf(diag)).toMatchObject([{ outcome: "recorded", recorded: true, afterRecord: "cleanup-failure" }]);
     }
   } finally {
-    for (const name of readdirSync(temp)) {
+    const retained = retainedRoot(f);
+    for (const name of readdirSync(retained)) {
       for (const dir of ["hub-state/cli-audit", "kimi-home/sessions/nested"]) {
-        const blocked = join(temp, name, dir);
+        const blocked = join(retained, name, dir);
         if (existsSync(blocked)) chmodSync(blocked, 0o700);
       }
     }
   }
 });
 
-// Keep the temporary root private to this test, including when the fake host leaves a checkout behind.
+// The fixture owns both roots, including when the fake host leaves a checkout behind.
 function retainedRun(mode: "dirty" | "dirty-marker" = "dirty") {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "arev-checkouts-test-")));
   scratch.push(base);
@@ -566,15 +571,20 @@ function retainedRun(mode: "dirty" | "dirty-marker" = "dirty") {
   const result = run.cli("run", "--host", "codex", "--implementer", "qwen", "--out", run.out);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("failure cause: changed-checkout");
-  expect(result.stderr).toContain("arev checkouts list with the same TMPDIR");
+  expect(result.stderr).toContain("arev checkouts list");
+  expect(result.stderr).not.toContain("TMPDIR");
   expect(result.stderr).toContain("git worktree remove");
   expect(result.stderr).not.toContain("arev checkouts remove");
   const registered = () => run.git("worktree", "list", "--porcelain");
   const checkout = registered().match(/^worktree (.+)$/gm)!.at(-1)!.slice("worktree ".length);
   const parent = dirname(checkout);
-  expect(dirname(parent)).toBe(temp);
+  expect(dirname(parent)).toBe(retainedRoot(run));
+  expect(parent).toBe(dirname(readFileSync(run.runCwdFile, "utf8")));
+  expect(statSync(parent).mode & 0o777).toBe(0o700);
+  expect(result.stderr).toContain(checkout);
+  expect(readdirSync(temp).filter(name => name.startsWith("arev-review-worktree-"))).toEqual([]);
   const marker = join(parent, "arev-retained.json");
-  const snapshot = () => [registered(), checkoutTree(temp), checkoutTree(join(run.dir, ".git", "worktrees"))];
+  const snapshot = () => [registered(), checkoutTree(dirname(parent)), checkoutTree(temp), checkoutTree(join(run.dir, ".git", "worktrees"))];
   const list = () => {
     const before = snapshot();
     const listed = run.cli("checkouts", "list", "--json");
@@ -602,7 +612,7 @@ test("checkouts list reports the retained head and marker age without touching t
   marker.at = new Date(Date.now() - 3_600_000).toISOString();
   writeFileSync(f.marker, JSON.stringify(marker));
   const listed = f.list();
-  expect(listed).toMatchObject([{ path: f.parent, checkout: f.checkout, repository: marker.repository, head: f.head, state: "changed" }]);
+  expect(listed).toMatchObject([{ location: "retained", path: f.parent, checkout: f.checkout, repository: marker.repository, head: f.head, state: "changed" }]);
   expect(listed[0]!.ageMs).toBeGreaterThanOrEqual(3_600_000);
   const before = f.snapshot();
   const text = f.cli("checkouts", "list");
@@ -699,19 +709,122 @@ test("checkouts list screens output and refuses an unreadable temporary root (#2
     const refused = f.cli("checkouts", "list", "--json");
     expect(refused.status, refused.stderr).toBe(1);
     expect(refused.stderr).toContain("TMPDIR");
-    expect(refused.stdout).toBe("");
+    expect(JSON.parse(refused.stdout).checkouts).toMatchObject([{ path: f.parent, location: "retained" }]);
   } finally { chmodSync(f.temp, 0o700); }
 });
 
-test("checkouts list tells the caller which temporary root was empty (#296)", () => {
+test("checkouts list does not create a missing project directory (#300)", () => {
   const temp = mkdtempSync(join(tmpdir(), "arev-empty-"));
   scratch.push(temp);
-  const { cli } = fixture({ TMPDIR: temp });
+  const f = fixture({ TMPDIR: temp });
+  const { cli } = f;
   const empty = cli("checkouts", "list");
   expect(empty.status, empty.stderr).toBe(0);
-  expect(empty.stdout).toContain(temp);
-  expect(empty.stdout).toContain("TMPDIR");
+  expect(empty.stdout).toContain("No retained reviewer checkouts");
+  expect(existsSync(join(f.home, "review"))).toBe(false);
   expect(JSON.parse(cli("checkouts", "list", "--json").stdout)).toEqual({ checkouts: [] });
+});
+
+test("#300 a clean run uses a private project parent and leaves no checkout there or in TMPDIR", () => {
+  const temp = mkdtempSync(join(tmpdir(), "arev-clean-"));
+  scratch.push(temp);
+  const f = reviewer("json", "# Review\n", "codex", "", { TMPDIR: temp });
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+  expect(result.status, result.stderr).toBe(0);
+  const retained = retainedRoot(f);
+  const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
+  expect(dirname(parent)).toBe(retained);
+  expect(statSync(retained).mode & 0o777).toBe(0o700);
+  expect(readdirSync(retained)).toEqual([]);
+  expect(readdirSync(temp).filter(name => name.startsWith("arev-review-worktree-"))).toEqual([]);
+  expect(f.git("worktree", "list", "--porcelain")).not.toContain(parent);
+  expect(JSON.parse(readFileSync(f.envFile, "utf8"))).not.toHaveProperty("AGENTHUB_HOME");
+});
+
+test.each(["file", "symlink", "ancestor", "permissions", "inside", "invalid-home"] as const)(
+  "#300 unsafe retained location (%s) refuses before launch and list never follows it", kind => {
+    if (kind === "permissions" && process.getuid?.() === 0) return;
+    const temp = mkdtempSync(join(tmpdir(), "arev-unsafe-"));
+    scratch.push(temp);
+    const f = reviewer("json", "# Review\n", "codex", "", { TMPDIR: temp });
+    const retained = retainedRoot(f);
+    if (kind === "inside") {
+      rmSync(f.home, { recursive: true });
+      symlinkSync(f.dir, f.home);
+    } else if (kind === "invalid-home") {
+      rmSync(f.home, { recursive: true });
+      writeFileSync(f.home, "occupied");
+    } else if (kind === "ancestor") {
+      symlinkSync(temp, join(f.home, "review"));
+    } else {
+      mkdirSync(dirname(retained), { recursive: true });
+      if (kind === "file") writeFileSync(retained, "occupied");
+      if (kind === "symlink") symlinkSync(temp, retained);
+      if (kind === "permissions") {
+        mkdirSync(retained);
+        chmodSync(retained, 0o000);
+      }
+    }
+    try {
+      for (const result of [f.cli("checkouts", "list", "--json"),
+        f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out)]) {
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stderr).toContain("AGENTHUB_HOME");
+      }
+      expect(f.starts()).toBe(0);
+      expect(existsSync(join(f.dir, "review"))).toBe(false);
+      expect(readdirSync(temp)).toEqual([]);
+    } finally {
+      if (kind === "permissions") chmodSync(retained, 0o700);
+      if (kind === "inside") rmSync(f.home);
+    }
+  });
+
+test("#300 neither listing nor creation accepts another user's retained directory", () => {
+  if (typeof process.getuid !== "function") return;
+  const f = fixture();
+  const retained = retainedRoot(f);
+  mkdirSync(retained, { recursive: true, mode: 0o700 });
+  const uid = process.getuid();
+  const getuid = spyOn(process, "getuid").mockReturnValue(uid + 1);
+  try {
+    inReviewSession({ cwd: f.dir, env: { ...process.env, AGENTHUB_HOME: f.home, TMPDIR: f.home } }, () => {
+      expect(() => listCheckouts(f.dir)).toThrow("AGENTHUB_HOME");
+      expect(() => createReviewerParent(f.dir)).toThrow("AGENTHUB_HOME");
+    });
+  } finally { getuid.mockRestore(); }
+  expect(readdirSync(retained)).toEqual([]);
+});
+
+test("#300 legacy parents are read-only alongside this project's entries and survive a change of project", () => {
+  const f = retainedRun();
+  const legacy = mkdtempSync(join(f.temp, "arev-review-worktree-"));
+  writeFileSync(join(legacy, "arev-retained.json"), readFileSync(f.marker));
+  const active = mkdtempSync(join(dirname(f.parent), "arev-review-worktree-"));
+  const entries = f.list();
+  expect(entries).toHaveLength(3);
+  expect(entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: f.parent, location: "retained", state: "changed" }),
+    expect.objectContaining({ path: active, location: "retained", state: "unknown" }),
+    expect.objectContaining({ path: legacy, location: "legacy", state: "gone" }),
+  ]));
+  expect(f.cli("checkouts", "list").stdout).toContain("old location");
+  f.git("remote", "set-url", "origin", "https://github.com/owner/other.git");
+  expect(f.list()).toMatchObject([{ path: legacy, location: "legacy" }]);
+});
+
+test("#300 an unreadable old location reports failure without hiding current checkouts", () => {
+  const f = retainedRun();
+  rmSync(f.temp, { recursive: true });
+  writeFileSync(f.temp, "not a directory");
+  const result = f.cli("checkouts", "list", "--json");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("TMPDIR");
+  expect(JSON.parse(result.stdout).checkouts).toMatchObject([{ path: f.parent, location: "retained" }]);
+  const plain = f.cli("checkouts", "list");
+  expect(plain.status).toBe(1);
+  expect(plain.stdout).toContain(f.checkout);
+  expect(plain.stderr).toContain("TMPDIR");
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {
@@ -2198,6 +2311,15 @@ test("Pi output with no final answer fails as unsupported-output (#241 AC4)", ()
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });
 
+function restoreKimiPermissions(dir: string, home: string): void {
+  const retained = retainedRoot({ dir, home });
+  if (!existsSync(retained)) return;
+  for (const name of readdirSync(retained)) {
+    const nested = join(retained, name, "kimi-home", "sessions", "nested");
+    if (existsSync(nested)) chmodSync(nested, 0o700);
+  }
+}
+
 test("a cleanup failure after a recorded Kimi review keeps the record and names cleanup-failure (#241 AC4)", () => {
   const { cli, dir, home, out, starts } = reviewer("removal-fails", "# Review\n", "kimi");
   try {
@@ -2208,9 +2330,7 @@ test("a cleanup failure after a recorded Kimi review keeps the record and names 
     expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(1);
     expect(starts()).toBe(1);
   } finally {
-    for (const line of readdirSync(tmpdir()).filter(name => name.startsWith("arev-review-worktree-"))) {
-      try { chmodSync(join(tmpdir(), line, "kimi-home", "sessions", "nested"), 0o700); } catch { /* not this run's */ }
-    }
+    restoreKimiPermissions(dir, home);
   }
 });
 
@@ -2430,9 +2550,7 @@ test.each(attemptCases)("a %s attempt on %s writes one result: %s (#242 AC1)", (
       const retained = git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!.at(-1)!.slice("worktree ".length);
       git("worktree", "remove", "--force", retained);
     }
-    for (const name of readdirSync(tmpdir()).filter(entry => entry.startsWith("arev-review-worktree-"))) {
-      try { chmodSync(join(tmpdir(), name, "kimi-home", "sessions", "nested"), 0o700); } catch { /* not this run's */ }
-    }
+    restoreKimiPermissions(dir, home);
   }
 });
 

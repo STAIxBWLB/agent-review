@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `arev run` creates reviewer checkouts under `$AGENTHUB_HOME/review/<project-id>/retained/`. Changed checkouts stay there until manual cleanup. `arev checkouts list` also shows older temporary checkouts as read-only and reports errors reading the old location (#300).
 
 ## 0.34.0
 

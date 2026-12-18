@@ -1,9 +1,9 @@
-import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { EXIT, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
-import { Refusal, shown } from "./ledger.ts";
+import { ledgerPath, Refusal, reviewHome, shown } from "./ledger.ts";
 import { workspaceFilterOptions } from "./packet.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { reviewGit } from "./review-git.ts";
@@ -18,6 +18,43 @@ function ownedDirectory(path: string): boolean {
   return stat.isDirectory() && (process.getuid === undefined || stat.uid === process.getuid());
 }
 
+function storageRefusal(create: boolean): Refusal {
+  return new Refusal(create ? "Cannot create the reviewer checkout under AGENTHUB_HOME" :
+    "Cannot list retained reviewer checkouts under AGENTHUB_HOME",
+    "check AGENTHUB_HOME and ensure the project's retained directory is owned by you, accessible and not a symlink");
+}
+
+// Use the ledger's project key and worktree exclusion. Allow aliases above the configured home
+// (for example /var on macOS), but never follow a link below it to another project's storage.
+export function retainedDirectory(cwd: string, mode: "check" | "create" | "list"): string | undefined {
+  const create = mode === "create";
+  const home = reviewHome();
+  const target = join(dirname(ledgerPath(cwd, { home })), "retained");
+  try {
+    if (create) mkdirSync(home, { recursive: true, mode: 0o700 });
+    let directory = realpathSync(home);
+    for (const part of relative(home, target).split(sep)) {
+      directory = join(directory, part);
+      if (create) mkdirSync(directory, { recursive: true, mode: 0o700 });
+      if (!lstatSync(directory).isDirectory()) throw storageRefusal(mode !== "list");
+    }
+    if (!ownedDirectory(directory)) throw storageRefusal(mode !== "list");
+    accessSync(directory, constants.R_OK | constants.X_OK | (create ? constants.W_OK : 0));
+    return directory;
+  } catch (error) {
+    if (error instanceof Refusal) throw error;
+    if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw storageRefusal(mode !== "list");
+  }
+}
+
+export function createReviewerParent(cwd: string): string {
+  const directory = retainedDirectory(cwd, "create");
+  if (!directory) throw storageRefusal(true);
+  try { return mkdtempSync(join(directory, "arev-review-worktree-")); }
+  catch { throw storageRefusal(true); }
+}
+
 /** A marker failure must not hide the void review or change the retained checkout. */
 export function markRetained(temp: string, repository: string, head: string): void {
   try {
@@ -30,6 +67,7 @@ export function markRetained(temp: string, repository: string, head: string): vo
 }
 
 export interface RetainedCheckout {
+  location: "retained" | "legacy";
   path: string;
   checkout: string;
   repository: string | null;
@@ -38,7 +76,7 @@ export interface RetainedCheckout {
   state: "unchanged" | "changed" | "gone" | "unknown";
 }
 
-// The reviewer had access to this temporary directory. Never follow a marker or Git link through a symlink.
+// The reviewer had access to this directory. Never follow a marker or Git link through a symlink.
 function readControlFile(file: string): string | undefined {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -91,20 +129,8 @@ function stateOf(checkout: string, marker: RetainedMarker): RetainedCheckout["st
   } catch { return "changed"; }
 }
 
-export function listCheckouts(root = tmpdir(), now = Date.now()): RetainedCheckout[] {
-  let directory: string;
-  let names: string[];
-  try {
-    const input = resolve(root);
-    if (!lstatSync(input).isDirectory()) throw new Error();
-    // Git records the physical path in the backlink (for example /private/var on macOS).
-    directory = realpathSync(input);
-    accessSync(directory, constants.R_OK | constants.X_OK);
-    names = readdirSync(directory);
-  } catch {
-    throw new Refusal("Cannot list reviewer checkouts in the temporary directory",
-      "check TMPDIR and its read and search permissions, then retry arev checkouts list");
-  }
+function scanCheckouts(directory: string, location: RetainedCheckout["location"], now: number): RetainedCheckout[] {
+  const names = readdirSync(directory);
   const entries: RetainedCheckout[] = [];
   for (const name of names) {
     // mkdtemp adds six characters. Exclude saved copies such as <parent>-backup.
@@ -113,11 +139,33 @@ export function listCheckouts(root = tmpdir(), now = Date.now()): RetainedChecko
     try { if (!ownedDirectory(path)) continue; } catch { continue; }
     const checkout = join(path, "checkout");
     const marker = readMarker(path);
-    entries.push({ path, checkout, repository: marker?.repository ?? null, head: marker?.head ?? null,
+    entries.push({ location, path, checkout, repository: marker?.repository ?? null, head: marker?.head ?? null,
       ageMs: marker ? Math.max(0, now - Date.parse(marker.at)) : null,
       state: marker ? stateOf(checkout, marker) : "unknown" });
   }
-  return entries.sort((a, b) => (b.ageMs ?? -1) - (a.ageMs ?? -1));
+  return entries;
+}
+
+export function listCheckouts(cwd: string, now = Date.now()): { checkouts: RetainedCheckout[]; legacyError?: Refusal } {
+  const directory = retainedDirectory(cwd, "list");
+  let checkouts: RetainedCheckout[];
+  try { checkouts = directory ? scanCheckouts(directory, "retained", now) : []; }
+  catch { throw storageRefusal(false); }
+
+  // Older versions kept parents in TMPDIR. A failure here must not suppress the project listing.
+  let legacyError: Refusal | undefined;
+  try {
+    const input = resolve(tmpdir());
+    if (!lstatSync(input).isDirectory()) throw new Error();
+    const legacy = realpathSync(input);
+    accessSync(legacy, constants.R_OK | constants.X_OK);
+    if (legacy !== directory) checkouts.push(...scanCheckouts(legacy, "legacy", now));
+  } catch {
+    legacyError = new Refusal("Cannot list reviewer checkouts in the old temporary location",
+      "check TMPDIR and its read and search permissions, then retry arev checkouts list");
+  }
+  checkouts.sort((a, b) => (b.ageMs ?? -1) - (a.ageMs ?? -1));
+  return { checkouts, legacyError };
 }
 
 function age(ms: number | null): string {
@@ -126,17 +174,20 @@ function age(ms: number | null): string {
   return hours >= 48 ? `${Math.floor(hours / 24)}d` : hours >= 1 ? `${Math.floor(hours)}h` : `${Math.floor(ms / 60_000)}m`;
 }
 
-export function checkoutsCommand(_cwd: string, args: readonly string[]): number {
+export function checkoutsCommand(cwd: string, args: readonly string[]): number {
   if (args[0] !== "list" || args.length > 2 || (args.length === 2 && args[1] !== "--json")) {
     throw new PacketUsageError(`Run arev ${commands.find(command => command.name === "checkouts")!.syntax}.`);
   }
-  const entries = listCheckouts().map(entry => ({ ...entry, path: shown(entry.path), checkout: shown(entry.checkout),
+  const { checkouts, legacyError } = listCheckouts(cwd);
+  if (legacyError && !checkouts.length) throw legacyError;
+  const entries = checkouts.map(entry => ({ ...entry, path: shown(entry.path), checkout: shown(entry.checkout),
     repository: entry.repository === null ? null : shown(entry.repository) }));
   if (args[1] === "--json") console.log(JSON.stringify({ checkouts: entries }));
-  else if (!entries.length) console.log(`No retained reviewer checkouts in ${terminalText(shown(resolve(tmpdir())))}. Check that TMPDIR matches the review run.`);
+  else if (!entries.length) console.log("No retained reviewer checkouts for this project or in the old temporary location.");
   else for (const entry of entries) {
     console.log([entry.checkout, entry.state, age(entry.ageMs), entry.head?.slice(0, 12) ?? "unknown",
-      entry.repository ?? "unknown"].map(value => terminalText(value)).join("  "));
+      entry.repository ?? "unknown", entry.location === "legacy" ? "old location (read-only)" : "retained"].map(value => terminalText(value)).join("  "));
   }
+  if (legacyError) throw legacyError;
   return EXIT.ok;
 }

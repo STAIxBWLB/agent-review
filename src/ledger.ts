@@ -39,6 +39,8 @@ export interface Delegation {
   revision: string;
   record: string | null;
   base?: string;
+  /** The earlier report is evidence only. The selected record above still scopes replay. */
+  source?: { record: string; head: string };
 }
 
 export type LedgerEvent =
@@ -50,10 +52,16 @@ export type LedgerEvent =
   | { v: 1; type: "gate"; at: string; head: string; base?: string; ok: boolean; record?: string; open?: string[] }
   | { v: 1; type: "post"; at: string; head: string; record: string; status: "success" };
 
+// A record ID hashes the report, so even a later approval can have the same ID and timestamp.
+// Recover the exact preceding record occurrence from ledger order on every read, without
+// changing the serialized events. An isolated carried receipt cannot establish this link.
+const carriedTargets = new WeakMap<LedgerEvent, LedgerEvent>();
+
 /** Legacy resolutions follow each reader's thread rules. A delegation also pins the exact selected record. */
 export function delegationMatchesRecord(event: Extract<LedgerEvent, { type: "resolve" }>, selected: LedgerEvent | undefined): boolean {
   if (!event.delegation) return true;
   if (selected?.type !== "record" || typeof event.delegation.record !== "string" || event.delegation.record !== selected.id) return false;
+  if (event.delegation.source && carriedTargets.get(event) !== selected) return false;
   const { head, pr } = selected.record.packet.subject;
   return event.head === head && event.pr === pr;
 }
@@ -585,6 +593,7 @@ export function appendEvent(cwd: string, event: LedgerEvent, options: { home?: s
 export const RESOLVE_DISPOSITIONS = ["fixed", "false_positive", "accepted", "deferred"] as const;
 
 function ledgerEvents(text: string, next: string): LedgerEvent[] {
+  const latest = new Map<number, LedgerEvent>();
   const events: LedgerEvent[] = [];
   text.split("\n").forEach((line, index) => {
     if (!line.trim()) return;
@@ -602,6 +611,13 @@ function ledgerEvents(text: string, next: string): LedgerEvent[] {
     if (as !== undefined && !RESOLVE_DISPOSITIONS.includes(as as never)) {
       throw new Refusal(`ledger line ${index + 1} resolves a finding as ${typeof as === "string" ? shown(as) : "<invalid>"}, which this arev does not know`,
         "upgrade arev (and agent-hub's pinned core) to the version that wrote this ledger, then retry");
+    }
+    if (event?.type === "record") {
+      const pr = event.record?.packet?.subject?.pr;
+      if (pr !== undefined) latest.set(pr, event);
+    } else if (event?.type === "resolve" && event.delegation?.source && event.pr !== undefined) {
+      const target = latest.get(event.pr);
+      if (target) carriedTargets.set(event, target);
     }
     events.push(event);
   });

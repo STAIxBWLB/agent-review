@@ -19,6 +19,18 @@ test("package.json coreContract matches the runtime export", () => {
   expect(manifest.coreContract).toBe(core.CORE_CONTRACT);
 });
 
+test("#304 the host enables carried fixes only with a compatible declared and loaded capability", () => {
+  const supports = (contract: string, loaded: Partial<typeof core>) => {
+    const [major, minor] = contract.split(".").map(Number);
+    return major === 3 && minor! >= 3 && loaded.CORE_CONTRACT === contract &&
+      typeof loaded.conductorSnapshot === "function" && typeof loaded.applyCarriedFinding === "function";
+  };
+  expect(supports(manifest.coreContract, core)).toBe(true);
+  expect(supports("3.2.0", core)).toBe(false);
+  expect(supports(manifest.coreContract, { ...core, applyCarriedFinding: undefined })).toBe(false);
+  expect(supports(manifest.coreContract, { ...core, CORE_CONTRACT: undefined })).toBe(false);
+});
+
 test("#283 a host detects the additive API, verifies one frozen request and recognizes its receipt", () => {
   const [major, minor] = manifest.coreContract.split(".").map(Number);
   expect(major === 3 && minor! >= 2 && core.CORE_CONTRACT === manifest.coreContract).toBe(true);

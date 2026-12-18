@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Core 3.3.0 adds `applyCarriedFinding` for a host-confirmed fix to an open blocker omitted by a PR approval (#304). The instruction binds both review records. A replacement approval needs fresh consent. Existing delegated resolution still refuses omitted IDs. Upgrade ledger readers and check for the new export before enabling it.
+
 ## 0.34.0
 
 `arev run` keeps reviewer hub state out of the checkout it reviews when `ahub`

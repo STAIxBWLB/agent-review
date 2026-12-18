@@ -67,7 +67,7 @@ ${unpack.stderr || unpack.error?.message || ""}`);
     if (manifest.coreContract !== core.CORE_CONTRACT) {
       throw new Error("Packed package.json coreContract does not match the packed CORE_CONTRACT export");
     }
-    for (const name of ["recordReview", "gateReport", "chooseHost"]) {
+    for (const name of ["recordReview", "gateReport", "chooseHost", "applyCarriedFinding"]) {
       if (typeof core[name] !== "function") throw new Error(name + " is not a function");
     }
     await import(${JSON.stringify(fixtureExport)});

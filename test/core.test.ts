@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import * as core from "@staix/agent-review/core";
 import { fixture } from "./packet-fixture.ts";
 
-test("the core runtime exports match contract 3.2.0", () => {
-  expect(core.CORE_CONTRACT).toBe("3.2.0");
+test("the core runtime exports match contract 3.3.0", () => {
+  expect(core.CORE_CONTRACT).toBe("3.3.0");
   expect(Object.keys(core).sort()).toEqual([
     "CORE_CONTRACT", "COVERAGE_PREFIX", "DEFAULT_MAX_NITS", "DEFAULT_STOP_AFTER", "HOST_ORDER", "Refusal", "ReviewAnchorError",
-    "anchorStatus", "appendPacketEvent", "applyConductorAction", "blocksApproval", "buildPacket", "chooseHost",
+    "anchorStatus", "appendPacketEvent", "applyCarriedFinding", "applyConductorAction", "blocksApproval", "buildPacket", "chooseHost",
     "conductorSnapshot", "coverageGap",
     "coverageState", "findingFollowUps", "findingHead", "findingTally", "findingsForHead", "frame",
     "gateReport", "ledgerPath", "packetBrief", "packetSettings", "parseReviewAnchor", "parseReviewFindings",

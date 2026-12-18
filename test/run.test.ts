@@ -597,11 +597,37 @@ test("arev checkouts cleans a directory whose checkout is gone and prunes its re
   const { cli, git, head, checkout, parent, registered, list } = retainedRun();
   rmSync(checkout, { recursive: true, force: true });
   expect(git("worktree", "list", "--porcelain")).toContain("prunable");
-  expect(list()).toMatchObject([{ path: parent, head, state: "gone" }]);
+  const [gone] = list();
+  expect(gone).toMatchObject({ path: parent, head, state: "gone" });
+  // The age comes from the retention time, not the parent's mtime the deletion just changed.
+  expect(gone!.ageMs).toBeGreaterThan(0);
   const removed = cli("checkouts", "remove", parent);
   expect(removed.status, removed.stderr).toBe(0);
   expect(existsSync(parent)).toBe(false);
   expect(registered()).toHaveLength(1);
+});
+
+test("arev checkouts keeps unproven parents out of bulk removal and validates every named path (#296)", () => {
+  const { cli, temp, checkout, parent, list } = retainedRun();
+  // A present checkout whose .git link was removed cannot be verified, so it is changed, never gone.
+  rmSync(join(checkout, ".git"));
+  expect(list()).toMatchObject([{ path: parent, state: "changed" }]);
+  // A prefix-named directory without arev's marker (a saved copy, an older run, a run in progress) is unknown.
+  const legacy = join(temp, "arev-review-worktree-legacy1");
+  mkdirSync(join(legacy, "checkout"), { recursive: true });
+  writeFileSync(join(legacy, "saved.txt"), "keep");
+  const backup = join(temp, "arev-review-worktree-abc-backup");
+  mkdirSync(backup);
+  expect(list().map(entry => entry.state).sort()).toEqual(["changed", "unknown"]);
+  expect(cli("checkouts", "remove", "--all").status).toBe(0);
+  expect(existsSync(join(legacy, "saved.txt"))).toBe(true);
+  expect(existsSync(join(checkout, "changed-by-reviewer.txt"))).toBe(true);
+  expect(existsSync(backup)).toBe(true);
+  expect(cli("checkouts", "remove", "--all", "--changed", join(temp, "nothing")).status).toBe(1);
+  expect(cli("checkouts", "remove", "--changed").status).toBe(2);
+  expect(cli("checkouts", "list", "--bogus").status).toBe(2);
+  expect(cli("checkouts", "remove", "--changed", legacy).status).toBe(0);
+  expect(existsSync(legacy)).toBe(false);
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {

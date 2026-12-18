@@ -386,9 +386,10 @@ authority. AREV supplies no CLI flag, MCP tool or reusable approval token
 for this operation.
 
 Before loading this feature, check the installed package's `coreContract`
-for major 3 and minor at least 2. Dynamically import the core, check that
-`CORE_CONTRACT` agrees, and require both functions. Leave this feature off
-on older installations. Coordinate the consumer floor after publication.
+for major 3 at minor 2 or later, or for major 4 when the host is adapted
+to this contract. Dynamically import the core, check that `CORE_CONTRACT`
+agrees, and require both functions. Leave this feature off at any other
+major, older or newer. Coordinate the consumer floor after publication.
 
 ```ts
 const { project, revision } = core.conductorSnapshot(cwd, { home })
@@ -446,9 +447,10 @@ one verified fix, the host needs a separate direct instruction covering
 both reviews, the evidence and the rationale. The host must authenticate
 the conductor session and check the task, repository and live PR head.
 
-Enable this operation only with core major 3, minor 3 or later. Check the
-manifest before import, require a matching runtime version, and check for
-both `conductorSnapshot` and `applyCarriedFinding`. Upgrade readers of the
+Enable this operation only with core major 3 at minor 3 or later, or with
+major 4 once the host is adapted to this contract. Check the manifest
+before import, require a matching runtime version, and check for both
+`conductorSnapshot` and `applyCarriedFinding`. Upgrade readers of the
 shared ledger before enabling writes. On an unsupported installation or
 a refusal, leave the review open. Never retry through ordinary resolution
 or by targeting the earlier record.

@@ -19,23 +19,61 @@ test("package.json coreContract matches the runtime export", () => {
   expect(manifest.coreContract).toBe(core.CORE_CONTRACT);
 });
 
+// #311: a host reads the version the README states, so it must be the one the manifest declares.
+test("#311 the README states the contract version package.json declares", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  expect(/`CORE_CONTRACT` is `"(\d+\.\d+\.\d+)"/.exec(readme)?.[1], "README does not state `CORE_CONTRACT` is \"x.y.z\"").toBe(manifest.coreContract);
+});
+
+/**
+ * #311: a host gates a capability on a range the README states, so the range is read from the README rather than
+ * restated here. Each paragraph names the major that added the API with its floor minor, then the current contract
+ * major; any other major, newer or older, is refused because the host has nothing to check it against.
+ */
+function statedRange(lead: string): { major: number; minor: number; latest: number } {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const start = readme.indexOf(lead);
+  expect(start, `README does not open with "${lead}"`).toBeGreaterThan(-1);
+  // The README wraps its prose, so the paragraph is compared with its line breaks folded.
+  const paragraph = readme.slice(start, readme.indexOf("\n\n", start)).replace(/\s+/g, " ");
+  const found = /major (\d+) at minor (\d+) or later, or (?:for|with) major (\d+)/.exec(paragraph);
+  if (found === null) throw new Error(`the README paragraph starting "${lead}" does not state a supported range`);
+  return { major: Number(found[1]), minor: Number(found[2]), latest: Number(found[3]) };
+}
+
+/** The range test a host runs before importing the API, without its capability checks. */
+function inRange(range: { major: number; minor: number; latest: number }, contract: string): boolean {
+  const [major, minor] = contract.split(".").map(Number);
+  return (major === range.major && minor! >= range.minor) || major === range.latest;
+}
+
 test("#304 the host enables carried fixes only with a compatible declared and loaded capability", () => {
-  const supports = (contract: string, loaded: Partial<typeof core>) => {
-    const [major, minor] = contract.split(".").map(Number);
-    // 3.3.0 added the carried-fix API and 4.0.0 keeps it, so a host accepts that shape at either major and refuses 3.2.0.
-    const carriedFixes = major! > 3 || (major === 3 && minor! >= 3);
-    return carriedFixes && loaded.CORE_CONTRACT === contract &&
-      typeof loaded.conductorSnapshot === "function" && typeof loaded.applyCarriedFinding === "function";
-  };
+  const range = statedRange("Enable this operation only with core");
+  // `applyCarriedFinding` arrived in 3.3.0, and the README must name the major the contract is at today.
+  expect({ major: range.major, minor: range.minor }, "3.3.0 added the carried-fix API").toEqual({ major: 3, minor: 3 });
+  expect(range.latest, "the README must name the major package.json's coreContract is at").toBe(Number(manifest.coreContract.split(".")[0]));
+  const supports = (contract: string, loaded: Partial<typeof core>) => inRange(range, contract) && loaded.CORE_CONTRACT === contract &&
+    typeof loaded.conductorSnapshot === "function" && typeof loaded.applyCarriedFinding === "function";
   expect(supports(manifest.coreContract, core)).toBe(true);
-  expect(supports("3.2.0", core)).toBe(false);
+  expect(inRange(range, "3.3.0")).toBe(true);
+  expect(inRange(range, "3.2.0")).toBe(false);
+  // A major the README does not name is refused in both directions, whatever the contract is at today.
+  expect(inRange(range, "5.0.0")).toBe(false);
+  expect(inRange(range, "2.9.0")).toBe(false);
   expect(supports(manifest.coreContract, { ...core, applyCarriedFinding: undefined })).toBe(false);
   expect(supports(manifest.coreContract, { ...core, CORE_CONTRACT: undefined })).toBe(false);
 });
 
 test("#283 a host detects the additive API, verifies one frozen request and recognizes its receipt", () => {
-  const [major, minor] = manifest.coreContract.split(".").map(Number);
-  expect(major! > 3 || (major === 3 && minor! >= 2), "3.2.0 added the conductor API").toBe(true);
+  const range = statedRange("Before loading this feature");
+  // `applyConductorAction` arrived in 3.2.0, and the README must name the major the contract is at today.
+  expect({ major: range.major, minor: range.minor }, "3.2.0 added the conductor API").toEqual({ major: 3, minor: 2 });
+  expect(range.latest, "the README must name the major package.json's coreContract is at").toBe(Number(manifest.coreContract.split(".")[0]));
+  expect(inRange(range, manifest.coreContract)).toBe(true);
+  expect(inRange(range, "3.2.0")).toBe(true);
+  expect(inRange(range, "3.1.0")).toBe(false);
+  expect(inRange(range, "5.0.0")).toBe(false);
+  expect(inRange(range, "2.9.0")).toBe(false);
   expect(core.CORE_CONTRACT).toBe(manifest.coreContract);
   expect(typeof core.applyConductorAction).toBe("function");
   expect(typeof core.conductorSnapshot).toBe("function");

@@ -637,19 +637,25 @@ and remembers no failure other than a quota cooldown.
 
 ### Retained reviewer checkouts
 
-When a reviewer changes its checkout, `arev run` voids the review and keeps
-the linked worktree. It tries to write `arev-retained.json` beside the checkout
-with the repository, common Git directory, reviewed head and retention time.
+`arev run` creates a random, private parent (mode `0700`) under
+`$AGENTHUB_HOME/review/<project-id>/retained/` before launching the reviewer.
+The default home is `~/.agenthub`. A clean run removes its linked worktree
+and parent. A changed checkout stays in place for inspection and voids the
+review. Retained and unfinished runs use disk space until you clean them up.
+There is no scheduled deletion or fallback to temporary storage.
+
+The runner tries to write `arev-retained.json` beside a kept checkout with
+the repository, common Git directory, reviewed head and retention time.
 An existing file is preserved. The list checks the marker's format and owner,
 but another process running as the same user can supply a valid-looking marker.
 Treat the details as unverified and inspect the checkout before manual cleanup.
 
-Run `arev checkouts list` to find these checkouts in the current user's
-temporary directory. If the review ran with a different `TMPDIR`, set it to
-the directory containing the `arev-review-worktree-*` parent shown in the
-refusal before listing. Each row shows the checkout path, state, age since
-retention, abbreviated head and repository. Add `--json` for the full head,
-`ageMs`, the parent `path` and the `checkout` path.
+Run `arev checkouts list` from the reviewed repository. The list reads that
+project's directory and marks entries from versions through 0.34.0 in the
+current temporary directory as `old location (read-only)`. Each row shows
+the checkout path, state, age since retention, abbreviated head, repository
+and location. Add `--json` for the full head, `ageMs`, parent `path`,
+`checkout` path and `location` (`retained` or `legacy`).
 
 | State | Meaning |
 | --- | --- |
@@ -658,10 +664,12 @@ retention, abbreviated head and repository. Add `--json` for the full head,
 | `gone` | The marker remains but the checkout directory is missing. |
 | `unknown` | The marker is missing or invalid. Older or active runs can appear here. The repository, head and age are unknown. |
 
-Listing leaves files and worktree registrations in place. If the temporary
-directory cannot be read, check `TMPDIR` and its permissions. Inspect a
-checkout and save any changes before using `git worktree remove` from the
-reviewed repository.
+Listing leaves files and registrations in place. A missing project directory
+is empty. For a refused directory, check its ownership, permissions and any
+symlinks under `AGENTHUB_HOME`. If the old location cannot be read, the list
+still prints project entries and exits 1 with a diagnostic for `TMPDIR`.
+Check for active reviews and save any changes before manually removing a
+worktree with `git worktree remove` from the reviewed repository.
 
 ### Counting run attempts
 

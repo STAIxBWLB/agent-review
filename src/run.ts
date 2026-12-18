@@ -1,13 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
 import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
-import { markRetained } from "./checkouts.ts";
+import { createReviewerParent, markRetained, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
@@ -804,6 +804,9 @@ function holdQuota(root: string, host: string): string | undefined {
 }
 
 async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, root: string, observed: RunObservation): Promise<number> {
+  // Packet construction can already read the ledger. Check the path before that read,
+  // then validate it again at parent creation, without creating anything on preflight.
+  retainedDirectory(root, "check");
   let ci: PrCiSnapshot | undefined;
   const bundle = buildPacket(root, requestFor(root, options), { onPrCi: snapshot => { ci = snapshot; } });
   const { head, pr } = bundle.packet.subject;
@@ -906,9 +909,13 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   };
   const filters = workspaceFilterOptions(root);
   const sourceRoot = mainCheckout(root);
-  writePacketBundle(root, bundle, settings, out);
-
-  const temp = mkdtempSync(join(tmpdir(), "arev-review-worktree-"));
+  const temp = createReviewerParent(root);
+  try { writePacketBundle(root, bundle, settings, out); }
+  catch (error) {
+    // No reviewer has started. Remove only the empty parent and preserve the packet refusal.
+    try { rmdirSync(temp); } catch { /* An unfinished parent lists as unknown. */ }
+    throw error;
+  }
   const checkout = join(temp, "checkout");
   const hubState = join(temp, "hub-state");
   const kimiHome = host === "kimi" ? join(temp, "kimi-home") : undefined;
@@ -933,7 +940,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     markRetained(temp, root, head);
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}`,
-      "run arev checkouts list with the same TMPDIR as this run, inspect the checkout and save your changes before using git worktree remove from the reviewed repository");
+      "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes before using git worktree remove from the reviewed repository");
   };
   let gitFile: string;
   try { gitFile = readFileSync(join(checkout, ".git"), "utf8"); }

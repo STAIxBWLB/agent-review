@@ -3387,18 +3387,20 @@ test("a JSON report with the right packet id but another subject head is refused
 });
 
 // Issue #303 AC5: `run` records through the same two guarded paths, so a reviewer whose report approves while the PR it
-// already holds a blocker on stays open is refused where the record would be written, and the refusal is the record's.
-test("a run whose approval abandons the PR's earlier blocker is refused as recording-error (#303)", () => {
+// already holds a blocker on stays open is refused where the record would be written. The cause is the report's: the
+// ledger took nothing, and the next step asks for a corrected report rather than the same one again.
+test("a run whose approval abandons the PR's earlier blocker is refused as invalid-report (#303)", () => {
   const { cli, dir, home, out } = reviewer("json");
   appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:carried", "file.txt")])), { home });
   const before = readLedger(dir, { home }).filter(event => event.type === "record").length;
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
   const lines = result.stderr.split("\n");
-  expect(lines[0]).toBe("arev run: failure cause: recording-error");
+  expect(lines[0]).toBe("arev run: failure cause: invalid-report");
   expect(lines[1]).toBe("arev: the approval abandons a blocking finding this PR still has open: bugs:carried");
-  // The refusal is the record's; the next step is the run's, which keeps the staged report and points at it.
-  expect(lines[2]).toContain(`inspect ${join(out, "reviewer.stdout")} and use arev record or arev import --from brief`);
+  // The refusal's own next step survives the run, and points at the report the reviewer has to change.
+  expect(lines[2]).toContain("revisit each finding on this head: report it open with verdict changes_requested");
+  expect(lines[2]).not.toContain("inspect ");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
 });
 

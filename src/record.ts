@@ -876,6 +876,12 @@ export function approvalObligations(events: readonly LedgerEvent[], record: Revi
 }
 
 /**
+ * A report refused for what it says, not for a failure of the ledger: `arev run` reports this cause as the report's own
+ * (#303). Every other refusal from the recording step there stays a recording error (#242).
+ */
+export class ApprovalObligationRefusal extends Refusal {}
+
+/**
  * Refuse an approval that abandons a blocker still open in its thread. Callers run it under the ledger lock on the
  * snapshot they append to, after the packet is rechecked, so a concurrent resolve or reopen is honoured and a refusal
  * leaves the ledger as it was. Diagnostics list ids only, bounded and screened: a finding's text is reviewed content.
@@ -884,7 +890,7 @@ export function assertApprovalObligations(events: readonly LedgerEvent[], record
   const open = approvalObligations(events, record);
   if (open.length === 0) return;
   const listed = open.slice(0, 5).map(echoName).join(", ") + (open.length > 5 ? `, and ${open.length - 5} more` : "");
-  throw new Refusal(
+  throw new ApprovalObligationRefusal(
     `the approval abandons ${open.length === 1 ? "a blocking finding" : `${open.length} blocking findings`} this PR still has open: ${listed}`,
     "revisit each finding on this head: report it open with verdict changes_requested, or report it fixed or false_positive with the evidence that settles it");
 }

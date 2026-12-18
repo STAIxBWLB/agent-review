@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as core from "@staix/agent-review/core";
 import { inReviewSession } from "../src/review-git.ts";
-import { previousRounds } from "../src/review-rounds.ts";
-import { decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
+import { approvalGuidance, previousRounds } from "../src/review-rounds.ts";
+import { approvalObligations, assertApprovalObligations, decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
+import { buildPacket } from "../src/packet.ts";
 import { FINDING_CATEGORIES, Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
 const roots: string[] = [];
@@ -1586,4 +1587,148 @@ test("a lean simplification is a compliance advisory that records, keeps the cap
   const both = [simplification(), finding()];
   expect(() => parseReviewRecord(reportFor(HEAD, { findings: both, verdict: "approved" }), { packet })).toThrow();
   expect(parseReviewRecord(reportFor(HEAD, { findings: both }), { packet }).verdict).toBe("changes_requested");
+});
+
+// Issue #303: the head's own report cannot see an id it never mentions, so the ledger holds the obligation the report
+// cannot state. These cases pin the replay the guard reuses, one rule per case.
+test("#303 AC1/AC2: an approval that abandons an open blocker is refused, and a report that names it settles it", () => {
+  const seed: LedgerEvent[] = [
+    { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) },
+    { v: 1, type: "record", at: "t1", id: "record-1", record: recordAt(HEAD, [finding()]) },
+  ];
+  // The omission is the case parseReviewRecord cannot refuse: the report's own findings hold nothing open.
+  const omitted = recordAt(HEAD, [], "approved");
+  expect(approvalObligations(seed, omitted)).toEqual(["bugs:missing-frame"]);
+  try {
+    assertApprovalObligations(seed, omitted);
+    throw new Error("not refused");
+  } catch (error) {
+    expect(error).toBeInstanceOf(Refusal);
+    expect((error as Refusal).message).toBe("the approval abandons a blocking finding this PR still has open: bugs:missing-frame");
+    // The next step states the two conditions the guard checks, so it can be followed without reading the source.
+    expect((error as Refusal).next).toBe("revisit each finding on this head: report it open with verdict changes_requested, or report it fixed or false_positive with the evidence that settles it");
+  }
+  // The obligation survives the report's own severity: the replay keeps a still-open blocker blocking.
+  expect(approvalObligations(seed, recordAt(HEAD, [finding({ severity: "advisory" })], "approved"))).toEqual(["bugs:missing-frame"]);
+  // A settle is the report's to make, and a fix this head cannot check is a claim.
+  expect(approvalObligations(seed, recordAt(HEAD, [finding({ disposition: "fixed" })], "approved"))).toEqual(["bugs:missing-frame"]);
+  expect(approvalObligations(seed, recordAt(HEAD, [finding({ disposition: "fixed", evidence: ["src/a.ts:40"] })], "approved"))).toEqual([]);
+  expect(approvalObligations(seed, recordAt(HEAD, [finding({ disposition: "false_positive", evidence: ["src/a.ts:40"] })], "approved"))).toEqual([]);
+  // A false_positive without evidence never reaches the guard: the report is already refused.
+  expect(() => recordAt(HEAD, [finding({ disposition: "false_positive" })], "approved")).toThrow("is a false_positive without evidence");
+  // AC4: an unanswered blocker is still reportable, because a rejection abandons nothing.
+  expect(approvalObligations(seed, recordAt(HEAD, [finding()], "changes_requested"))).toEqual([]);
+});
+
+test("#303 AC5: only this thread's disposition settles the blocker, and debt, advisories and another PR impose nothing", () => {
+  const seed: LedgerEvent[] = [
+    { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) },
+    { v: 1, type: "record", at: "t1", id: "record-1", record: recordAt(HEAD, [finding()]) },
+  ];
+  const omitted = recordAt(HEAD, [], "approved");
+  const resolve = (changes: Record<string, unknown> = {}): LedgerEvent =>
+    ({ v: 1, type: "resolve", at: "t2", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "fixed", evidence: ["src/a.ts:40"], ...changes });
+  // A thread-wide resolution settles it, and the view the gate reads says so.
+  const settled = [...seed, resolve()];
+  expect(ledgerEventsView(settled, HEAD, PR).openBlocking).toEqual([]);
+  expect(approvalObligations(settled, omitted)).toEqual([]);
+  // Another PR reviewed at the same SHA is another thread: its resolution says nothing about this one.
+  expect(approvalObligations([...seed, resolve({ pr: 8 })], omitted)).toEqual(["bugs:missing-frame"]);
+  // A delegated resolution belongs to the record its instruction named. The view applies it there, because that record
+  // is in the ledger, while this approval is a record the replay has never seen.
+  const delegated = [...seed, resolve({ delegation: { instruction: "export-1", digest: "d".repeat(64), project: "p", revision: "r", record: "record-1" } })];
+  expect(ledgerEventsView(delegated, HEAD, PR).openBlocking).toEqual([]);
+  expect(approvalObligations(delegated, omitted)).toEqual(["bugs:missing-frame"]);
+
+  // The gate's own rules decide what blocks: an advisory and pre-existing debt do not, and another PR's record at this
+  // SHA is not this thread's record.
+  const quiet: LedgerEvent[] = [
+    { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) },
+    { v: 1, type: "record", at: "t1", id: "record-7", record: recordAt(HEAD, [
+      finding({ id: "bugs:polish", severity: "advisory" }),
+      finding({ id: "bugs:legacy", origin: "pre_existing" }),
+    ]) },
+    { v: 1, type: "record", at: "t2", id: "record-8", record: recordAt(HEAD, [finding({ id: "bugs:elsewhere" })], undefined, { ok: true }, 8) },
+  ];
+  expect(ledgerEventsView(quiet, HEAD, PR).openBlocking).toEqual([]);
+  expect(approvalObligations(quiet, recordAt(HEAD, [], "approved"))).toEqual([]);
+  // A thread with no PR is exactly its own head, so nothing carries into an approval of it.
+  const noPr: LedgerEvent[] = [
+    { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD, null) },
+    { v: 1, type: "record", at: "t1", id: "record-none", record: recordAt(HEAD, [finding()], undefined, { ok: true }, null) },
+  ];
+  expect(ledgerEventsView(noPr, HEAD, "none").openBlocking).toEqual(["bugs:missing-frame"]);
+  expect(approvalObligations(noPr, recordAt(HEAD, [], "approved", { ok: true }, null))).toEqual([]);
+});
+
+test("#303 AC1: arev record refuses the abandoning approval and appends nothing", () => {
+  const { root, repo, home } = fixture();
+  const commit = (body: string, message: string) => {
+    writeFileSync(join(repo, "a.ts"), body);
+    git(repo, ["add", "a.ts"]);
+    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
+    return gitOut(repo, ["rev-parse", "HEAD"]);
+  };
+  const base = commit("export const a = 1;\n", "base");
+  const head = commit("export const a = 2;\n", "head");
+  // `arev packet --pr N` reads that PR from GitHub and a test never reaches the network, so the range request carries
+  // the number itself: the event names the thread the guard scopes to, exactly as `--pr` would.
+  const { packet } = buildPacket(repo, { kind: "range", base, head, pr: PR });
+  expect(packet.subject.pr).toBe(PR);
+  appendEvent(repo, { v: 1, type: "packet", at: "2026-01-01T00:00:00Z", packet }, { home });
+  const written = (name: string, findings: unknown[], verdict: string) => {
+    const file = join(root, name);
+    writeFileSync(file, JSON.stringify(reportFor(head, {
+      packet: { id: packet.id, subject: packet.subject },
+      coverage: { reviewed: packet.units.map((unit: { path: string }) => unit.path), skipped: [] },
+      findings, verdict,
+    })));
+    return file;
+  };
+  const blocking = written("blocking.json", [finding()], "changes_requested");
+  expect(run(repo, home, "record", blocking).code).toBe(0);
+  const before = readLedger(repo, { home });
+  const abandoned = run(repo, home, "record", written("approval.json", [], "approved"));
+  expect(abandoned.code).toBe(1);
+  expect(abandoned.stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:missing-frame");
+  expect(abandoned.stderr).toContain("report it open with verdict changes_requested, or report it fixed or false_positive with the evidence that settles it");
+  expect(readLedger(repo, { home })).toEqual(before);
+  // The same approval records once the blocker is settled on this thread with the evidence that settles it.
+  const fixed = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", head);
+  expect(fixed.code, fixed.stderr).toBe(0);
+  const approved = run(repo, home, "record", join(root, "approval.json"));
+  expect(approved.code, approved.stderr).toBe(0);
+  expect(readLedger(repo, { home }).map(event => event.type)).toEqual(["packet", "record", "resolve", "record"]);
+});
+
+test("#303: the brief's previous-rounds lines state the approval rule before the report is written", () => {
+  const { repo, home } = fixture();
+  appendEvent(repo, { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) }, { home });
+  appendEvent(repo, { v: 1, type: "record", at: "t1", id: "record-1", record: recordAt(HEAD, [finding()]) }, { home });
+  const previous = (pr: number | undefined) => inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
+    previousRounds(repo, { kind: "range", base: BASE, mergeBase: BASE, head: NEXT, ...(pr === undefined ? {} : { pr }) }, () => false));
+  expect(previous(PR).at(-1)).toBe(approvalGuidance);
+  // A thread with no PR imposes nothing, so it is told nothing about approvals.
+  expect(previous(undefined)).toEqual([]);
+});
+
+test("#303 AC5: an approval an older arev wrote replays as it stands, while the same record is refused at append time", () => {
+  const { repo, home } = fixture();
+  appendEvent(repo, { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) }, { home });
+  // The ledger an older arev wrote: a rejection that opens the blocker, then an approval whose findings never name it.
+  // Nothing here goes through `recordReview`, which is the only place the check lives, so both events are appended.
+  for (const [at, record] of [["t1", recordAt(HEAD, [finding()])], ["t2", recordAt(HEAD, [], "approved")]] as const) {
+    appendEvent(repo, { v: 1, type: "record", at, id: recordId(record), record }, { home });
+  }
+  const ledger = readLedger(repo, { home });
+  // Reading is the gate's: the stored approval is still an approval, and the blocker it left open is still open, so the
+  // gate reports it exactly as it did before this check existed.
+  const view = ledgerEventsView(ledger, HEAD, PR);
+  expect(view.verdict).toBe("approved");
+  expect(view.openBlocking).toEqual(["bugs:missing-frame"]);
+  // Writing is the new check's: the same content submitted today is the abandoning approval, and it is the append that
+  // can refuse it, not the read.
+  const abandoned = ledger.findLast(event => event.type === "record")!;
+  if (abandoned.type !== "record") throw new Error("missing record");
+  expect(approvalObligations(ledger.slice(0, -1), abandoned.record)).toEqual(["bugs:missing-frame"]);
 });

@@ -182,3 +182,25 @@ test("an import refuses while another writer holds the review ledger", () => {
   });
   expect(ingest("ocr").status).toBe(0);
 });
+
+// Issue #303 AC5: an import derives its verdict from the findings it holds, so a report that omits the PR's blocker is
+// an approval, and the guard the CLI applies has to answer for this path too.
+test("an import that approves while the PR's blocker stays open is refused, leaving the ledger unchanged", () => {
+  const { dir, home, head, base, load, ingest } = exchangeFixture();
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
+  const report = load("ocr");
+  const findings = report.findings as Record<string, unknown>[];
+  const open = ingest("ocr", { ...report, packet_id: packet.id, findings: [{ ...findings[0], disposition: "open" }] });
+  expect(open.status, open.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { verdict: "changes_requested" } });
+
+  const ledger = ledgerPath(dir, { home });
+  const before = readFileSync(ledger);
+  // No verdict is stated, so the report's empty findings are the approval: the abandoned id is nowhere in its text.
+  const abandoned = ingest("ocr", { ...report, packet_id: packet.id, findings: [] });
+  expect(abandoned.status).toBe(1);
+  expect(abandoned.stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:empty-rules-cache");
+  expect(abandoned.stderr).toContain("report it open with verdict changes_requested, or report it fixed or false_positive with the evidence that settles it");
+  expect(readFileSync(ledger)).toEqual(before);
+});

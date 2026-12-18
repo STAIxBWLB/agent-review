@@ -3386,6 +3386,22 @@ test("a JSON report with the right packet id but another subject head is refused
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
 });
 
+// Issue #303 AC5: `run` records through the same two guarded paths, so a reviewer whose report approves while the PR it
+// already holds a blocker on stays open is refused where the record would be written, and the refusal is the record's.
+test("a run whose approval abandons the PR's earlier blocker is refused as recording-error (#303)", () => {
+  const { cli, dir, home, out } = reviewer("json");
+  appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:carried", "file.txt")])), { home });
+  const before = readLedger(dir, { home }).filter(event => event.type === "record").length;
+  const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  const lines = result.stderr.split("\n");
+  expect(lines[0]).toBe("arev run: failure cause: recording-error");
+  expect(lines[1]).toBe("arev: the approval abandons a blocking finding this PR still has open: bugs:carried");
+  // The refusal is the record's; the next step is the run's, which keeps the staged report and points at it.
+  expect(lines[2]).toContain(`inspect ${join(out, "reviewer.stdout")} and use arev record or arev import --from brief`);
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
+});
+
 // Issue #249: a spawn failure whose worktree removal also failed carries cleanup-failure as its outcome. No fixture makes
 // `git worktree remove` fail on arev's own fresh temporary checkout after an asynchronous spawn failure without racing
 // arev, so the path is checked on the result it writes and on the count: the launch flag, not the outcome, decides.

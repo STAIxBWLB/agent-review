@@ -615,13 +615,18 @@ function cleanCheckout(checkout: string, head: string, gitFile: string, filters:
 function lastJsonReport(source: string, host: string): unknown {
   // Kimi's text renderer prefixes the first line of an answer with a bullet.
   if (host === "kimi") source = source.replace(/^[ \t]*•[ \t]+(?=```json[ \t]*\r?$)/gim, "");
-  const blocks = [...source.matchAll(/^[ \t]*```json[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*$/gim)];
-  const value = blocks.at(-1)?.[1];
-  if (value === undefined) return undefined;
-  try {
-    const report: unknown = JSON.parse(value);
-    return report && typeof report === "object" && Object.hasOwn(report, "packet") ? report : undefined;
-  } catch { return undefined; }
+  const opening = [...source.matchAll(/^[ \t]*```json[ \t]*\r?$/gim)].at(-1);
+  // Malformed JSON must fail here. Returning undefined sends the file to the brief importer.
+  if (!opening) {
+    // A brief can itself be a JSON object. Check its syntax before importing.
+    if (/^\s*[{\[]/.test(source)) JSON.parse(source);
+    return undefined;
+  }
+  const body = source.slice(opening.index + opening[0].length);
+  const end = body.search(/^[ \t]*```[ \t]*$/m);
+  if (end < 0) throw new Error("Unclosed JSON report");
+  const report: unknown = JSON.parse(body.slice(0, end));
+  return report && typeof report === "object" && Object.hasOwn(report, "packet") ? report : undefined;
 }
 
 /**
@@ -1042,20 +1047,18 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       observed.cause = "cleanup-failure";
       throw streamRefusal;
     }
-    // #311: every next step below is a command this caller can type, against the same PR thread. A retry repeats this
-    // invocation: --pr keeps the thread, --implementer is required, the caller's pins are kept, and --again is kept
-    // because a head that already holds this host's record gets here only with it. It names no --out, so a retry writes
-    // its own output directory. The steps below this builder run before a report is read, so they are built here too:
-    // without that a PR run told to rerun lost its PR, its implementer and the caller's pins (item 7). A run without
-    // --pr is a local range, so its next step keeps the text it had.
-    const invocation = (forHost: string) => ["arev run",
+    // Repeat the selected review on its original thread. Omitting --out gives each attempt a fresh directory.
+    // Quota and withheld-output retries need --again only to get past the repeat check above.
+    const again = quota || screening.refused.length > 0 ? recordedAtHead : options.again;
+    const invocation = ["arev run",
       ...(pr === undefined ? [] : ["--pr", String(pr)]),
       ...(options["expect-base"] === undefined ? [] : ["--expect-base", options["expect-base"]]),
       ...(options["expect-head"] === undefined ? [] : ["--expect-head", options["expect-head"]]),
-      "--host", forHost, "--implementer", options.implementer,
-      ...(options.again ? ["--again"] : []),
+      "--host", host, "--implementer", options.implementer,
+      ...(options.model === undefined ? [] : ["--model", options.model]),
+      ...(again ? ["--again"] : []),
     ].join(" ");
-    const fresh = (forHost = host) => `rerun ${invocation(forHost)}, which names no --out and so writes a fresh output directory`;
+    const fresh = `rerun ${invocation}, which names no --out and so writes a fresh output directory`;
     if (screening.refused.length) {
       observed.cause = "withheld-output";
       // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
@@ -1065,12 +1068,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         throw new Refusal(`Reviewer output was withheld (${answerOnly ? "Pi's answer held a secret-shaped value" : screening.refused.join(", ")})`,
           pr === undefined
             ? "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers"
-            : `${fresh("pi")}, or pass --keep-session to keep the redacted answers`);
+            : `${fresh}, or pass --keep-session to keep the redacted answers`);
       }
       throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
         pr === undefined
           ? `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`
-          : `inspect the redacted output in ${shown(out)} and ${fresh("naming a reviewer that does not print sensitive values")}`);
+          : `inspect the redacted output in ${shown(out)} and ${fresh}. Choose a reviewer that does not print sensitive values`);
     }
 
     const stdout = join(out, STDOUT_FILE);
@@ -1080,7 +1083,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
     // A run that stops before a report is read has nothing to correct, so its next step is the retry itself. Pi's kept
     // stdout is its event stream, never a report to import (#211).
-    let retry = fresh();
+    let retry = fresh;
     // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
     // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
     const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
@@ -1099,12 +1102,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     if (outcome.reason !== undefined || outcome.code !== 0) {
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
       observed.cause = typeof outcome.code !== "number" ? "unknown" : quota ? "quota-exhausted" : "nonzero-exit";
-      // There is no report to correct: the host had no quota left, so the next step is time or another host.
-      // The exhausted host is not named as the rerun's host, so a PR run keeps its thread and pins while the caller
-      // picks the reviewer; a run without --pr keeps the text it had.
-      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or ${pr === undefined
-        ? `rerun arev run with --host naming another reviewer and --implementer ${options.implementer}, naming no --out`
-        : fresh("naming another reviewer")}`;
+      if (quota) {
+        const wait = quotaUntil ? `wait until ${quotaUntil}` : "wait for its quota to reset";
+        retry = pr === undefined
+          ? `${wait}, or rerun arev run with --host naming another reviewer and a fresh --out directory`
+          : `${wait}, then ${fresh}. To retry sooner, choose another reviewer with --host`;
+      }
       throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {
@@ -1131,26 +1134,25 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
 
     const source = readFileSync(file, "utf8");
     let id: string;
-    // A report refused for what it says keeps its own next step, which asks for a corrected report: the run's retry
-    // would send the reviewer back to the same report the ledger just refused (#303).
-    // The obligation refusal's own next step speaks to the report's author, whose process has exited here, so the run
-    // adds the command the person who ran it can type (#303, #311). The correction fits the saved format: `arev record`
-    // reads a JSON report, a printed brief is what `arev import --from brief` reads, and the staged report carries an
-    // empty reviewer that a manual record rejects, so it only repeats.
-    const quote = (path: string) => `'${shown(path).replaceAll("'", "'\\''")}'`;
-    const correct = () => hasStagedReport
-      ? fresh()
-      : lastJsonReport(source, host) === undefined
-      ? `correct ${quote(file)} and import it with arev import --from brief ${quote(file)}, or ${fresh()}`
-      : `correct ${quote(file)} into a report and record it with arev record, or ${fresh()}`;
-    const refusal = (error: unknown) =>
-      new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report",
-        error instanceof ApprovalObligationRefusal ? `${error.next}; then ${correct()}` : correct());
+    let raw: unknown;
+    // Only an approval refusal proves the importer parsed a brief. A staged
+    // report needs the run's attestation, so never suggest recording it manually.
+    const refusal = (error: unknown) => {
+      const message = error instanceof Refusal ? error.message : "Cannot read a valid reviewer report";
+      if (!(error instanceof ApprovalObligationRefusal)) return new Refusal(message, fresh);
+      let next = fresh;
+      if (!hasStagedReport && shown(file) === file) {
+        const path = `'${file.replaceAll("'", "'\\''")}'`;
+        next = raw === undefined
+          ? `correct ${path} and import it with arev import --from brief ${path}, or ${fresh}`
+          : `save the corrected report as plain JSON in ${path} and record it with arev record ${path}, or ${fresh}`;
+      }
+      return new Refusal(message, `${error.next}. Then ${next}`);
+    };
     // The report is validated against this run's packet before anything is written, so a refusal here is the report's
     // own (#241). A failure of the recording step after it is a recording error (#242): the ledger, its lock or I/O,
     // except the approval obligation, which judges the report and not the write (#303).
     // A printed brief is parsed and recorded in one import step, so its failures cannot be split and stay unknown.
-    let raw: unknown;
     try {
       raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
       if (raw !== undefined) {

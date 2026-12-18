@@ -37,7 +37,7 @@ const seedParts = ["AREV-KEY", "0123456789abcdefghijklmn"];
 
 type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary" | "interrupted";
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -449,18 +449,9 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         reviewer, coverage, call, verdict: "approved", findings: [] }, null, 2));
       process.exit(0);
     }
-    if (mode === "retry-json" && attempts === 1) {
-      // Issue #311: the first start stages a report whose packet reference names another head, so the run fails and
-      // prints the command that repeats it; the next start answers with a valid report.
-      const { id: _dropped, ...rest } = packet;
-      writeFileSync(runOut + "/report.json", JSON.stringify({ v: 1, packet: { ...rest, subject: { ...packet.subject, head: "f".repeat(40) } },
-        reviewer, coverage, call, verdict: "approved", findings: [] }, null, 2));
-      process.exit(0);
-    }
-    if (mode === "retry-brief" && attempts === 1) {
-      // The printed brief names a packet the ledger does not hold, which the import refuses before it writes anything.
-      console.log(fence + "json\\n" + JSON.stringify({ head: packet.subject.head, base: packet.subject.base,
-        packet_id: "0".repeat(64), reviewer, coverage, call }) + "\\n" + fence + "\\n## Findings\\nP0: None.\\nP1: None.\\nP2: None.\\nP3: None.");
+    if (mode === "malformed-json" || mode === "unclosed-json" || mode === "malformed-raw-json") {
+      const broken = '{"packet":';
+      console.log(mode === "malformed-raw-json" ? broken : fence + "json\\n" + broken + (mode === "unclosed-json" ? "" : "\\n" + fence));
       process.exit(0);
     }
     if (mode === "mismatch") {
@@ -482,12 +473,18 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           disposition: "open", origin: "introduced", text: "prefix " + "ghp_" + "f".repeat(36) }] }, null, 2));
       process.exit(0);
     }
+    // #311: the first approval omits the PR's earlier blocker. A rerun answers it on this head.
+    const answered = retried && attempts > 1;
     if (mode === "brief" || mode === "brief-call-false" || mode === "retry-brief") {
+      const rows = answered ? "P1: Verified fix\\nid: bugs:carried\\ncategory: bug\\ndisposition: fixed\\nevidence: file.txt:1"
+        : "P0: None.\\nP1: None.\\nP2: None.\\nP3: None.";
       console.log((host === "kimi" ? "• " : "") + fence + "json\\n" + JSON.stringify({ head: packet.subject.head, base: packet.subject.base,
-        packet_id: packet.id, reviewer, coverage, call }) + "\\n" + fence + "\\n## Findings\\nP0: None.\\nP1: None.\\nP2: None.\\nP3: None.");
+        packet_id: packet.id, reviewer, coverage, call }) + "\\n" + fence + "\\n## Findings\\n" + rows);
     } else {
+      const findings = answered ? [{ id: "bugs:carried", term: "bugs", severity: "blocking", origin: "introduced",
+        disposition: "fixed", path: "file.txt", text: "Verified fix", evidence: ["file.txt:1"] }] : [];
       console.log((host === "kimi" ? "• " : "") + fence + "json\\n" + JSON.stringify({ v: 1, packet, reviewer, coverage, call,
-        verdict: "approved", findings: [] }) + "\\n" + fence);
+        verdict: "approved", findings }) + "\\n" + fence);
     }
   `);
   chmodSync(executable, 0o755);
@@ -1785,12 +1782,18 @@ test("a brief imported by arev run stores the observed call, not the reviewer's 
   expect(gate.stdout + gate.stderr).not.toContain("call failed");
 });
 
-test("invalid reviewer output stays on disk without a review record", () => {
-  const { cli, dir, home, out } = reviewer("invalid");
-  const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
+test.each(["invalid", "malformed-json", "unclosed-json", "malformed-raw-json"] as const)("#311 %s output offers only a rerun and leaves the answer on disk", mode => {
+  const { cli, dir, home, out } = reviewer(mode);
+  const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("arev import --from brief");
-  expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain("unparseable fixture");
+  expect(result.stderr).not.toContain("arev import");
+  expect(result.stderr).not.toContain("arev record");
+  expect(result.stderr).toContain("  → rerun arev run --pr 7 --host codex --implementer qwen, which names no --out");
+  if (mode !== "invalid") {
+    expect(causeOf(result.stderr)).toBe("invalid-report");
+    expect(result.stderr).not.toContain("brief metadata");
+  }
+  expect(readFileSync(join(out, "reviewer.stdout"), "utf8")).toContain(mode === "invalid" ? "unparseable fixture" : '{"packet":');
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });
 
@@ -1830,16 +1833,16 @@ test("reviewer secrets are removed from stdout, stderr and the response artifact
 
 // Issue #311: the withheld-output step is built from the same invocation the record retry uses, so a PR run keeps its
 // thread, its implementer and the caller's pins. A run without --pr keeps the text it had, pinned above.
-test("a withheld-output PR run's rerun step keeps the PR thread, the implementer and the caller's pins", () => {
+test("#311 a withheld-output PR run's rerun step keeps the PR thread, the implementer and the caller's pins", () => {
   const { cli, git, head, out } = reviewer("secret");
   const base = git("rev-parse", "origin/main").trim();
+  // A needless --again on the first attempt should not bypass a repeat check on retry.
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen",
-    "--expect-base", base, "--expect-head", head, "--out", out);
+    "--expect-base", base, "--expect-head", head, "--out", out, "--again");
   expect(result.status).toBe(1);
   expect(causeOf(result.stderr)).toBe("withheld-output");
   expect(result.stderr).toContain(`inspect the redacted output in ${out} and rerun arev run --pr 7 ` +
-    `--expect-base ${base} --expect-head ${head} --host naming a reviewer that does not print sensitive values ` +
-    `--implementer qwen, which names no --out`);
+    `--expect-base ${base} --expect-head ${head} --host codex --implementer qwen, which names no --out`);
 });
 
 test.each([["ordinary text", ""], ["line separator", " "], ["paragraph separator", " "]])(
@@ -2872,12 +2875,12 @@ test.each([
   expect(readLedger(dir, { home }).at(-1)).toMatchObject({ record: { reviewer: { id: "pi", model, modelFamily } } });
 });
 
-test("arev run --host pi fails a stream with no final assistant message and records nothing", () => {
+test("#311 arev run --host pi fails a stream with no final assistant message and records nothing", () => {
   const { cli, dir, home, out } = reviewer("json", "# Review\n", "pi");
   const result = cli("run", "--host", "pi", "--model", "fixture-no-answer", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Pi's output has no final assistant message");
-  expect(result.stderr).toContain("rerun arev run --host pi --implementer claude, which names no --out");
+  expect(result.stderr).toContain("rerun arev run --host pi --implementer claude --model fixture-no-answer, which names no --out");
   expect(existsSync(join(out, "reviewer.stdout"))).toBe(false);
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });
@@ -2940,7 +2943,7 @@ test("an oversized final Pi answer fails the run instead of recording an earlier
   const result = cli("run", "--host", "pi", "--model", "fixture-oversized", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("the reviewer output exceeded 4 MiB");
-  expect(result.stderr).toContain("rerun arev run --host pi --implementer claude, which names no --out");
+  expect(result.stderr).toContain("rerun arev run --host pi --implementer claude --model fixture-oversized, which names no --out");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
@@ -3143,35 +3146,36 @@ test.each(causes)("a %s reviewer fails with the cause %s, no record and exactly 
 // Issue #286: a captured quota marker is its own cause and keeps the host out of default rotation for a while.
 const cooldownFile = (home: string) => join(home, "review", "host-cooldown.json");
 
-test("a Kimi run whose session log shows its quota ran out fails as quota-exhausted with one cooldown (#286 AC1)", () => {
+test("a Kimi run whose session log shows its quota ran out fails as quota-exhausted with one cooldown (#286 AC1, #311)", () => {
   const { cli, dir, home, out, starts } = reviewer("quota", "# Review\n", "kimi");
   const result = cli("run", "--host", "kimi", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
   expect(causeOf(result.stderr)).toBe("quota-exhausted");
   expect(result.stderr).toContain("arev run: kimi quota exhausted; out of default rotation until ");
   // There is no report to correct, so the next step is time or another host.
-  expect(result.stderr).toMatch(/→ wait until \S+, or rerun arev run with --host naming another reviewer/);
   expect(result.stderr).not.toContain("arev import");
   // No retry and no other host (#241): one start, nothing recorded.
   expect(starts()).toBe(1);
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
   const entries = JSON.parse(readFileSync(cooldownFile(home), "utf8")) as { host: string; since: string; until: string; source: string }[];
   expect(entries).toEqual([{ host: "kimi", since: expect.any(String), until: expect.any(String), source: "observed" }]);
+  expect(result.stderr.trimEnd().split("\n").at(-1)).toBe(
+    `  → wait until ${entries[0]!.until}, or rerun arev run with --host naming another reviewer and a fresh --out directory`);
   expect(Date.parse(entries[0]!.until) - Date.parse(entries[0]!.since)).toBe(5 * 60 * 60 * 1000);
 });
 
-// Issue #311: the quota step is built from the same invocation the record retry uses, and the exhausted host is left
-// for the caller to replace, so a PR run keeps its thread, its implementer and the caller's pins. A run without --pr
-// keeps the text it had, pinned above.
-test("a quota-exhausted PR run's rerun step keeps the PR thread, the implementer and the caller's pins", () => {
-  const { cli, git, head, out } = reviewer("quota", "# Review\n", "kimi");
+test("#311 a quota-exhausted PR run's rerun step keeps the PR thread, the implementer and the caller's pins", () => {
+  const { cli, git, head, out, dir, home } = reviewer("quota", "# Review\n", "kimi");
+  const prior = earlierRecord(head, [earlierFinding("bugs:carried", "file.txt")]);
+  prior.reviewer.id = "kimi";
+  appendEvent(dir, recordEvent(prior), { home });
   const base = git("rev-parse", "origin/main").trim();
   const result = cli("run", "--pr", "7", "--host", "kimi", "--implementer", "qwen",
-    "--expect-base", base, "--expect-head", head, "--out", out);
+    "--expect-base", base, "--expect-head", head, "--out", out, "--again");
   expect(result.status).toBe(1);
   expect(causeOf(result.stderr)).toBe("quota-exhausted");
-  expect(result.stderr).toMatch(new RegExp("→ wait until \\S+, or rerun arev run --pr 7 " +
-    `--expect-base ${base} --expect-head ${head} --host naming another reviewer --implementer qwen, ` +
+  expect(result.stderr).toMatch(new RegExp("→ wait until \\S+, then rerun arev run --pr 7 " +
+    `--expect-base ${base} --expect-head ${head} --host kimi --implementer qwen --again, ` +
     "which names no --out"));
 });
 
@@ -3733,8 +3737,8 @@ test("a JSON report with the right packet id but another subject head is refused
 // Issue #303 AC5: `run` records through the same two guarded paths, so a reviewer whose report approves while the PR it
 // already holds a blocker on stays open is refused where the record would be written. The cause is the report's: the
 // ledger took nothing, and the next step asks for a corrected report rather than the same one again.
-test("a run whose approval abandons the PR's earlier blocker is refused as invalid-report (#303)", () => {
-  const { cli, dir, home, out } = reviewer("json");
+test("a refused approval names a runnable JSON correction on its original PR (#303, #311)", () => {
+  const { cli, dir, home, out, bin, arev, userHome, sandbox, head } = reviewer("json");
   appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:carried", "file.txt")])), { home });
   const before = readLedger(dir, { home }).filter(event => event.type === "record").length;
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
@@ -3745,10 +3749,24 @@ test("a run whose approval abandons the PR's earlier blocker is refused as inval
   // The refusal's own next step survives the run, and points at the report the reviewer has to change.
   expect(lines[2]).toContain("revisit each finding on this head: report it open with verdict changes_requested");
   // The reviewer's process has exited, so the step names the commands the person who ran the review can type.
-  expect(lines[2]).toContain("record it with arev record");
+  const file = join(out, "reviewer.stdout");
+  const command = /record it with (arev record .+), or rerun/.exec(lines[2]!)?.[1];
+  expect(command).toBe(`arev record '${file}'`);
   expect(lines[2]).toContain("rerun arev run --pr 7 --host codex --implementer qwen, which names no --out");
   expect(lines[2]).not.toContain("inspect ");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
+
+  // Replace the fenced answer with a corrected standalone JSON report. Only
+  // execute the exact, asserted fixture command with the local CLI on PATH.
+  const report = JSON.parse(readFileSync(file, "utf8").split("\n")[1]!);
+  report.findings = [{ ...earlierFinding("bugs:carried", "file.txt"), disposition: "fixed", evidence: ["file.txt:1"] }];
+  writeFileSync(file, JSON.stringify(report));
+  writeFileSync(arev, `#!${process.execPath}\nawait import(${JSON.stringify(new URL("../bin/arev.js", import.meta.url).href)});\n`);
+  const manual = spawnSync("/bin/sh", ["-c", command!], { cwd: dir, encoding: "utf8", env: {
+    HOME: userHome, AGENTHUB_HOME: home, TMPDIR: sandbox, PATH: bin + ":/usr/bin:/bin",
+    GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: dir } });
+  expect(manual.status, manual.stderr).toBe(0);
+  expect(readLedger(dir, { home }).at(-1)).toMatchObject({ type: "record", record: { packet: { subject: { head, pr: 7 } } } });
 });
 
 // Issue #311 (item 4): the next step a failed run prints is a command the caller can type, and it stays on the same PR
@@ -3756,11 +3774,18 @@ test("a run whose approval abandons the PR's earlier blocker is refused as inval
 // --out - so it writes its own output directory and the reviewer's second answer is recorded in PR 7's thread.
 for (const [mode, format] of [["retry-json", "json"], ["retry-brief", "brief"]] as const) {
   test(`the retry a failed run prints runs as printed and records on the same PR thread (${format} report, #311)`, () => {
-    const { cli, dir, home, out, head } = reviewer(mode);
-    const first = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
+    const temp = mkdtempSync(join(tmpdir(), "arev-retry-"));
+    scratch.push(temp);
+    const { cli, dir, home, out, head, base } = reviewer(mode, "# Review\n", "codex", "", { TMPDIR: temp });
+    appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:carried", "file.txt")])), { home });
+    const first = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out,
+      "--expect-base", base, "--expect-head", head);
     expect(first.status, first.stdout + first.stderr).toBe(1);
+    expect(first.stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:carried");
+    expect(first.stderr).toContain((format === "brief" ? "arev import --from brief" : "arev record") + ` '${join(out, "reviewer.stdout")}'`);
+    expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(1);
     const printed = /rerun (arev run [^,]*), which names no --out/.exec(first.stderr)?.[1];
-    expect(printed).toBe("arev run --pr 7 --host codex --implementer qwen");
+    expect(printed).toBe(`arev run --pr 7 --expect-base ${base} --expect-head ${head} --host codex --implementer qwen`);
     const [executable, ...args] = printed!.split(" ");
     expect(executable).toBe("arev");
     const retry = cli(...args);
@@ -3775,7 +3800,7 @@ for (const [mode, format] of [["retry-json", "json"], ["retry-brief", "brief"]] 
 
 test("a retry for a head that already holds this host's record keeps --again (#311)", () => {
   const { cli, dir, home, out, head } = reviewer("retry-json");
-  const prior = earlierRecord(head, []);
+  const prior = earlierRecord(head, [earlierFinding("bugs:carried", "file.txt")]);
   prior.reviewer.id = "codex";
   appendEvent(dir, recordEvent(prior), { home });
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out, "--again");

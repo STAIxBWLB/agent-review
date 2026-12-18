@@ -3386,6 +3386,27 @@ test("a JSON report with the right packet id but another subject head is refused
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
 });
 
+// Issue #303 AC5: `run` records through the same two guarded paths, so a reviewer whose report approves while the PR it
+// already holds a blocker on stays open is refused where the record would be written. The cause is the report's: the
+// ledger took nothing, and the next step asks for a corrected report rather than the same one again.
+test("a run whose approval abandons the PR's earlier blocker is refused as invalid-report (#303)", () => {
+  const { cli, dir, home, out } = reviewer("json");
+  appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:carried", "file.txt")])), { home });
+  const before = readLedger(dir, { home }).filter(event => event.type === "record").length;
+  const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  const lines = result.stderr.split("\n");
+  expect(lines[0]).toBe("arev run: failure cause: invalid-report");
+  expect(lines[1]).toBe("arev: the approval abandons a blocking finding this PR still has open: bugs:carried");
+  // The refusal's own next step survives the run, and points at the report the reviewer has to change.
+  expect(lines[2]).toContain("revisit each finding on this head: report it open with verdict changes_requested");
+  // The reviewer's process has exited, so the step names the commands the person who ran the review can type.
+  expect(lines[2]).toContain("record it with arev record");
+  expect(lines[2]).toContain("rerun arev run --host codex with a fresh --out directory");
+  expect(lines[2]).not.toContain("inspect ");
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
+});
+
 // Issue #249: a spawn failure whose worktree removal also failed carries cleanup-failure as its outcome. No fixture makes
 // `git worktree remove` fail on arev's own fresh temporary checkout after an asynchronous spawn failure without racing
 // arev, so the path is checked on the result it writes and on the count: the launch flag, not the outcome, decides.

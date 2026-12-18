@@ -843,6 +843,58 @@ export function ledgerEventsView(
   };
 }
 
+/**
+ * The blocking findings the ledger holds open in a record's thread at its head, minus the ones the record itself
+ * settles. #303: `parseReviewRecord` refuses an approval whose own report leaves a blocking finding open, but it cannot
+ * see an id the report never mentions, so an approval could abandon a blocker the head carries and a later rejection
+ * would escalate work the approval had already agreed to.
+ *
+ * The replay is the gate's own, so the gate's rules decide what blocks: a carried `important` finding of this PR, but not
+ * an open `pre_existing` one, not an advisory, and not an id a thread-wide `arev resolve` settled. A delegated
+ * resolution belongs to the record its instruction named, and the replay would match it against whichever record the head
+ * already holds: this record is not in the ledger yet, so a delegation for that other record says nothing about this
+ * one, and every delegated resolution is dropped rather than settling an id for a review it never saw.
+ *
+ * A record's findings carry no `state` (`RecordFinding` has no such field, from any write path), so nothing derived here
+ * can be `needs_validation`.
+ */
+export function approvalObligations(events: readonly LedgerEvent[], record: ReviewRecordV1): string[] {
+  const { head, pr } = record.packet.subject;
+  // A record without a PR reviews one head and has no branch for a blocker to carry along: its thread is exactly that
+  // head, so a later head is a different review and carries nothing. A record that is not an approval abandons nothing.
+  if (pr === undefined || record.verdict !== "approved") return [];
+  const thread = events.filter(event => event.type !== "resolve" || event.delegation === undefined);
+  const settled = new Map(record.findings.map(finding => [finding.id, finding]));
+  return ledgerEventsView(thread, head, pr).openBlocking.filter(id => {
+    const reported = settled.get(id);
+    // Repeating the id while it stays open does not settle it, and neither does downgrading it: the replay keeps a
+    // blocker blocking when a later report still calls it open, so a report that never names the id is the same case.
+    if (reported?.disposition !== "fixed" && reported?.disposition !== "false_positive") return true;
+    // A settle this head cannot check is a claim: a fix or a false positive needs the evidence that settles it.
+    return reported.evidence === undefined || reported.evidence.length === 0;
+  });
+}
+
+/**
+ * A report refused for what it says, not for a failure of the ledger: `arev run` reports this cause as the report's own
+ * (#303). Every other refusal from the recording step there stays a recording error (#242).
+ */
+export class ApprovalObligationRefusal extends Refusal {}
+
+/**
+ * Refuse an approval that abandons a blocker still open in its thread. Callers run it under the ledger lock on the
+ * snapshot they append to, after the packet is rechecked, so a concurrent resolve or reopen is honoured and a refusal
+ * leaves the ledger as it was. Diagnostics list ids only, bounded and screened: a finding's text is reviewed content.
+ */
+export function assertApprovalObligations(events: readonly LedgerEvent[], record: ReviewRecordV1): void {
+  const open = approvalObligations(events, record);
+  if (open.length === 0) return;
+  const listed = open.slice(0, 5).map(echoName).join(", ") + (open.length > 5 ? `, and ${open.length - 5} more` : "");
+  throw new ApprovalObligationRefusal(
+    `the approval abandons ${open.length === 1 ? "a blocking finding" : `${open.length} blocking findings`} this PR still has open: ${listed}`,
+    "revisit each finding on this head: report it open with verdict changes_requested, or report it fixed or false_positive with the evidence that settles it");
+}
+
 const interactive = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 const stderrTty = (): boolean => Boolean(process.stderr.isTTY);
 
@@ -921,7 +973,9 @@ export function recordReview(
     ...(implementer === undefined ? {} : { implementer }), ...(light ? { light: true } : {}) });
   const id = recordId(record);
   withLedgerLock(ledgerPath(cwd), () => {
-    assertPacketStillCurrent(packetEvent, readLedger(cwd));
+    const current = readLedger(cwd);
+    assertPacketStillCurrent(packetEvent, current);
+    assertApprovalObligations(current, record);
     appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record });
   });
   const blockingOpen = record.findings.filter(finding => finding.severity === "blocking" && finding.disposition === "open").length;

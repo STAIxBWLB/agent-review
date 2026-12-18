@@ -528,6 +528,32 @@ test("#196 AC1: arev_record refuses a verdict that contradicts the blocking find
     .toThrow("the verdict is changes_requested but no finding is blocking");
 });
 
+test("#303 AC5: arev_record refuses an approval that abandons the PR's open blocker, and appends nothing", () => {
+  const { dir, base, home } = repo();
+  const handlers = fixtureHandlers(dir);
+  // `arev packet --pr N` reads that PR from GitHub, so the thread rides on the range request instead, exactly as the
+  // event `--pr` would write.
+  const { packet } = buildPacket(dir, { kind: "range", base, head: "HEAD", pr: 7 });
+  appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet });
+  const report = (findings: Record<string, unknown>[], verdict: string) => ({
+    v: 1, packet: { id: packet.id, subject: packet.subject },
+    reviewer: { id: "codex", modelFamily: "codex", started: "self", implementer: "qwen", sameFamilyFallback: false },
+    coverage: { reviewed: packet.units.map(unit => unit.path), skipped: [] },
+    findings, verdict, call: { ok: true },
+  });
+  const blocker = { id: "bugs:fixture", term: "bugs", severity: "blocking", text: "Fixture finding",
+    disposition: "open", origin: "introduced" };
+  handlers.arev_record({ report: report([blocker], "changes_requested") });
+  const recorded = readFileSync(ledgerPath(dir, { home }));
+  expect(() => handlers.arev_record({ report: report([], "approved") }))
+    .toThrow("the approval abandons a blocking finding this PR still has open: bugs:fixture");
+  expect(readFileSync(ledgerPath(dir, { home }))).toEqual(recorded);
+  // The thread's own resolution is what lets the same approval through.
+  handlers.arev_resolve({ finding: "bugs:fixture", as: "fixed", pr: 7, evidence: ["src/a.ts:1"] });
+  handlers.arev_record({ report: report([], "approved") });
+  expect(readLedger(dir, { home }).map(event => event.type)).toEqual(["packet", "record", "resolve", "record"]);
+});
+
 test("#197 AC1: arev_record stores a zero-coverage report as incomplete", () => {
   const { dir, base, home } = repo();
   const { report } = flow(dir, base);

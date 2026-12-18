@@ -6,7 +6,7 @@ import { assertSafeExchange, deniedReportPath } from "./deny.ts";
 import { appendEvent, ledgerPath, readLedger, recordId, Refusal, secretShaped, shown, withLedgerLock, type LedgerEvent, type ReviewSource } from "./ledger.ts";
 import { MAX_MATERIAL_CARDS } from "./packet.ts";
 import { PacketUsageError, runPacket } from "./packet-cli.ts";
-import { assertPacketStillCurrent, parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
+import { assertApprovalObligations, assertPacketStillCurrent, parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
 
 export { assertSafeExchange } from "./deny.ts";
 
@@ -302,6 +302,7 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
     const current = readLedger(cwd);
     if (selectPacketId(current) !== packetId) invalid("The matching packet changed while preparing the import. Supply packet_id and retry.");
     assertPacketStillCurrent(event, current);
+    assertApprovalObligations(current, record);
     appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record,
       source: { format, report } });
   });

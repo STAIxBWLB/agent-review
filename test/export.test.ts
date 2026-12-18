@@ -1,8 +1,31 @@
 import { expect, test } from "bun:test";
-import { appendEvent, readLedger } from "../src/ledger.ts";
+import { appendEvent, readLedger, recordId, type PacketBlock } from "../src/ledger.ts";
 import { parseReviewFindings } from "../src/findings.ts";
+import { parseReviewRecord } from "../src/record.ts";
 import { isolatedPacket } from "./packet-fixture.ts";
 import { exchangeFixture } from "./exchange-fixture.ts";
+
+/** The packet for a head of PR 7, appended at a fixed time. */
+function prPacket(dir: string, home: string, base: string, head: string): PacketBlock {
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
+  appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
+  return packet;
+}
+
+/**
+ * An approval an older arev appended with no finding of its own while a blocking finding of the PR was still open. #303
+ * refuses to write that record now, and a ledger that already holds one still replays, so the event is appended
+ * directly here - through the same validation the import runs - and read back through the real export path.
+ */
+function abandonedApproval(dir: string, home: string, packet: PacketBlock, hub: Record<string, unknown>, report: Record<string, unknown>) {
+  const record = parseReviewRecord({ v: 1, packet, findings: [], verdict: "approved", call: { ok: true },
+    coverage: hub.coverage,
+    reviewer: { id: "hub-reviewer", modelFamily: "fixture-family", started: "manual", sameFamilyFallback: false },
+  }, { packet });
+  appendEvent(dir, { v: 1, type: "record", at: "2026-11-26T00:00:00Z", id: recordId(record), record,
+    source: { format: "hub", report } }, { home });
+  return record;
+}
 
 test("export reproduces the original hub_review arguments and selects the requested head", () => {
   const { cli, ingest, load, head } = exchangeFixture();
@@ -38,7 +61,7 @@ test("Markdown export frames user text and shows the lifecycle, finding and cove
 
 test("markdown and hub exports can select an earlier record at the same PR head", () => {
   const { dir, home, cli, ingest, load, base, head } = exchangeFixture();
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   const report = load("hub");
   const hub = report.hub_review as Record<string, unknown>;
@@ -66,7 +89,7 @@ test("markdown and hub exports can select an earlier record at the same PR head"
 
 test("issue #231: an export of a selected record keeps the description an earlier record of the PR gave", () => {
   const { dir, home, cli, ingest, load, base, head } = exchangeFixture();
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   const report = load("hub");
   const hub = report.hub_review as { findings: { rationale?: string }[] };
@@ -88,7 +111,7 @@ for (const [initial, disposition] of [["open", "fixed"], ["fixed", "false_positi
   test(`hub export applies a later same-PR ${disposition} to an earlier ${initial} finding`, () => {
     const { dir, home, cli, ingest, load, git, write, base, head } = exchangeFixture();
     const savePacket = (head: string) => {
-      const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+      const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
       appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
       return packet.id;
     };
@@ -127,7 +150,7 @@ test("export selects numbered and no-PR records independently at a shared head",
   const noPr = { ...hub, note: "no-PR review fixture" };
   const seven = { ...hub, note: "PR 7 review fixture" };
   expect(ingest("hub", { ...report, hub_review: noPr }).status).toBe(0);
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   expect(ingest("hub", { ...report, hub_review: seven, packet_id: packet.id }).status).toBe(0);
 
@@ -141,35 +164,39 @@ test("export selects numbered and no-PR records independently at a shared head",
   }
 });
 
-test("hub export carries an earlier blocking finding into a later review with an empty finding list", () => {
+test("hub export carries an earlier blocking finding into a later approval that omits it", () => {
   const { dir, home, cli, ingest, load, git, write, base, head } = exchangeFixture();
-  const savePacket = (head: string) => {
-    const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
-    appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
-    return packet.id;
-  };
   const report = load("hub");
   const hub = report.hub_review as Record<string, unknown>;
   const carried = { id: "bugs:carried", pass: "bugs", severity: "important", disposition: "open",
     path: "src/rules.ts", rationale: "Missing rule validation." };
-  expect(ingest("hub", { ...report, packet_id: savePacket(head),
+  const first = prPacket(dir, home, base, head);
+  expect(ingest("hub", { ...report, packet_id: first.id,
     hub_review: { ...hub, verdict: "changes_requested", findings: [carried] } }).status).toBe(0);
 
   write("src/rules.ts", "later rule text\n");
   git("commit", "-qam", "later head");
   const later = git("rev-parse", "HEAD").trim();
-  const packetId = savePacket(later);
+  // #303 refuses to append this approval now, and a ledger an older arev wrote still replays: the export has to carry
+  // the earlier finding for it, so the event is appended here as it was written.
+  const packet = prPacket(dir, home, base, later);
   const laterArgs = { ...hub, note: "Later review", findings: [] };
-  expect(ingest("hub", { ...report, head: later, packet_id: packetId, hub_review: laterArgs }).status).toBe(0);
+  abandonedApproval(dir, home, packet, hub, { ...report, head: later, packet_id: packet.id, hub_review: laterArgs });
   const shown = cli("show", "--head", later, "--pr", "7", "--json");
   expect(JSON.parse(shown.stdout).openBlocking).toEqual(["bugs:carried"]);
   const output = cli("export", "--to", "hub", "--head", later, "--pr", "7");
   expect(output.status).toBe(0);
   expect(JSON.parse(output.stdout)).toEqual({ ...laterArgs, findings: [carried] });
 
-  const plainReport = { v: 1, packet: { id: packetId, subject: { head: later } },
+  // A native record at the same head that names the id without describing it: the description is the one the earlier hub
+  // record gave it (#231), which travels as the rationale it already is. #303 refuses to write this record as an
+  // approval while the finding it lists is open, so it is recorded as the changes the finding calls for.
+  const plainReport = { v: 1, packet: { id: packet.id, subject: { head: later } },
     reviewer: { id: "fixture-reviewer", modelFamily: "fixture-family", started: "manual", sameFamilyFallback: false },
-    coverage: hub.coverage, findings: [], verdict: "approved", call: { ok: true } };
+    coverage: hub.coverage,
+    findings: [{ id: "bugs:carried", term: "bugs", severity: "blocking", disposition: "open", origin: "indeterminate",
+      text: "bugs finding bugs:carried" }],
+    verdict: "changes_requested", call: { ok: true } };
   write("native-report.json", JSON.stringify(plainReport));
   expect(cli("record", "native-report.json").status).toBe(0);
   const native = cli("export", "--to", "hub", "--head", later, "--pr", "7");
@@ -179,27 +206,25 @@ test("hub export carries an earlier blocking finding into a later review with an
 
 test("hub export gives a carried OCR finding its text as the rationale it has none of", () => {
   const { dir, home, cli, ingest, load, git, write, base, head } = exchangeFixture();
-  const savePacket = (head: string) => {
-    const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
-    appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
-    return packet.id;
-  };
   // An OCR review at the first head in PR 7, with a blocking finding left open. An OCR import stores the description in
   // `text` alone - the fixture report has no rationale field - which is the shape that lost its words on the way out.
   const ocr = load("ocr");
   const findings = ocr.findings as Record<string, unknown>[];
   expect(findings[0]?.rationale).toBeUndefined();
   const blocking = { ...findings[0], severity: "high", disposition: "open" };
-  expect(ingest("ocr", { ...ocr, packet_id: savePacket(head), findings: [blocking] }).status).toBe(0);
+  const first = prPacket(dir, home, base, head);
+  expect(ingest("ocr", { ...ocr, packet_id: first.id, findings: [blocking] }).status).toBe(0);
 
   write("src/rules.ts", "later rule text\n");
   git("commit", "-qam", "later head");
   const later = git("rev-parse", "HEAD").trim();
-  const packetId = savePacket(later);
+  const packet = prPacket(dir, home, base, later);
   const report = load("hub");
   const hub = report.hub_review as Record<string, unknown>;
-  expect(ingest("hub", { ...report, head: later, packet_id: packetId,
-    hub_review: { ...hub, verdict: "approved", findings: [] } }).status).toBe(0);
+  // An approval that says nothing about the finding it leaves open: #303 refuses it now, and the ledger written before it
+  // still replays, so it is appended as it was written.
+  abandonedApproval(dir, home, packet, hub, { ...report, head: later, packet_id: packet.id,
+    hub_review: { ...hub, verdict: "approved", findings: [] } });
 
   // The later record has no finding of its own, so every finding exported here is carried: there is no original hub
   // argument to keep the OCR text in, and the rationale is the only field a hub finding has for a description.
@@ -223,24 +248,22 @@ for (const [label, description, cut] of [
 ] as const) {
   test(`hub export keeps a carried ${label} inside the hub's rationale bound`, () => {
     const { dir, home, cli, ingest, load, git, write, base, head } = exchangeFixture();
-    const savePacket = (head: string) => {
-      const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
-      appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
-      return packet.id;
-    };
     expect(Buffer.byteLength(description)).toBeLessThanOrEqual(2048);
     const ocr = load("ocr");
     const findings = ocr.findings as Record<string, unknown>[];
-    expect(ingest("ocr", { ...ocr, packet_id: savePacket(head),
+    const first = prPacket(dir, home, base, head);
+    expect(ingest("ocr", { ...ocr, packet_id: first.id,
       findings: [{ ...findings[0], content: description, severity: "high", disposition: "open" }] }).status).toBe(0);
 
     write("src/rules.ts", "later rule text\n");
     git("commit", "-qam", "later head");
     const later = git("rev-parse", "HEAD").trim();
+    const packet = prPacket(dir, home, base, later);
     const report = load("hub");
     const hub = report.hub_review as Record<string, unknown>;
-    expect(ingest("hub", { ...report, head: later, packet_id: savePacket(later),
-      hub_review: { ...hub, verdict: "approved", findings: [] } }).status).toBe(0);
+    // #303 refuses this approval for leaving the finding open, so the record an older arev wrote is appended as it stands.
+    abandonedApproval(dir, home, packet, hub, { ...report, head: later, packet_id: packet.id,
+      hub_review: { ...hub, verdict: "approved", findings: [] } });
 
     const exported = cli("export", "--to", "hub", "--head", later, "--pr", "7");
     expect(exported.status).toBe(0);

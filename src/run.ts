@@ -15,7 +15,7 @@ import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { assertReviewReportSafe, inThread, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { ApprovalObligationRefusal, assertReviewReportSafe, inThread, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
@@ -1114,10 +1114,18 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
 
     const source = readFileSync(file, "utf8");
     let id: string;
+    // A report refused for what it says keeps its own next step, which asks for a corrected report: the run's generic
+    // retry would send the reviewer back to the same report the ledger just refused (#303).
+    // The obligation refusal's own next step speaks to the report's author, whose process has exited here, so the run
+    // adds the command the person who ran it can type (#303).
     const refusal = (error: unknown) =>
-      new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report", retry);
+      new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report",
+        error instanceof ApprovalObligationRefusal
+          ? `${error.next}; then correct ${shown(file)} and record it with arev record, or rerun arev run --host ${host} with a fresh --out directory`
+          : retry);
     // The report is validated against this run's packet before anything is written, so a refusal here is the report's
-    // own (#241). A failure of the recording step after it is a recording error (#242): the ledger, its lock or I/O.
+    // own (#241). A failure of the recording step after it is a recording error (#242): the ledger, its lock or I/O,
+    // except the approval obligation, which judges the report and not the write (#303).
     // A printed brief is parsed and recorded in one import step, so its failures cannot be split and stay unknown.
     let raw: unknown;
     try {
@@ -1135,7 +1143,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         ? importReviewFile(root, file, "brief", run).id
         : recordReview(root, raw, { label: file, run }).id;
     } catch (error) {
-      observed.cause = raw === undefined ? "unknown" : "recording-error";
+      observed.cause = error instanceof ApprovalObligationRefusal ? "invalid-report"
+        : raw === undefined ? "unknown" : "recording-error";
       throw refusal(error);
     }
     observed.recorded = id;

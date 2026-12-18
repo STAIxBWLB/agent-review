@@ -330,7 +330,7 @@ case `next` is also printed and the command exits 1.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"3.3.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"4.0.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade
@@ -613,6 +613,22 @@ and environment key names used by the shared server.
 
 ## Running a review
 
+A report that approves a numbered PR is refused while a blocking finding that
+PR still holds stays open, whether its own findings omit the ID or name it and
+leave it open. `arev record`, `arev_record`, `arev import` and `arev run` all
+refuse it before the ledger write, so nothing is appended. The report must
+settle the finding as `fixed` or `false_positive` with evidence, or report it
+open under the verdict `changes_requested`. The check reads the approval's own
+PR thread at its head: a disposition that applies to the whole thread settles
+the finding, while one recorded against a single review does not, and
+advisory, `pre_existing` or other-PR findings impose nothing. Reading is
+unchanged, so an older approval that omitted an ID still shows and exports as
+the approval it is, and coverage or a latched round stop still stops the gate
+on its own. `CORE_CONTRACT` 4.0.0 covers this: a core `recordReview` call now
+refuses an approval the gate would still report open, where before the ledger
+took it, so a host that records through the core must settle a blocker its
+rejection drops before it records and attach evidence to a `fixed` it maps.
+
 When `arev run` fails after the reviewer process started, it prints
 `arev run: failure cause: <cause>` before the refusal, with one of
 `spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`, `quota-exhausted`,
@@ -628,12 +644,13 @@ since Kimi names no reset time, and the next step is to wait or name another
 no captured marker, so their quota failures stay `nonzero-exit`; mark them with
 `arev host cooldown`.
 `nonzero-exit` is a numeric exit code, and an exit by a signal arev did not
-send is `unknown`. `invalid-report` is a JSON report refused against this run's
-packet before anything is written. A failure while recording it (the ledger,
-its lock or I/O) is `recording-error`, and a failure while importing a printed
-brief is `unknown`. A cleanup failure after the review was recorded keeps the
-record and says so. A run never retries or switches an explicitly chosen host,
-and remembers no failure other than a quota cooldown.
+send is `unknown`. `invalid-report` is a report refused for what it says before
+anything is written: a JSON report refused against this run's packet, or an
+approval refused for a blocker the PR still holds. A failure while recording it
+(the ledger, its lock or I/O) is `recording-error`, and a failure while
+importing a printed brief is `unknown`. A cleanup failure after the review was
+recorded keeps the record and says so. A run never retries or switches an
+explicitly chosen host, and remembers no failure other than a quota cooldown.
 
 ### Retained reviewer checkouts
 

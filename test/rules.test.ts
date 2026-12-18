@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { expect, spyOn, test } from "bun:test";
 import * as platform from "@staix/agent-mem/platform";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { reviewerPrompt } from "../src/run.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
@@ -377,4 +378,35 @@ test("selecting the lean rule changes the packet id for the same commits (#254)"
   } finally {
     deny.mockRestore();
   }
+});
+
+// Issue #311: a request typed without a PR can still carry one at run time, and that build reads the PR's previous
+// rounds from the ledger under AGENTHUB_HOME. The fixture refuses it before any packet work, so the ambient home, here
+// a path a ledger read fails on, is never the one a build reaches.
+test("a packet carrying a PR number is refused without the fixture's home (#311)", () => {
+  const { dir, git, home, write } = fixture();
+  write("file.txt", "before\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  write("file.txt", "after\n");
+  git("add", ".");
+  git("commit", "-qm", "head");
+  const head = git("rev-parse", "HEAD").trim();
+  // The range variant carries the PR number, so a request built as a PacketRequest reaches the overload taking no home.
+  const request = { kind: "range", base, head, pr: 7 } as const;
+  const blocked = join(home, "blocked-home");
+  writeFileSync(blocked, "");
+  const ambient = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = blocked;
+  try {
+    expect(() => isolatedPacket(dir, request))
+      .toThrow("isolatedPacket needs the fixture's home for a packet carrying a PR number");
+  } finally {
+    if (ambient === undefined) delete process.env.AGENTHUB_HOME;
+    else process.env.AGENTHUB_HOME = ambient;
+  }
+  // Naming the fixture's home builds the same request, and a request with no PR number needs no home at all.
+  expect(isolatedPacket(dir, request, home).packet.subject.pr).toBe(7);
+  expect(isolatedPacket(dir, { kind: "commit", commit: head }).packet.subject.pr).toBeUndefined();
 });

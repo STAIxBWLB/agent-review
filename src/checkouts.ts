@@ -1,14 +1,15 @@
 import { createHash, createPublicKey, generateKeyPairSync, type KeyObject, randomBytes, sign, verify } from "node:crypto";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
+import { KIMI_CONFIG_DIRECTORY } from "./host.ts";
 import { ledgerPath, loadLedgerFlock, Refusal, reviewHome, shown } from "./ledger.ts";
 import { workspaceFilterOptions } from "./packet.ts";
 import { PacketUsageError } from "./packet-cli.ts";
-import { reviewGit } from "./review-git.ts";
+import { reviewEnv, reviewGit } from "./review-git.ts";
 
 const RETAINED_MARKER = "arev-retained.json";
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
@@ -63,20 +64,34 @@ const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).di
 let tryLock: ReturnType<typeof loadLedgerFlock> | undefined;
 
 // Lock the parent inode, not a file a reviewer can remove. Process exit releases the lock.
-function lockParent(parent: string): Disposable {
-  const lock = tryLock ??= loadLedgerFlock(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
-  const fd = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+function lockParent(parent: string, original: ReturnType<typeof parentIdentity>): Disposable {
+  try { tryLock ??= loadLedgerFlock(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6"); }
+  catch {
+    throw new Refusal("Cannot load the native flock library for the reviewer parent",
+      "use Bun with the platform C library available, then retry");
+  }
+  let fd: number | undefined;
   try {
+    fd = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     const actual = fstatSync(fd, { bigint: true });
     const named = lstatSync(parent, { bigint: true });
-    if (!actual.isDirectory() || named.ino !== actual.ino || named.dev !== actual.dev || lock(fd) !== 0) {
-      throw new Refusal("Review or removal in progress, or parent cannot be locked", "wait for the operation to finish and retry");
+    if (!actual.isDirectory() || named.ino !== actual.ino || named.dev !== actual.dev ||
+        String(actual.dev) !== original.device || String(actual.ino) !== original.inode) {
+      throw new Refusal("Reviewer parent was replaced before locking", "inspect the retained directory and retry");
     }
-    return { [Symbol.dispose]: () => closeSync(fd) };
+    const errno = tryLock(fd);
+    if (errno === osConstants.errno.EAGAIN || errno === osConstants.errno.EWOULDBLOCK) {
+      throw new Refusal("Review or removal in progress", "wait for the operation to finish and retry");
+    }
+    if (errno !== 0) throw new Refusal("Cannot lock the reviewer parent (flock returned errno " + errno + ")",
+      "check permissions and use a filesystem that supports directory locking");
   } catch (error) {
-    closeSync(fd);
-    throw error;
+    if (fd !== undefined) closeSync(fd);
+    if (error instanceof Refusal) throw error;
+    throw new Refusal("Cannot open or verify the reviewer parent for locking",
+      "check directory permissions and whether the parent was removed or replaced, then retry");
   }
+  return { [Symbol.dispose]: () => closeSync(fd) };
 }
 
 function parentIdentity(parent: string) {
@@ -134,15 +149,14 @@ export function createReviewerParent(cwd: string) {
     mkdirSync(parent, { mode: 0o700 });
     const original = parentIdentity(parent);
     let lock: Disposable;
-    try { lock = lockParent(parent); }
-    catch {
+    try { lock = lockParent(parent, original); }
+    catch (error) {
       // No reviewer has started. Never clean up a replacement or a populated directory.
       try {
         const current = parentIdentity(parent);
         if (current.device === original.device && current.inode === original.inode) rmdirSync(parent);
       } catch { /* Leave unexpected contents for inspection. */ }
-      throw new Refusal("Cannot lock the new reviewer parent",
-        "check that the filesystem under AGENTHUB_HOME supports directory locking with flock and retry");
+      throw error;
     }
 
     function markRetained(head: string): void {
@@ -385,25 +399,60 @@ function registration(gitDir: string, checkout: string): string | undefined {
   return match;
 }
 
+interface RunnerLeftovers {
+  directories: Map<string, string>;
+  links: Map<string, string>;
+}
+
+// Match only the direct links made by createKimiHome. Compare the stored link
+// bytes with the caller's configured paths without opening or resolving a target.
+function kimiLinks(cwd: string, directory: string, names: string[], original?: RunnerLeftovers): Map<string, string> {
+  const env = reviewEnv();
+  const source = resolve(cwd, env.KIMI_CODE_HOME || join(env.HOME ?? homedir(), KIMI_CONFIG_DIRECTORY));
+  const links = new Map<string, string>();
+  if (names.includes("sessions")) keep("kimi-home contains Kimi session data",
+    "inspect and save any logs you need, then delete kimi-home/sessions before retrying");
+  for (const name of names) {
+    const file = join(directory, name);
+    const stat = lstatSync(file, { bigint: true });
+    if (!["config.toml", "credentials", "oauth", "device_id"].includes(name) ||
+        !stat.isSymbolicLink() || stat.nlink !== 1n || (process.getuid && stat.uid !== BigInt(process.getuid())) ||
+        !readlinkSync(file, { encoding: "buffer" }).equals(Buffer.from(join(source, name)))) {
+      keep("kimi-home contains unexpected files or links",
+        "retry with the original KIMI_CODE_HOME or inspect and delete unexpected entries in kimi-home, never their targets");
+    }
+    const id = stat.dev + ":" + stat.ino;
+    if (original && original.links.get(file) !== id) keep("a kimi-home link appeared or was replaced during removal");
+    links.set(file, id);
+  }
+  return links;
+}
+
 // An interrupted run can leave its private directories beside the worktree.
 // Never recurse into them or accept a new directory during the Git checks.
-function runnerDirectories(parent: string, allowChanged: boolean, original?: Map<string, string>): Map<string, string> {
-  const found = new Map<string, string>();
+function runnerLeftovers(cwd: string, parent: string, allowChanged: boolean, original?: RunnerLeftovers): RunnerLeftovers {
+  const found: RunnerLeftovers = { directories: new Map(), links: new Map() };
   for (const name of readdirSync(parent)) {
     if (name === RETAINED_MARKER || name === "checkout") continue;
     if (!["launch", "hub-state", "kimi-home"].includes(name)) {
       keep("parent contains other files or a moved worktree", "inspect and save them outside the parent before retrying");
     }
-    if (!allowChanged) keep("parent still contains " + name, "inspect it and use --changed PATH for an empty runner directory");
+    if (!allowChanged) keep("parent still contains " + name, "inspect it and use --changed PATH to discard runner leftovers");
     const directory = join(parent, name);
     const stat = lstatSync(directory, { bigint: true });
     if (!stat.isDirectory() || (stat.mode & 0o777n) !== 0o700n ||
-        (process.getuid && stat.uid !== BigInt(process.getuid())) || readdirSync(directory).length) {
-      keep(name + " is not an empty private runner directory", "inspect it and move any contents to safety before retrying");
+        (process.getuid && stat.uid !== BigInt(process.getuid()))) {
+      keep(name + " is not a private runner directory", "inspect it and move it outside the parent before retrying");
     }
     const id = stat.dev + ":" + stat.ino;
-    if (original && original.get(directory) !== id) keep(name + " appeared or was replaced during removal");
-    found.set(directory, id);
+    if (original && original.directories.get(directory) !== id) keep(name + " appeared or was replaced during removal");
+    found.directories.set(directory, id);
+    const contents = readdirSync(directory);
+    if (name === "kimi-home") found.links = kimiLinks(cwd, directory, contents, original);
+    else if (name === "hub-state" && contents.includes("cli-audit")) keep("hub-state contains audit data",
+      "inspect and save any audit records you need, then delete hub-state/cli-audit before retrying");
+    else if (contents.length) keep(name + " contains other files",
+      "inspect and save what you need, then delete the remaining contents of " + name + " before retrying");
   }
   return found;
 }
@@ -421,13 +470,13 @@ function checkLink(checkout: string, admin: string | undefined): void {
 function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): Removal {
   const { path, checkout, original } = entry;
   try {
-    using lock = lockParent(path);
+    using lock = lockParent(path, original);
     const directory = dirname(path);
     const file = join(path, RETAINED_MARKER);
-    const checkParent = (previous?: Map<string, string>) => {
+    const checkParent = (previous?: RunnerLeftovers) => {
       const current = parentIdentity(path);
       if (current.device !== original.device || current.inode !== original.inode) keep("parent was replaced");
-      return runnerDirectories(path, allowChanged, previous);
+      return runnerLeftovers(cwd, path, allowChanged, previous);
     };
     if (retainedDirectory(cwd, "list") !== directory) keep("retained directory changed");
     const leftovers = checkParent();
@@ -436,6 +485,9 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     const hadMarker = present(file);
     const saved = hadMarker ? readBytes(file) : undefined;
     if (hadMarker && !saved) keep("unsafe retention marker");
+    const checkMarker = () => {
+      if (present(file) !== hadMarker || (saved && !readBytes(file)?.equals(saved))) keep("retention marker changed");
+    };
     const gitDir = repositoryDirectory(cwd);
     const marker = verifiedMarker(path, receiptIndex(directory).get(original.parent));
     if (marker && marker.gitDir !== gitDir) keep("different Git directory", "run this command from the repository that owns the checkout");
@@ -471,6 +523,7 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
       }
       checkTarget();
       if (present(join(admin, "locked"))) keep("worktree registration is locked");
+      checkMarker();
       if (marker && !verifiedMarker(path, receiptIndex(directory).get(original.parent))) keep("retention evidence changed");
       // Git owns both the worktree and its registration, including when the directory
       // has already gone. Never recursively delete a parent or sweep other registrations.
@@ -481,10 +534,13 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     if (registration(gitDir, checkout) || present(checkout) || (admin && present(admin))) {
       keep("cannot confirm removal of the checkout and its registration");
     }
-    for (const leftover of checkParent(leftovers).keys()) rmdirSync(leftover);
+    const remaining = checkParent(leftovers);
+    checkMarker();
+    for (const link of remaining.links.keys()) unlinkSync(link);
+    for (const leftover of remaining.directories.keys()) rmdirSync(leftover);
     // A late file prevents rmdir. Preserve the original marker for a retry in that case.
     if (saved) {
-      if (!readBytes(file)?.equals(saved)) keep("retention marker changed");
+      checkMarker();
       unlinkSync(file);
     }
     try { rmdirSync(path); }

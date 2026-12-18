@@ -733,12 +733,21 @@ temporary storage. For an old checkout, inspect and save changes, then run
 After an interrupted run, wait for the reviewer to stop and inspect the
 parent. Use `arev checkouts remove --changed PATH` with the listed parent
 path to clear an empty, unregistered `unknown` parent or discard the
-interrupted checkout. Only this explicit request can also remove empty,
-private `launch`, `hub-state` and `kimi-home` directories after the
-registration checks. Inspect and move any contents to safety first.
+interrupted checkout. Only this explicit request can also remove the
+runner's private `launch`, `hub-state` and `kimi-home` directories after
+the registration checks.
+
+These directories must be empty except for the runner's Kimi links. Use
+the same `KIMI_CODE_HOME` (default `~/.kimi-code`) as the interrupted run.
+Removal unlinks only `config.toml`, `credentials`, `oauth` and `device_id`
+in `kimi-home` that point to their matching paths in that home. It never
+follows the links. Kimi session logs in `kimi-home/sessions`, audit records
+in `hub-state/cli-audit` and other files block removal. Inspect and save
+what you need, then delete those entries from the retained parent before
+retrying. Leave the original Kimi home untouched.
 
 The runner locks the parent while active. Removal checks the lock, contents,
-Git links and current state again. It keeps symlinks, locked registrations,
+Git links and current state again. It keeps other symlinks, locked registrations,
 parents with extra files and moved worktrees. If the `.git` link is missing,
 inspect the checkout and repair the link before retrying. Save any populated
 submodules before considering a manual `git worktree remove --force PATH`.

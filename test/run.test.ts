@@ -249,6 +249,19 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
     writeFileSync(${JSON.stringify(runCwdFile)}, process.cwd());
     if (mode === "interrupted") {
+      if (host === "kimi") {
+        const home = process.env.KIMI_CODE_HOME;
+        const links = Object.fromEntries(readdirSync(home).map(name => [name, readlinkSync(home + "/" + name)]));
+        writeFileSync(${JSON.stringify(kimiLinksFile)}, JSON.stringify(links));
+        if (existsSync(${JSON.stringify(join(sandbox, "write-session"))})) {
+          mkdirSync(home + "/sessions/nested", { recursive: true });
+          writeFileSync(home + "/sessions/nested/session.jsonl", "fixture session");
+        }
+      }
+      if (existsSync(${JSON.stringify(join(sandbox, "write-audit"))})) {
+        if (Bun.spawnSync(["ahub", "--version"], { cwd: checkout }).exitCode !== 0) process.exit(17);
+      }
+      writeFileSync(out + "/ready", "");
       const deadline = Date.now() + 15000;
       while (!existsSync(out + "/stop") && Date.now() < deadline) await Bun.sleep(25);
       writeFileSync(out + "/stopped", "");
@@ -1486,19 +1499,32 @@ test("#300 a replaced checkout cannot inherit --changed consent during registrat
   expect(existsSync(join(backup, "changed-by-reviewer.txt"))).toBe(true);
 });
 
-test("#310 only a named --changed parent clears a really interrupted review", async () => {
+test.each(["codex", "kimi", "session", "audit"] as const)("#310 an interrupted review clears only runner leftovers (%s)", async kind => {
   const temp = mkdtempSync(join(tmpdir(), "arev-interrupt-"));
   scratch.push(temp);
-  const f = reviewer("interrupted", "# Review\n", "codex", "", { TMPDIR: temp });
+  const host = kind === "codex" ? "codex" : "kimi";
+  const source = join(temp, "caller");
+  mkdirSync(join(source, "oauth"), { recursive: true });
+  writeFileSync(join(source, "oauth", "fixture"), "fixture oauth");
+  for (const name of ["config.toml", "credentials", "device_id"]) writeFileSync(join(source, name), "fixture");
+  const caller = checkoutTree(source);
+  const f = reviewer("interrupted", "# Review\n", host, "", { TMPDIR: temp, KIMI_CODE_HOME: source });
+  if (kind === "session" || kind === "audit") writeFileSync(join(f.sandbox, "write-" + kind), "");
+  if (kind === "audit") writeFileSync(join(f.bin, "ahub"), `#!/bin/sh
+mkdir -p "$AGENTHUB_STATE_DIR/cli-audit"
+echo '{}' > "$AGENTHUB_STATE_DIR/cli-audit/x.json"
+`);
   const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../bin/arev.js"),
-    "run", "--host", "codex", "--implementer", "qwen", "--out", f.out], { cwd: f.dir, env: {
+    "run", "--host", host, "--implementer", "qwen", "--out", f.out], { cwd: f.dir, env: {
+      KIMI_CODE_HOME: source,
       HOME: f.userHome, PATH: f.bin + ":/usr/bin:/bin", AGENTHUB_HOME: f.home, TMPDIR: temp,
       GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir },
     stdout: "ignore", stderr: "ignore" });
   try {
     const deadline = Date.now() + 15_000;
-    while (!existsSync(f.runCwdFile) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
-    expect(existsSync(f.runCwdFile)).toBe(true);
+    const ready = join(f.out, "ready");
+    while (!existsSync(ready) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+    expect(existsSync(ready)).toBe(true);
   } finally {
     if (child.exitCode === null) child.kill("SIGKILL");
     await child.exited;
@@ -1510,17 +1536,35 @@ test("#310 only a named --changed parent clears a really interrupted review", as
   expect(existsSync(stopped)).toBe(true);
   const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
   const checkout = join(parent, "checkout");
-  expect(readdirSync(parent).sort()).toEqual(["checkout", "hub-state", "launch"]);
+  if (host === "kimi") {
+    expect(JSON.parse(readFileSync(f.kimiLinksFile, "utf8"))).toEqual(Object.fromEntries(
+      ["config.toml", "credentials", "oauth", "device_id"].map(name => [name, join(source, name)])));
+  }
+  const before = checkoutTree(parent);
   expect(JSON.parse(f.cli("checkouts", "list", "--json").stdout).checkouts).toMatchObject([{ path: parent, ...unknownRetention }]);
   const bulk = f.cli("checkouts", "remove", "--all", "--json");
   expect(bulk.status).toBe(0);
   expect(JSON.parse(bulk.stdout)).toEqual({ removals: [] });
   const plain = f.cli("checkouts", "remove", parent);
   expect(plain.status).toBe(1);
-  expect(plain.stdout).toMatch(/(hub-state|launch).*--changed PATH/);
+  expect(plain.stdout).toMatch(/(hub-state|launch|kimi-home).*--changed PATH/);
+  if (kind === "session" || kind === "audit") {
+    const refused = f.cli("checkouts", "remove", "--changed", parent, "--json");
+    expect(refused.status).toBe(1);
+    const [row] = JSON.parse(refused.stdout).removals;
+    expect(row.removed).toBe(false);
+    expect(row.reason).toContain(kind === "session" ? "kimi-home/sessions" : "hub-state/cli-audit");
+    expect(row.reason).toContain("delete");
+    expect(checkoutTree(parent)).toEqual(before);
+    expect(f.git("worktree", "list", "--porcelain")).toContain(checkout);
+    expect(checkoutTree(source)).toEqual(caller);
+    return;
+  }
   f.git("worktree", "lock", checkout);
-  expect(f.cli("checkouts", "remove", "--changed", parent).status).toBe(1);
-  expect(readdirSync(parent).sort()).toEqual(["checkout", "hub-state", "launch"]);
+  const locked = f.cli("checkouts", "remove", "--changed", parent);
+  expect(locked.status).toBe(1);
+  expect(locked.stdout).toContain("locked");
+  expect(checkoutTree(parent)).toEqual(before);
   f.git("worktree", "unlock", checkout);
   expect(f.git("worktree", "list", "--porcelain")).toContain(checkout);
   const named = f.cli("checkouts", "remove", "--changed", parent, "--json");
@@ -1528,6 +1572,7 @@ test("#310 only a named --changed parent clears a really interrupted review", as
   expect(JSON.parse(named.stdout)).toEqual({ removals: [{ path: parent, removed: true }] });
   expect(f.git("worktree", "list", "--porcelain")).not.toContain(checkout);
   expect(existsSync(parent)).toBe(false);
+  expect(checkoutTree(source)).toEqual(caller);
 }, 30_000);
 
 test("#310 an empty unregistered unknown parent requires explicit consent", () => {
@@ -1541,7 +1586,7 @@ test("#310 an empty unregistered unknown parent requires explicit consent", () =
   expect(existsSync(f.marker)).toBe(true);
 });
 
-test("#310 only empty private runner directories can accompany a named checkout", () => {
+test("#310 a named checkout keeps unexpected files, linked directories and substituted Kimi links", () => {
   const f = retainedRun();
   rmSync(join(f.checkout, "changed-by-reviewer.txt"));
   const launch = join(f.parent, "launch");
@@ -1559,21 +1604,77 @@ test("#310 only empty private runner directories can accompany a named checkout"
   expect(f.snapshot()).toEqual(before);
   rmSync(home);
   mkdirSync(home, { mode: 0o700 });
-  expect(remove(f, 0, "--changed", f.checkout)).toEqual([{ path: f.parent, removed: true }]);
+  const config = join(home, "config.toml");
+  writeFileSync(config, "preserve");
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toContain("kimi-home");
+  expect(readFileSync(config, "utf8")).toBe("preserve");
+  renameSync(config, join(f.sandbox, "config.saved"));
+  symlinkSync(join(f.sandbox, "config.saved"), config);
+  const substituted = f.snapshot();
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toContain("kimi-home");
+  expect(f.snapshot()).toEqual(substituted);
 });
 
-test("#310 failing to lock a new parent reports the lock and leaves no empty entry", () => {
+test.each([
+  ["library", '() => { throw new Error("unavailable"); }', /load.*flock.*library.*Bun/s],
+  ["open", '() => { fs.rmdirSync(parent()); return () => 0; }', /open.*reviewer parent.*permissions/s],
+  ["replacement", '() => { const p = parent(); fs.renameSync(p, retained + "/saved"); fs.mkdirSync(p); return () => 0; }',
+    /parent was replaced.*inspect/s],
+  ["busy", '() => () => constants.errno.EAGAIN', /in progress.*wait for the operation/s],
+  ["flock", '() => () => constants.errno.EPERM', /lock.*reviewer parent.*flock.*filesystem/s],
+] as const)("#310 a new parent lock failure identifies the cause and preserves replacements (%s)", (cause, load, expected) => {
   const f = reviewer("json");
   const result = runWithSetup(f, `
     import { spyOn } from "bun:test";
+    import fs from "node:fs";
+    import { constants } from "node:os";
     import * as ledger from ${JSON.stringify(new URL("../src/ledger.ts", import.meta.url).href)};
-    spyOn(ledger, "loadLedgerFlock").mockReturnValue(() => 1);
+    const retained = ${JSON.stringify(retainedRoot(f))};
+    const parent = () => retained + "/" + fs.readdirSync(retained)[0];
+    spyOn(ledger, "loadLedgerFlock").mockImplementation(${load});
   `);
-  expect(result.status).toBe(1);
-  expect(result.stderr).toMatch(/Cannot lock the new reviewer parent.*flock/s);
+  expect(result.status, cause).toBe(1);
+  expect(result.stderr).toMatch(expected);
   expect(result.stderr).not.toContain("Cannot create");
   expect(f.starts()).toBe(0);
-  expect(readdirSync(retainedRoot(f))).toEqual([]);
+  const entries = readdirSync(retainedRoot(f));
+  if (cause === "replacement") {
+    expect(entries).toContain("saved");
+    expect(entries.some(name => name.startsWith("arev-review-worktree-"))).toBe(true);
+  } else expect(entries).toEqual([]);
+});
+
+test("#310 a replacement Kimi link with the same target does not inherit removal consent", () => {
+  const f = retainedRun();
+  const home = join(f.parent, "kimi-home");
+  mkdirSync(home, { mode: 0o700 });
+  const link = join(home, "oauth");
+  const target = join(f.userHome, ".kimi-code", "oauth");
+  symlinkSync(target, link);
+  const saved = join(f.sandbox, "original-link");
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list --porcelain -z"*) mv ' + JSON.stringify(link) + " " +
+    JSON.stringify(saved) + " && ln -s " + JSON.stringify(target) + " " + JSON.stringify(link) + " ;; esac");
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("replaced");
+  expect(readlinkSync(link)).toBe(target);
+  expect(readlinkSync(saved)).toBe(target);
+  expect(existsSync(f.marker)).toBe(true);
+  expect(f.registered()).toContain(f.checkout);
+});
+
+test.each([false, true])("#310 a late marker change preserves all runner directories (Kimi link %p)", withLink => {
+  const f = retainedRun();
+  f.git("worktree", "remove", "--force", f.checkout);
+  for (const name of ["launch", "hub-state", "kimi-home"]) mkdirSync(join(f.parent, name), { mode: 0o700 });
+  const link = join(f.parent, "kimi-home", "credentials");
+  const target = join(f.userHome, ".kimi-code", "credentials");
+  if (withLink) symlinkSync(target, link);
+  const first = join(f.sandbox, "listed");
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list --porcelain -z"*) if [ -f ' + JSON.stringify(first) +
+    ' ]; then echo changed > ' + JSON.stringify(f.marker) + '; else touch ' + JSON.stringify(first) + '; fi ;; esac');
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("marker changed");
+  expect(readdirSync(f.parent).sort()).toEqual(["arev-retained.json", "hub-state", "kimi-home", "launch"]);
+  if (withLink) expect(readlinkSync(link)).toBe(target);
+  expect(readFileSync(f.marker, "utf8")).toBe("changed\n");
 });
 
 test("#310 --all skips extra files in changed or gone parents without reporting a failure", () => {

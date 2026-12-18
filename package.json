@@ -1,7 +1,7 @@
 {
   "name": "@staix/agent-review",
   "version": "0.34.0",
-  "coreContract": "3.2.0",
+  "coreContract": "3.3.0",
   "description": "Deterministic review tooling for coding agents",
   "type": "module",
   "license": "MIT",

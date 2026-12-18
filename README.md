@@ -330,7 +330,7 @@ case `next` is also printed and the command exits 1.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"3.2.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"3.3.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade
@@ -437,6 +437,44 @@ actual `actor`, the head and a `delegation` receipt. `arev show --pr N`
 and its `--json` form distinguish these actions from terminal decisions
 and ordinary agent resolutions. No task approval or status post follows
 from the call.
+
+### A carried blocker omitted by an approval
+
+An older approval can omit a blocking finding that still keeps the PR gate
+open. Ordinary delegated `resolve` continues to refuse that ID. To record
+one verified fix, the host needs a separate direct instruction covering
+both reviews, the evidence and the rationale. The host must authenticate
+the conductor session and check the task, repository and live PR head.
+
+Enable this operation only with core major 3, minor 3 or later. Check the
+manifest before import, require a matching runtime version, and check for
+both `conductorSnapshot` and `applyCarriedFinding`. Upgrade readers of the
+shared ledger before enabling writes. On an unsupported installation or
+a refusal, leave the review open. Never retry through ordinary resolution
+or by targeting the earlier record.
+
+```ts
+const { project, revision } = core.conductorSnapshot(cwd, { home })
+const action = { kind: "resolve_carried", project, revision, pr, head, record,
+  sourceHead, sourceRecord, finding, as: "fixed", evidence, rationale
+} as const satisfies core.CarriedFindingAction
+const result = core.applyCarriedFinding(cwd, action, (request, digest) =>
+  host.verifyDirectInstruction(session, request, digest), { home })
+```
+
+Use full hashes. `record` must be the latest approval on the numbered PR.
+`sourceRecord` must be the last report naming the open ID on that PR,
+on a different head. Supply 1 to 16 evidence references (up to 512 bytes
+each) and a rationale (up to 2048 bytes). The host verifies the evidence.
+AREV checks the snapshot, both records and the effective blocker under
+the ledger lock. Coverage skips and other dispositions are ineligible.
+
+The v1 `resolve` event stores the current head, `delegation.record` and
+`delegation.source` with the earlier `{ head, record }`. Ledger order
+identifies the selected approval even if a later review repeats its
+content hash. A retry of the identical instruction returns
+`already_applied`. Run the gate again to check other findings, coverage
+and any latched stop. This call makes no other change.
 
 ### Ledger JSONL export
 

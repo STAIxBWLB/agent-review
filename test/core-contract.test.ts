@@ -22,7 +22,9 @@ test("package.json coreContract matches the runtime export", () => {
 test("#304 the host enables carried fixes only with a compatible declared and loaded capability", () => {
   const supports = (contract: string, loaded: Partial<typeof core>) => {
     const [major, minor] = contract.split(".").map(Number);
-    return major === 3 && minor! >= 3 && loaded.CORE_CONTRACT === contract &&
+    // 3.3.0 added the carried-fix API and 4.0.0 keeps it, so a host accepts that shape at either major and refuses 3.2.0.
+    const carriedFixes = major! > 3 || (major === 3 && minor! >= 3);
+    return carriedFixes && loaded.CORE_CONTRACT === contract &&
       typeof loaded.conductorSnapshot === "function" && typeof loaded.applyCarriedFinding === "function";
   };
   expect(supports(manifest.coreContract, core)).toBe(true);
@@ -33,7 +35,8 @@ test("#304 the host enables carried fixes only with a compatible declared and lo
 
 test("#283 a host detects the additive API, verifies one frozen request and recognizes its receipt", () => {
   const [major, minor] = manifest.coreContract.split(".").map(Number);
-  expect(major === 3 && minor! >= 2 && core.CORE_CONTRACT === manifest.coreContract).toBe(true);
+  expect(major! > 3 || (major === 3 && minor! >= 2), "3.2.0 added the conductor API").toBe(true);
+  expect(core.CORE_CONTRACT).toBe(manifest.coreContract);
   expect(typeof core.applyConductorAction).toBe("function");
   expect(typeof core.conductorSnapshot).toBe("function");
   const { dir, home, git, write } = fixture();

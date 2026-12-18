@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `arev run` isolates `ahub` state when the command resolves the detached checkout as its project root (#295). Nested projects can still write audit files inside the checkout (#299). Any checkout change, including an ignored file, voids the review.
+
 ## 0.33.0
 
 When Kimi's quota runs out, Kimi is kept out of default rotation for a while; Claude

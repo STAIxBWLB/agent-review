@@ -550,6 +550,7 @@ esac
       }
     }
   }
+});
 
 // Issue #296: a run's own TMPDIR keeps the listed checkouts to this case.
 function retainedRun() {

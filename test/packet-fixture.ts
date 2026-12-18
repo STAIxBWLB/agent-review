@@ -13,11 +13,17 @@ afterEach(() => {
 /**
  * A packet carrying a PR number reads that PR's previous rounds from the review ledger (`previousRounds`), and that
  * read resolves `AGENTHUB_HOME` from the environment, so such a build runs with the fixture's home: a test never
- * touches the real one. The overload refuses a PR build that names no home.
+ * touches the real one. The overload refuses a PR build that names no home, and the build refuses it again at run time,
+ * because a request typed as the second overload can still carry a PR number (#311).
  */
 export function isolatedPacket(cwd: string, request: PacketRequest & { pr: number }, home: string): PacketBundle;
 export function isolatedPacket(cwd: string, request: PacketRequest, home?: string): PacketBundle;
 export function isolatedPacket(cwd: string, request: PacketRequest, home?: string): PacketBundle {
+  // The type says the second overload has no PR, but a request built as a `PacketRequest` can carry one: the run-time
+  // check is what keeps such a build off the ambient home.
+  if (home === undefined && (request.kind === "pr" || (request.kind === "range" && request.pr !== undefined))) {
+    throw new Error("isolatedPacket needs the fixture's home for a packet carrying a PR number");
+  }
   const previous = Object.fromEntries(["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME", "AGENTHUB_HOME"]
     .map(key => [key, process.env[key]]));
   const config = mkdtempSync(join(tmpdir(), "arev-config-"));

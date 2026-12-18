@@ -615,13 +615,18 @@ function cleanCheckout(checkout: string, head: string, gitFile: string, filters:
 function lastJsonReport(source: string, host: string): unknown {
   // Kimi's text renderer prefixes the first line of an answer with a bullet.
   if (host === "kimi") source = source.replace(/^[ \t]*•[ \t]+(?=```json[ \t]*\r?$)/gim, "");
-  const blocks = [...source.matchAll(/^[ \t]*```json[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*$/gim)];
-  const value = blocks.at(-1)?.[1];
-  if (value === undefined) return undefined;
-  try {
-    const report: unknown = JSON.parse(value);
-    return report && typeof report === "object" && Object.hasOwn(report, "packet") ? report : undefined;
-  } catch { return undefined; }
+  const opening = [...source.matchAll(/^[ \t]*```json[ \t]*\r?$/gim)].at(-1);
+  // Malformed JSON must fail here. Returning undefined sends the file to the brief importer.
+  if (!opening) {
+    // A brief can itself be a JSON object. Check its syntax before importing.
+    if (/^\s*[{\[]/.test(source)) JSON.parse(source);
+    return undefined;
+  }
+  const body = source.slice(opening.index + opening[0].length);
+  const end = body.search(/^[ \t]*```[ \t]*$/m);
+  if (end < 0) throw new Error("Unclosed JSON report");
+  const report: unknown = JSON.parse(body.slice(0, end));
+  return report && typeof report === "object" && Object.hasOwn(report, "packet") ? report : undefined;
 }
 
 /**
@@ -853,11 +858,13 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   observed.host = host;
   const homes = hostConfigHomes(cwd, root, host);
 
-  if (!options.again && events.some(event => {
+  // A retry printed below repeats this invocation, so it has to carry the --again this head already needs (#311).
+  const recordedAtHead = events.some(event => {
     if (event.type !== "record" || event.record.reviewer.id !== host) return false;
     const subject = event.record.packet.subject;
     return subject.head === head && inThread(subject.pr, subject.head, pr, head);
-  })) {
+  });
+  if (!options.again && recordedAtHead) {
     throw new Refusal(`Host ${host} already recorded a review for head ${head}.`,
       "use the existing record, or pass --again to rerun this reviewer");
   }
@@ -1040,6 +1047,18 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       observed.cause = "cleanup-failure";
       throw streamRefusal;
     }
+    // Repeat the selected review on its original thread. Omitting --out gives each attempt a fresh directory.
+    // Quota and withheld-output retries need --again only to get past the repeat check above.
+    const again = quota || screening.refused.length > 0 ? recordedAtHead : options.again;
+    const invocation = ["arev run",
+      ...(pr === undefined ? [] : ["--pr", String(pr)]),
+      ...(options["expect-base"] === undefined ? [] : ["--expect-base", options["expect-base"]]),
+      ...(options["expect-head"] === undefined ? [] : ["--expect-head", options["expect-head"]]),
+      "--host", host, "--implementer", options.implementer,
+      ...(options.model === undefined ? [] : ["--model", options.model]),
+      ...(again ? ["--again"] : []),
+    ].join(" ");
+    const fresh = `rerun ${invocation}, which names no --out and so writes a fresh output directory`;
     if (screening.refused.length) {
       observed.cause = "withheld-output";
       // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
@@ -1047,10 +1066,14 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       if (host === "pi" && !options["keep-session"]) {
         const answerOnly = screening.refused.every(entry => /^reviewer\.stdout: [0-9]+ redacted line\(s\)$/.test(entry));
         throw new Refusal(`Reviewer output was withheld (${answerOnly ? "Pi's answer held a secret-shaped value" : screening.refused.join(", ")})`,
-          "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers");
+          pr === undefined
+            ? "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers"
+            : `${fresh}, or pass --keep-session to keep the redacted answers`);
       }
       throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
-        `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);
+        pr === undefined
+          ? `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`
+          : `inspect the redacted output in ${shown(out)} and ${fresh}. Choose a reviewer that does not print sensitive values`);
     }
 
     const stdout = join(out, STDOUT_FILE);
@@ -1058,13 +1081,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const staged = join(out, RUN_REPORT_FILE);
     const hasStagedReport = existsSync(staged);
     let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
-    // Pi's kept stdout is its event stream, never a report to import, so a Pi failure names the decoded answer once it
-    // exists and otherwise a fresh rerun (#211).
-    let retry = host === "pi"
-      ? "rerun arev run --host pi with a fresh --out directory"
-      : hasStagedReport
-      ? `inspect ${shown(file)} and rerun arev run with a fresh output directory`
-      : `inspect ${shown(file)} and use arev record or arev import --from brief with a corrected report`;
+    // A run that stops before a report is read has nothing to correct, so its next step is the retry itself. Pi's kept
+    // stdout is its event stream, never a report to import (#211).
+    let retry = fresh;
     // Pi printed a JSON event stream, already screened as reviewer output: its final answer becomes the response, and
     // the model it names becomes the attested model (issue #210). A final answer that stopped on an error fails the run.
     const stream = host === "pi" ? piStream(piEvents ?? "") : undefined;
@@ -1083,20 +1102,21 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     if (outcome.reason !== undefined || outcome.code !== 0) {
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
       observed.cause = typeof outcome.code !== "number" ? "unknown" : quota ? "quota-exhausted" : "nonzero-exit";
-      // There is no report to correct: the host had no quota left, so the next step is time or another host.
-      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or rerun arev run with --host naming another reviewer and a fresh --out directory`;
+      if (quota) {
+        const wait = quotaUntil ? `wait until ${quotaUntil}` : "wait for its quota to reset";
+        retry = pr === undefined
+          ? `${wait}, or rerun arev run with --host naming another reviewer and a fresh --out directory`
+          : `${wait}, then ${fresh}. To retry sooner, choose another reviewer with --host`;
+      }
       throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {
       if (stream.text === undefined) {
         observed.cause = "unsupported-output";
-        throw new Refusal("Pi's output has no final assistant message", "rerun arev run --host pi with a fresh --out directory");
+        throw new Refusal("Pi's output has no final assistant message", retry);
       }
       writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
       file = response;
-      if (options["keep-session"]) {
-        retry = `inspect ${shown(response)} and use arev record or arev import --from brief with a corrected report`;
-      }
       if (stream.model !== undefined) {
         // A short model id can name different models at different providers, so the attested id carries the provider.
         const id = stream.provider === undefined ? stream.model : `${stream.provider}/${stream.model}`;
@@ -1114,20 +1134,28 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
 
     const source = readFileSync(file, "utf8");
     let id: string;
-    // A report refused for what it says keeps its own next step, which asks for a corrected report: the run's generic
-    // retry would send the reviewer back to the same report the ledger just refused (#303).
-    // The obligation refusal's own next step speaks to the report's author, whose process has exited here, so the run
-    // adds the command the person who ran it can type (#303).
-    const refusal = (error: unknown) =>
-      new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report",
-        error instanceof ApprovalObligationRefusal
-          ? `${error.next}; then correct ${shown(file)} and record it with arev record, or rerun arev run --host ${host} with a fresh --out directory`
-          : retry);
+    let raw: unknown;
+    // Only an approval refusal proves the importer parsed a brief. A staged
+    // report needs the run's attestation, so never suggest recording it manually.
+    const refusal = (error: unknown) => {
+      const message = error instanceof Refusal ? error.message : "Cannot read a valid reviewer report";
+      if (!(error instanceof ApprovalObligationRefusal)) {
+        // Identify the saved answer separately from Pi's event stream without suggesting a format for it.
+        return new Refusal(file === response ? `${message} (${shown(file)})` : message, fresh);
+      }
+      let next = fresh;
+      if (!hasStagedReport && shown(file) === file) {
+        const path = `'${file.replaceAll("'", "'\\''")}'`;
+        next = raw === undefined
+          ? `correct ${path} and import it with arev import --from brief ${path}, or ${fresh}`
+          : `save the corrected report as plain JSON in ${path} and record it with arev record ${path}, or ${fresh}`;
+      }
+      return new Refusal(message, `${error.next}. Then ${next}`);
+    };
     // The report is validated against this run's packet before anything is written, so a refusal here is the report's
     // own (#241). A failure of the recording step after it is a recording error (#242): the ledger, its lock or I/O,
     // except the approval obligation, which judges the report and not the write (#303).
     // A printed brief is parsed and recorded in one import step, so its failures cannot be split and stay unknown.
-    let raw: unknown;
     try {
       raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
       if (raw !== undefined) {

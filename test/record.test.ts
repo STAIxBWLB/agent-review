@@ -1728,6 +1728,35 @@ test("#303: the brief's previous-rounds lines state the approval rule before the
   expect(previous(undefined)).toEqual([]);
 });
 
+// Issue #311: the note is read from the replay an approval is judged by, so it states what an approval owes and never
+// depends on which resolution was appended last.
+test("#311: the delegated note follows the approval's replay, not the resolve order", () => {
+  const { repo, home } = fixture();
+  const previous = () => inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
+    previousRounds(repo, { kind: "range", base: BASE, mergeBase: BASE, head: NEXT, pr: PR }, () => false));
+  const line = (id: string) => previous().find(row => row.includes(id));
+  appendEvent(repo, { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) }, { home });
+  const opening = recordAt(HEAD, [finding(), finding({ id: "bugs:polish", severity: "advisory" })]);
+  const id = recordId(opening);
+  appendEvent(repo, { v: 1, type: "record", at: "t1", id, record: opening }, { home });
+  const delegation = { instruction: "export-1", digest: "d".repeat(64), project: "p", revision: "r", record: id };
+  // A thread-wide resolve settles the blocker for an approval before the delegated one arrives. The delegation answers
+  // record-1 only, so it changes the disposition the brief shows and nothing about what an approval owes.
+  appendEvent(repo, { v: 1, type: "resolve", at: "t2", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "fixed", evidence: [HEAD] }, { home });
+  appendEvent(repo, { v: 1, type: "resolve", at: "t3", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "accepted", delegation }, { home });
+  expect(line("bugs:missing-frame")).toContain("(blocking, accepted)");
+  expect(line("bugs:missing-frame")).not.toContain("a delegated resolve");
+  expect(approvalObligations(readLedger(repo, { home }), recordAt(HEAD, [], "approved"))).toEqual([]);
+  // A delegation that answers an advisory answers nothing an approval owes, because the replay never counts an advisory
+  // as blocking. The old order-only marker named it anyway.
+  appendEvent(repo, { v: 1, type: "resolve", at: "t4", head: HEAD, pr: PR, finding: "bugs:polish", as: "fixed", delegation }, { home });
+  expect(line("bugs:polish")).toContain("(advisory, fixed)");
+  expect(line("bugs:polish")).not.toContain("a delegated resolve");
+  // The no-repeat rule leaves out the ids an approval must answer, which the line above is one of.
+  const noRepeat = previous().find(row => row.includes("do not report a false_positive or accepted finding again"));
+  expect(noRepeat?.startsWith("Except for an id an approval must answer")).toBe(true);
+});
+
 test("#303 AC5: an approval an older arev wrote replays as it stands, while the same record is refused at append time", () => {
   const { repo, home } = fixture();
   appendEvent(repo, { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) }, { home });
@@ -1781,7 +1810,7 @@ test("#303 AC2/AC3: an omission at an intermediate head and a later reopen both 
 
 // Issue #303 AC3: the check runs under the ledger lock on the snapshot it appends to, after the packet is rechecked, so
 // a record appended between the report's own validation and that append decides the approval.
-test("#303 AC3: a record appended between the report's validation and the locked append still decides the approval", () => {
+test("#303 AC3: a record appended while the approval waits for the ledger lock still decides the approval", async () => {
   const { root, repo, home } = fixture();
   const commit = (body: string, message: string) => {
     writeFileSync(join(repo, "a.ts"), body);
@@ -1814,13 +1843,35 @@ test("#303 AC3: a record appended between the report's validation and the locked
   // the id is the resolution.
   const approval = written("approval.json", [], "approved");
   expect(() => parseReviewRecord(approval, { packet })).not.toThrow();
-  // A concurrent writer then reports the id open again. The append is judged on the ledger as it is under the lock, not
-  // on what the report was validated against, so the approval that would have recorded a moment earlier is refused.
-  const reopened = parseReviewRecord(blocker, { packet });
-  appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:01:00Z", id: recordId(reopened), record: reopened }, { home });
-  const before = readLedger(repo, { home });
-  const refused = run(repo, home, "record", join(root, "approval.json"));
-  expect(refused.code).toBe(1);
-  expect(refused.stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:missing-frame");
-  expect(readLedger(repo, { home })).toEqual(before);
-});
+  // #311: the reopen is injected into the approval's wait for the ledger lock, not appended before the command starts.
+  // A writer that appended first would already be in the ledger the approval's own unlocked packet read returns, so that
+  // case stays green with the obligation check moved in front of the lock. This child is past `requireCurrentPacket` and
+  // polling the lock the parent holds, which is exactly the window the lock closes.
+  const waiting = join(root, "approval-waiting");
+  const entry = new URL("../src/cli.ts", import.meta.url).href;
+  let committed: LedgerEvent[] = [];
+  const child = withLedgerLock(ledgerPath(repo, { home }), () => {
+    const waitingForLock = Bun.spawn([process.execPath, "-e", `
+      import { writeFileSync } from "node:fs";
+      import { main } from ${JSON.stringify(entry)};
+      const sleep = Bun.sleepSync.bind(Bun);
+      Bun.sleepSync = ms => { writeFileSync(${JSON.stringify(waiting)}, "waiting"); sleep(ms); };
+      process.exitCode = await main(["record", ${JSON.stringify(join(root, "approval.json"))}]);
+    `], { cwd: repo, env: { ...process.env, AGENTHUB_HOME: home }, stdout: "pipe", stderr: "pipe" });
+    const deadline = performance.now() + 3_000;
+    while (!existsSync(waiting) && performance.now() < deadline) Bun.sleepSync(5);
+    expect(existsSync(waiting)).toBe(true);
+    // A concurrent writer reports the id open again on this thread through the same locked append path.
+    const reopened = parseReviewRecord(blocker, { packet });
+    appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:01:00Z", id: recordId(reopened), record: reopened }, { home });
+    committed = readLedger(repo, { home });
+    return waitingForLock;
+  });
+  const code = await child.exited;
+  const stderr = await new Response(child.stderr).text();
+  // The approval is judged on the ledger as it is under the lock, so the reopen refused it and wrote nothing.
+  expect(code, stderr).toBe(1);
+  expect(stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:missing-frame");
+  expect(committed.map(event => event.type)).toEqual(["packet", "record", "resolve", "record"]);
+  expect(readLedger(repo, { home })).toEqual(committed);
+}, 10_000);

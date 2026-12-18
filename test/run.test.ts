@@ -30,7 +30,7 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "dirty-marker" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -269,7 +269,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     }
     if (mode === "hub-audit" && Bun.spawnSync(["ahub", "--version"], { cwd: checkout }).exitCode !== 0) process.exit(17);
     if (mode === "timeout") { await Bun.sleep(60_000); process.exit(1); }
-    if (mode === "dirty") writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
+    if (mode === "dirty" || mode === "dirty-marker") writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
+    if (mode === "dirty-marker") writeFileSync(checkout + "/../arev-retained.json", "existing file");
     if (mode === "secret") {
       const canary = "ghp_" + "a".repeat(36);
       process.stdout.write(canary.slice(0, 10));
@@ -554,14 +555,14 @@ esac
 });
 
 // Keep the temporary root private to this test, including when the fake host leaves a checkout behind.
-function retainedRun() {
+function retainedRun(mode: "dirty" | "dirty-marker" = "dirty") {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "arev-checkouts-test-")));
   scratch.push(base);
   // A temporary root can have an aliased ancestor, as on macOS.
   const temp = join(base, "real", "tmp");
   mkdirSync(temp, { recursive: true });
   symlinkSync(join(base, "real"), join(base, "alias"));
-  const run = reviewer("dirty", "# Review\n", "codex", "", { TMPDIR: join(base, "alias", "tmp") });
+  const run = reviewer(mode, "# Review\n", "codex", "", { TMPDIR: join(base, "alias", "tmp") });
   const result = run.cli("run", "--host", "codex", "--implementer", "qwen", "--out", run.out);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("failure cause: changed-checkout");
@@ -618,6 +619,14 @@ test("checkouts list reports the retained head and marker age without touching t
   rmSync(f.checkout, { recursive: true });
   expect(f.list()).toMatchObject([{ state: "gone", head: f.head }]);
   expect(f.registered()).toContain("prunable");
+});
+
+test("a marker write failure preserves the void review, checkout and existing file (#296)", () => {
+  const f = retainedRun("dirty-marker");
+  expect(readLedger(f.dir, { home: f.home }).some(event => event.type === "record")).toBe(false);
+  expect(readFileSync(f.marker, "utf8")).toBe("existing file");
+  expect(readFileSync(join(f.checkout, "changed-by-reviewer.txt"), "utf8")).toBe("fixture edit");
+  expect(f.list()).toMatchObject([{ checkout: f.checkout, state: "unknown", head: null, ageMs: null }]);
 });
 
 test("checkouts list ignores backups and never follows a checkout, marker, Git link or parent symlink (#296)", () => {

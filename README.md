@@ -600,11 +600,16 @@ and remembers no failure other than a quota cooldown.
 ### Retained reviewer checkouts
 
 When a reviewer changes its checkout, `arev run` voids the review and keeps
-the linked worktree. It writes `arev-retained.json` beside the checkout with
-the repository, common Git directory, reviewed head and retention time.
+the linked worktree. It tries to write `arev-retained.json` beside the checkout
+with the repository, common Git directory, reviewed head and retention time.
+An existing file is preserved. The list checks the marker's format and owner,
+but another process running as the same user can supply a valid-looking marker.
+Treat the details as unverified and inspect the checkout before manual cleanup.
 
 Run `arev checkouts list` to find these checkouts in the current user's
-temporary directory. Each row shows the checkout path, state, age since
+temporary directory. If the review ran with a different `TMPDIR`, set it to
+the directory containing the `arev-review-worktree-*` parent shown in the
+refusal before listing. Each row shows the checkout path, state, age since
 retention, abbreviated head and repository. Add `--json` for the full head,
 `ageMs`, the parent `path` and the `checkout` path.
 

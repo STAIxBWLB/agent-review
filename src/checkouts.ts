@@ -133,7 +133,7 @@ export function checkoutsCommand(_cwd: string, args: readonly string[]): number 
   const entries = listCheckouts().map(entry => ({ ...entry, path: shown(entry.path), checkout: shown(entry.checkout),
     repository: entry.repository === null ? null : shown(entry.repository) }));
   if (args[1] === "--json") console.log(JSON.stringify({ checkouts: entries }));
-  else if (!entries.length) console.log("No retained reviewer checkouts.");
+  else if (!entries.length) console.log(`No retained reviewer checkouts in ${terminalText(shown(resolve(tmpdir())))}. Check that TMPDIR matches the review run.`);
   else for (const entry of entries) {
     console.log([entry.checkout, entry.state, age(entry.ageMs), entry.head?.slice(0, 12) ?? "unknown",
       entry.repository ?? "unknown"].map(value => terminalText(value)).join("  "));

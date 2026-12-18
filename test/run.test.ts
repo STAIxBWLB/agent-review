@@ -566,7 +566,7 @@ function retainedRun(mode: "dirty" | "dirty-marker" = "dirty") {
   const result = run.cli("run", "--host", "codex", "--implementer", "qwen", "--out", run.out);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("failure cause: changed-checkout");
-  expect(result.stderr).toContain("arev checkouts list");
+  expect(result.stderr).toContain("arev checkouts list with the same TMPDIR");
   expect(result.stderr).toContain("git worktree remove");
   expect(result.stderr).not.toContain("arev checkouts remove");
   const registered = () => run.git("worktree", "list", "--porcelain");
@@ -688,6 +688,12 @@ test("checkouts list screens output and refuses an unreadable temporary root (#2
   expect(json.status, json.stderr).toBe(0);
   expect(JSON.parse(json.stdout).checkouts).toMatchObject([{ path: "<withheld>", checkout: "<withheld>" }]);
   expect(isolated.cli("checkouts", "list").stdout).not.toContain(secret);
+  // A file instead of a directory fails even for a caller that can bypass mode bits.
+  const invalid = fixture({ TMPDIR: f.marker }).cli("checkouts", "list", "--json");
+  expect(invalid.status, invalid.stderr).toBe(1);
+  expect(invalid.stderr).toContain("TMPDIR");
+  expect(invalid.stdout).toBe("");
+  if (process.getuid?.() === 0) return;
   chmodSync(f.temp, 0o000);
   try {
     const refused = f.cli("checkouts", "list", "--json");
@@ -695,6 +701,17 @@ test("checkouts list screens output and refuses an unreadable temporary root (#2
     expect(refused.stderr).toContain("TMPDIR");
     expect(refused.stdout).toBe("");
   } finally { chmodSync(f.temp, 0o700); }
+});
+
+test("checkouts list tells the caller which temporary root was empty (#296)", () => {
+  const temp = mkdtempSync(join(tmpdir(), "arev-empty-"));
+  scratch.push(temp);
+  const { cli } = fixture({ TMPDIR: temp });
+  const empty = cli("checkouts", "list");
+  expect(empty.status, empty.stderr).toBe(0);
+  expect(empty.stdout).toContain(temp);
+  expect(empty.stdout).toContain("TMPDIR");
+  expect(JSON.parse(cli("checkouts", "list", "--json").stdout)).toEqual({ checkouts: [] });
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {

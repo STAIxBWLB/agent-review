@@ -613,6 +613,19 @@ and environment key names used by the shared server.
 
 ## Running a review
 
+A report that approves a numbered PR is refused while a blocking finding that
+PR still holds stays open, whether its own findings omit the ID or name it and
+leave it open. `arev record`, `arev_record`, `arev import` and `arev run` all
+refuse it before the ledger write, so nothing is appended. The report must
+settle the finding as `fixed` or `false_positive` with evidence, or report it
+open under the verdict `changes_requested`. The check reads the approval's own
+PR thread at its head: a disposition that applies to the whole thread settles
+the finding, while one recorded against a single review does not, and
+advisory, `pre_existing` or other-PR findings impose nothing. Reading is
+unchanged, so an older approval that omitted an ID still shows and exports as
+the approval it is, and coverage or a latched round stop still stops the gate
+on its own.
+
 When `arev run` fails after the reviewer process started, it prints
 `arev run: failure cause: <cause>` before the refusal, with one of
 `spawn-failure`, `timeout`, `output-limit`, `nonzero-exit`, `quota-exhausted`,

@@ -5,6 +5,7 @@
 - `arev checkouts list` checks a signed receipt before reporting Git state. Older checkouts and unverified markers show `unknown` with no repository, head or age. Inspect the checkout before cleanup, as a whole directory can still be fabricated (#301).
 
 - Core 3.3.0 adds `applyCarriedFinding` for a host-confirmed fix to an open blocker omitted by a PR approval (#304). The instruction binds both review records. A replacement approval needs fresh consent. Existing delegated resolution still refuses omitted IDs. Upgrade ledger readers and check for the new export before enabling it.
+- An approval is refused while a blocking finding the PR it approves still has open, including when the approval's own findings never name the ID. The check runs before the ledger write in `arev record`, `arev_record`, `arev import` and `arev run`, and appends nothing. The report must settle the finding as `fixed` or `false_positive` with evidence, or report it open under the verdict `changes_requested`. It reads the PR's own thread, so a thread-wide `arev resolve` still settles the finding where a resolution recorded against one review does not, and an advisory, `pre_existing` or other-PR finding imposes nothing. Existing ledgers replay unchanged, and an older approval that omitted an ID is still shown and exported as the approval it is. Coverage and the round stop are checked as before. `CORE_CONTRACT` stays 3.3.0: a core call returns what it returned, and only an approval the gate already reports as not ok is refused (#303).
 
 ## 0.34.0
 

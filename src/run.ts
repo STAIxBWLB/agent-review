@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
 import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
-import { createReviewerParent, markRetained, retainedDirectory } from "./checkouts.ts";
+import { createReviewerParent, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
@@ -909,7 +909,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   };
   const filters = workspaceFilterOptions(root);
   const sourceRoot = mainCheckout(root);
-  const temp = createReviewerParent(root);
+  const { path: temp, markRetained } = createReviewerParent(root);
   try { writePacketBundle(root, bundle, settings, out); }
   catch (error) {
     // No reviewer has started. Remove only the empty parent and preserve the packet refusal.
@@ -937,7 +937,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
     observed.cause = "changed-checkout";
-    markRetained(temp, root, head);
+    markRetained(head);
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}`,
       "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes before using git worktree remove from the reviewed repository");

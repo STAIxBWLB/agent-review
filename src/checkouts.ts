@@ -502,7 +502,13 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     const admin = registration(gitDir, checkout);
     // An explicitly named empty parent has no registration to remove. A missing
     // checkout with a surviving registration still requires verified evidence.
-    if (!exists && !marker && (admin || hadMarker)) keep("cannot verify the registration of a missing checkout without a verified marker");
+    if (!exists && !marker && (admin || hadMarker)) {
+      if (!admin && leftovers.directories.size === 0) {
+        keep("only an unverified marker remains",
+          `manually delete the marker ${shown(file)}, then remove the empty directory ${shown(path)}`);
+      }
+      keep("cannot verify the registration of a missing checkout without a verified marker");
+    }
     const checkTarget = () => {
       checkParent(leftovers);
       if (present(checkout) !== exists) keep("checkout appeared or disappeared", "inspect it and retry");

@@ -5,6 +5,8 @@ import type { PacketSubject } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 
 export const advisoryCapGuidance = "The advisory cap never changes a finding's severity. Drop the weakest advisory finding instead.";
+/** #303: the same rule `assertApprovalObligations` enforces, so a reviewer is told before the report is refused. */
+export const approvalGuidance = "An approval is refused while a blocking finding this PR already holds stays open: report it open under verdict changes_requested, or report it fixed or false_positive with the evidence that settles it.";
 
 const fullOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
@@ -44,6 +46,7 @@ export function previousRounds(cwd: string, subject: PacketSubject, withheldSide
     ...changedPaths(cwd, lastHead, subject.head, withheldSide),
     "Reuse the earlier id when reporting the same defect. Check each fixed finding against the new head.",
     "Do not report a false_positive or accepted finding again unless this head changed the code it rests on. Cite that change.",
+    approvalGuidance,
   ];
 }
 

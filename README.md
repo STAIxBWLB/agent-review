@@ -624,7 +624,10 @@ the finding, while one recorded against a single review does not, and
 advisory, `pre_existing` or other-PR findings impose nothing. Reading is
 unchanged, so an older approval that omitted an ID still shows and exports as
 the approval it is, and coverage or a latched round stop still stops the gate
-on its own.
+on its own. `CORE_CONTRACT` 4.0.0 covers this: a core `recordReview` call now
+refuses an approval the gate would still report open, where before the ledger
+took it, so a host that records through the core must settle a blocker its
+rejection drops before it records and attach evidence to a `fixed` it maps.
 
 When `arev run` fails after the reviewer process started, it prints
 `arev run: failure cause: <cause>` before the refusal, with one of
@@ -641,12 +644,13 @@ since Kimi names no reset time, and the next step is to wait or name another
 no captured marker, so their quota failures stay `nonzero-exit`; mark them with
 `arev host cooldown`.
 `nonzero-exit` is a numeric exit code, and an exit by a signal arev did not
-send is `unknown`. `invalid-report` is a JSON report refused against this run's
-packet before anything is written. A failure while recording it (the ledger,
-its lock or I/O) is `recording-error`, and a failure while importing a printed
-brief is `unknown`. A cleanup failure after the review was recorded keeps the
-record and says so. A run never retries or switches an explicitly chosen host,
-and remembers no failure other than a quota cooldown.
+send is `unknown`. `invalid-report` is a report refused for what it says before
+anything is written: a JSON report refused against this run's packet, or an
+approval refused for a blocker the PR still holds. A failure while recording it
+(the ledger, its lock or I/O) is `recording-error`, and a failure while
+importing a printed brief is `unknown`. A cleanup failure after the review was
+recorded keeps the record and says so. A run never retries or switches an
+explicitly chosen host, and remembers no failure other than a quota cooldown.
 
 ### Retained reviewer checkouts
 

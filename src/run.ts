@@ -909,7 +909,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   };
   const filters = workspaceFilterOptions(root);
   const sourceRoot = mainCheckout(root);
-  const { path: temp, markRetained } = createReviewerParent(root);
+  using parent = createReviewerParent(root);
+  const { path: temp, markRetained } = parent;
   try { writePacketBundle(root, bundle, settings, out); }
   catch (error) {
     // No reviewer has started. Remove only the empty parent and preserve the packet refusal.

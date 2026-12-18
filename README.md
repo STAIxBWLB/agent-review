@@ -43,7 +43,7 @@ For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` 
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
 - `arev run`: Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream
-- `arev checkouts`: List retained reviewer checkouts and their state
+- `arev checkouts`: List or remove retained reviewer checkouts
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
@@ -660,7 +660,8 @@ and location. Add `--json` for the full head, `ageMs`, parent `path`,
 
 Only verified entries get a Git status check. An older six-character parent
 suffix, an old temporary checkout, an unfinished run, a failed write, or
-missing, conflicting or invalid evidence gives `unknown`.
+missing, conflicting or invalid evidence gives `unknown`. Remounting or
+moving the storage can also change the recorded device or inode.
 
 Before launch the runner generates a fresh Ed25519 key pair. It names the
 parent `arev-review-worktree-<sha256>` using the public key's SPKI DER hash
@@ -674,7 +675,10 @@ The project directory reserves `retained/` and its private sibling
 `retention-receipts/<parent>.<random>.json` binds the project directory,
 parent name, device and inode to the exact marker bytes. An existing marker
 or receipt for that parent prevents signing. The runner preserves existing
-files and records an unverified result where possible.
+files and records an unverified result where possible. If a segment of the
+origin path is `retained` or `retention-receipts`, `arev run` and both
+checkout commands refuse to access this storage. Use `arev packet` and
+`arev record` instead. The ledger stays accessible at its existing path.
 
 This check ties the marker to the original parent. Someone who creates an
 entire parent with their own key and receipt can still produce a matching
@@ -685,8 +689,37 @@ Listing leaves files and registrations in place. A missing project directory
 is empty. For a refused directory, check its ownership, permissions and any
 symlinks under `AGENTHUB_HOME`. If the old location cannot be read, the list
 still prints project entries and exits 1 with a diagnostic for `TMPDIR`.
-Check for active reviews and save any changes before manually removing a
-worktree with `git worktree remove` from the reviewed repository.
+With no entries the JSON output is `{"checkouts":[]}`.
+
+#### Removing a retained checkout
+
+Run these commands from the repository that created the checkout. Inspect
+the listed paths and save your work first. Removal discards local files.
+
+| Command | What it removes |
+| --- | --- |
+| `arev checkouts remove --all` | Only verified `unchanged` checkouts in this project's retained directory. |
+| `arev checkouts remove PATH` | One unchanged checkout, or the remaining registration and parent of a verified `gone` checkout. |
+| `arev checkouts remove --changed PATH` | Also allows discarding the named `changed` or `unknown` checkout after checking its Git registration. |
+
+Use either the listed checkout or its parent for `PATH`. Repeat `--changed`
+to allow additional paths, including with `--all`. All names must match
+before anything is removed. Empty paths exit 2. The command never searches
+temporary storage. For an old checkout, inspect and save changes, then run
+`git worktree remove PATH` with the listed checkout path from its repository.
+
+The runner locks the parent while active. Removal checks the lock, contents,
+Git links and current state again. It keeps symlinks, locked registrations,
+parents with extra files and moved worktrees. If the `.git` link is missing,
+inspect the checkout and repair the link before retrying. Save any populated
+submodules before considering a manual `git worktree remove --force PATH`.
+For relative registrations use Git that supports `worktree.useRelativePaths`.
+
+Only the selected registration is removed. Its absence must be confirmed
+before the marker and empty parent are deleted. Separate receipts remain.
+An unverifiable registration or failed removal exits 1 and preserves the
+marker for retry. Add `--json` for a `removals` array with `path`, `removed`
+and a `reason` for any failed removal.
 
 ### Counting run attempts
 

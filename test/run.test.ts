@@ -500,6 +500,58 @@ esac
   });
 }
 
+test.each(["clean", "dirty", "kimi-home"] as const)("reviewer hub state removal fails (%s)", effect => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "arev-hub-cleanup-")));
+  scratch.push(temp);
+  const host = effect === "kimi-home" ? "kimi" : "claude";
+  const f = reviewer("hub-audit", "# Review\n", host, "", { TMPDIR: temp });
+  const diag = privateDir(f.sandbox);
+  // Leave a nonempty directory that rm cannot empty, even on its last retry.
+  writeFileSync(join(f.bin, "ahub"), `#!/bin/sh
+set -eu
+test "$1" = --version
+audit="$AGENTHUB_STATE_DIR/cli-audit"
+mkdir "$audit"
+echo '{}' > "$audit/x.json"
+chmod 500 "$audit"
+case ${effect} in
+  dirty) echo changed > file.txt ;;
+  kimi-home) chmod 500 "$KIMI_CODE_HOME/sessions/nested" ;;
+esac
+`);
+  try {
+    const result = f.cli("run", "--host", host, "--implementer", "codex", "--out", f.out, "--diagnostic", diag);
+    expect(result.status, result.stderr).toBe(1);
+    const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
+    expect(dirname(parent)).toBe(temp);
+    const state = join(parent, "hub-state");
+    expect(existsSync(join(state, "cli-audit", "x.json"))).toBe(true);
+    // The earlier Kimi failure retains priority if both removals fail.
+    expect(result.stderr).toContain(effect === "kimi-home"
+      ? `Cannot remove the temporary Kimi home ${join(parent, "kimi-home")}`
+      : `Cannot remove the temporary hub state ${state}`);
+    const records = readLedger(f.dir, { home: f.home }).filter(event => event.type === "record");
+    if (effect === "dirty") {
+      expect(records).toHaveLength(0);
+      expect(result.stderr).toContain("failure cause: changed-checkout");
+      expect(readFileSync(join(parent, "checkout", "file.txt"), "utf8")).toBe("changed\n");
+      expect(resultOf(diag)).toMatchObject([{ outcome: "changed-checkout", recorded: false }]);
+    } else {
+      expect(records).toHaveLength(1);
+      expect(result.stderr).toMatch(/failure cause: cleanup-failure \(review [0-9a-f]+ is recorded\)/);
+      expect(existsSync(join(parent, "checkout"))).toBe(false);
+      expect(resultOf(diag)).toMatchObject([{ outcome: "recorded", recorded: true, afterRecord: "cleanup-failure" }]);
+    }
+  } finally {
+    for (const name of readdirSync(temp)) {
+      for (const dir of ["hub-state/cli-audit", "kimi-home/sessions/nested"]) {
+        const blocked = join(temp, name, dir);
+        if (existsSync(blocked)) chmodSync(blocked, 0o700);
+      }
+    }
+  }
+});
+
 test("a hung reviewer is killed and its clean checkout is removed", () => {
   const { cli, dir, home, out, git } = reviewer("timeout");
   const result = cli("run", "--host", "codex", "--implementer", "qwen", "--timeout", "0.002", "--out", out);

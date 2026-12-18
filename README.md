@@ -770,9 +770,14 @@ the output fallback.
 
 For commands the reviewer runs in the detached checkout, `arev run` sets
 `AGENTHUB_PROJECT_DIR` to that checkout and `AGENTHUB_STATE_DIR` to a private
-directory beside it. This keeps `ahub` CLI audit files out of the checkout.
-The runner removes that state even when the review fails or the checkout
-is retained. Any checkout change, including an ignored file, voids the review.
+directory beside it. This keeps `ahub` audits outside the checkout when
+`ahub` resolves the project root to that checkout. A nested
+`.agenthub/config.json` or Git repository can select a different root.
+In that case `ahub` can write to the nested project's `.agenthub/state/`
+and void the review ([#299](https://github.com/STAIxBWLB/agent-review/issues/299)).
+Any checkout change, including an ignored file, still voids the review.
+The runner attempts to remove its private state even on failure or a void
+review. If removal fails, check the reported path before cleaning it up.
 
 The default timeout is 30 minutes. Use `--out DIR` outside the source
 worktree to choose where packet files and reviewer output are saved. A dirty

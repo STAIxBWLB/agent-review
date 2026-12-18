@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `arev run` gives reviewer commands a private directory for `ahub` state, so checking the hub version no longer voids a clean review. Changes inside the checkout still void the review, including ignored files (#295).
+- `arev run` isolates `ahub` state when the command resolves the detached checkout as its project root (#295). Nested projects can still write audit files inside the checkout (#299). Any checkout change, including an ignored file, voids the review.
 
 ## 0.33.0
 

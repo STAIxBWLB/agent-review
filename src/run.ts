@@ -943,7 +943,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     markRetained(head);
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}`,
-      "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes before using git worktree remove from the reviewed repository");
+      "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path");
   };
   let gitFile: string;
   try { gitFile = readFileSync(join(checkout, ".git"), "utf8"); }

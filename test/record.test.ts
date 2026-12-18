@@ -1708,6 +1708,12 @@ test("#303: the brief's previous-rounds lines state the approval rule before the
   const previous = (pr: number | undefined) => inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
     previousRounds(repo, { kind: "range", base: BASE, mergeBase: BASE, head: NEXT, ...(pr === undefined ? {} : { pr }) }, () => false));
   expect(previous(PR).at(-1)).toBe(approvalGuidance);
+  // A delegated resolution is listed for the record its instruction named (#304), which is what a reviewer acts on; the
+  // approval check drops it because the incoming record is not in the ledger yet, and the guidance line above states the
+  // rule the report itself has to meet.
+  appendEvent(repo, { v: 1, type: "resolve", at: "t2", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "fixed",
+    evidence: [HEAD], delegation: { instruction: "export-1", digest: "d".repeat(64), project: "p", revision: "r", record: "record-1" } }, { home });
+  expect(previous(PR).find(line => line.includes("bugs:missing-frame"))).toContain("(blocking, fixed)");
   // A thread with no PR imposes nothing, so it is told nothing about approvals.
   expect(previous(undefined)).toEqual([]);
 });
@@ -1731,4 +1737,77 @@ test("#303 AC5: an approval an older arev wrote replays as it stands, while the 
   const abandoned = ledger.findLast(event => event.type === "record")!;
   if (abandoned.type !== "record") throw new Error("missing record");
   expect(approvalObligations(ledger.slice(0, -1), abandoned.record)).toEqual(["bugs:missing-frame"]);
+});
+
+// Issue #303 AC2/AC3: the obligation is read from the thread's replay at the head under review, not from the report, so
+// an intervening head that never names the id is not a settle, and a settle a later record supersedes is open again.
+test("#303 AC2/AC3: an omission at an intermediate head and a later reopen both keep the blocker open", () => {
+  const MID = "e".repeat(40);
+  const packet = (head: string): LedgerEvent => ({ v: 1, type: "packet", at: "t0", packet: packetFor(head) });
+  const appended = (at: string, head: string, findings: unknown[], verdict?: string): LedgerEvent => {
+    const record = recordAt(head, findings, verdict);
+    return { v: 1, type: "record", at, id: recordId(record), record };
+  };
+  const resolve = (at: string, head: string, as: "fixed" | "false_positive"): LedgerEvent =>
+    ({ v: 1, type: "resolve", at, head, pr: PR, finding: "bugs:missing-frame", as, evidence: ["src/a.ts:40"] });
+  const opened = appended("t1", HEAD, [finding()]);
+  // The head between them approved without naming the id: the report is valid on its own, so the report cannot state the
+  // omission, and the replay carries the blocker through it.
+  const intermediate = appended("t2", MID, [], "approved");
+  const approval = recordAt(NEXT, [], "approved");
+  // The approval's own packet is what names this head as PR 7's, exactly as `arev packet --pr 7` would.
+  const review = [packet(HEAD), opened, intermediate, packet(NEXT)];
+  expect(approvalObligations(review, approval)).toEqual(["bugs:missing-frame"]);
+  // A thread-wide resolution on this thread settles it, exactly as `arev resolve` under the gate's rules does.
+  expect(approvalObligations([...review, resolve("t3", MID, "fixed")], approval)).toEqual([]);
+  // A record that names the id open again supersedes that resolution, because the ledger's latest word on the id decides.
+  const reopened = appended("t4", MID, [finding()]);
+  expect(approvalObligations([...review, resolve("t3", MID, "fixed"), reopened], approval))
+    .toEqual(["bugs:missing-frame"]);
+  // The reopen is the obligation whichever disposition the resolution used to settle it.
+  expect(approvalObligations([...review, resolve("t3", MID, "false_positive"), reopened], approval))
+    .toEqual(["bugs:missing-frame"]);
+});
+
+// Issue #303 AC3: the check runs under the ledger lock on the snapshot it appends to, after the packet is rechecked, so
+// a record appended between the report's own validation and that append decides the approval.
+test("#303 AC3: a record appended between the report's validation and the locked append still decides the approval", () => {
+  const { root, repo, home } = fixture();
+  const commit = (body: string, message: string) => {
+    writeFileSync(join(repo, "a.ts"), body);
+    git(repo, ["add", "a.ts"]);
+    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
+    return gitOut(repo, ["rev-parse", "HEAD"]);
+  };
+  const base = commit("export const a = 1;\n", "base");
+  const head = commit("export const a = 2;\n", "head");
+  const { packet } = buildPacket(repo, { kind: "range", base, head, pr: PR });
+  appendEvent(repo, { v: 1, type: "packet", at: "2026-01-01T00:00:00Z", packet }, { home });
+  const written = (name: string, findings: unknown[], verdict: string) => {
+    const report = reportFor(head, {
+      packet: { id: packet.id, subject: packet.subject },
+      coverage: { reviewed: packet.units.map((unit: { path: string }) => unit.path), skipped: [] },
+      findings, verdict,
+    });
+    writeFileSync(join(root, name), JSON.stringify(report));
+    return report;
+  };
+  const blocker = written("blocking.json", [finding()], "changes_requested");
+  const rejected = run(repo, home, "record", join(root, "blocking.json"));
+  expect(rejected.code, rejected.stderr).toBe(0);
+  const settled = run(repo, home, "resolve", "bugs:missing-frame", "--as", "fixed", "--evidence", head);
+  expect(settled.code, settled.stderr).toBe(0);
+  // The approval is a valid report against the packet: its own findings abandon nothing, and the ledger's last word on
+  // the id is the resolution.
+  const approval = written("approval.json", [], "approved");
+  expect(() => parseReviewRecord(approval, { packet })).not.toThrow();
+  // A concurrent writer then reports the id open again. The append is judged on the ledger as it is under the lock, not
+  // on what the report was validated against, so the approval that would have recorded a moment earlier is refused.
+  const reopened = parseReviewRecord(blocker, { packet });
+  appendEvent(repo, { v: 1, type: "record", at: "2026-01-01T00:01:00Z", id: recordId(reopened), record: reopened }, { home });
+  const before = readLedger(repo, { home });
+  const refused = run(repo, home, "record", join(root, "approval.json"));
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:missing-frame");
+  expect(readLedger(repo, { home })).toEqual(before);
 });

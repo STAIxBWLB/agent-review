@@ -27,12 +27,19 @@ export function previousRounds(cwd: string, subject: PacketSubject, withheldSide
   if (last?.type !== "record") return [];
   const lastHead = last.record.packet.subject.head;
   const findings = new Map<string, RecordFinding>();
+  // #303: a delegated resolution answers only the record its instruction named. `approvalObligations` drops every one
+  // of them, because the record being written is not in the ledger yet and the replay would match a delegation against
+  // whichever record the head holds, so a disposition this set names is not shown as settled for that approval.
+  const delegated = new Set<string>();
   for (const event of events) {
     if (event.type === "record" && event.record.packet.subject.pr === subject.pr) {
       for (const finding of event.record.findings) findings.set(finding.id, keepDescription(findings.get(finding.id), finding));
     } else if (event.type === "resolve" && event.pr === subject.pr && delegationMatchesRecord(event, last)) {
       const finding = findings.get(event.finding);
-      if (finding) findings.set(event.finding, { ...finding, disposition: event.as });
+      if (finding) {
+        findings.set(event.finding, { ...finding, disposition: event.as });
+        if (event.delegation === undefined) delegated.delete(event.finding); else delegated.add(event.finding);
+      }
     }
   }
   return [
@@ -41,7 +48,8 @@ export function previousRounds(cwd: string, subject: PacketSubject, withheldSide
     ...[...findings.values()].map(finding => {
       const firstLine = finding.text.split(/[\r\n\p{Zl}\p{Zp}]/u, 1)[0] ?? "";
       const summary = secretShaped(finding.text) ? "<withheld>" : withholdSecrets(firstLine).text;
-      return frame(withholdSecrets(`${finding.id} (${finding.severity}, ${finding.disposition}): ${summary}`).text);
+      const by = delegated.has(finding.id) ? " (a delegated resolve answered only the record it named; an approval must report it again)" : "";
+      return frame(withholdSecrets(`${finding.id} (${finding.severity}, ${finding.disposition}): ${summary}${by}`).text);
     }),
     ...changedPaths(cwd, lastHead, subject.head, withheldSide),
     "Reuse the earlier id when reporting the same defect. Check each fixed finding against the new head.",

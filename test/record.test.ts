@@ -1708,12 +1708,19 @@ test("#303: the brief's previous-rounds lines state the approval rule before the
   const previous = (pr: number | undefined) => inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
     previousRounds(repo, { kind: "range", base: BASE, mergeBase: BASE, head: NEXT, ...(pr === undefined ? {} : { pr }) }, () => false));
   expect(previous(PR).at(-1)).toBe(approvalGuidance);
-  // A delegated resolution is listed for the record its instruction named (#304), which is what a reviewer acts on; the
-  // approval check drops it because the incoming record is not in the ledger yet, and the guidance line above states the
-  // rule the report itself has to meet.
+  // A delegated resolution is listed for the record its instruction named (#304), which is what a reviewer acts on, and
+  // the line says what it is: the approval check drops every delegated resolve (#303), because the record being written
+  // is not in the ledger yet, so the brief cannot present it as settled for that approval.
   appendEvent(repo, { v: 1, type: "resolve", at: "t2", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "fixed",
     evidence: [HEAD], delegation: { instruction: "export-1", digest: "d".repeat(64), project: "p", revision: "r", record: "record-1" } }, { home });
-  expect(previous(PR).find(line => line.includes("bugs:missing-frame"))).toContain("(blocking, fixed)");
+  const carried = previous(PR).find(line => line.includes("bugs:missing-frame"));
+  expect(carried).toContain("(blocking, fixed)");
+  expect(carried).toContain("(a delegated resolve answered only the record it named; an approval must report it again)");
+  // A thread-wide resolve is not delegated, so the disposition needs no qualifier.
+  appendEvent(repo, { v: 1, type: "resolve", at: "t3", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "accepted" }, { home });
+  const settled = previous(PR).find(line => line.includes("bugs:missing-frame"));
+  expect(settled).toContain("(blocking, accepted)");
+  expect(settled).not.toContain("a delegated resolve");
   // A thread with no PR imposes nothing, so it is told nothing about approvals.
   expect(previous(undefined)).toEqual([]);
 });

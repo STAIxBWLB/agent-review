@@ -604,13 +604,23 @@ checkout, a `checkout` under an `arev-review-worktree-*` directory in the system
 temporary directory, still registered as a linked worktree of the reviewed
 repository. `arev checkouts` (or `arev checkouts list [--json]`) lists each one
 with its repository, reviewed head, age and state: `changed`, `unchanged`, or
-`gone` when the checkout itself was already deleted.
+`gone` when the checkout directory itself was already deleted. A checkout that
+cannot be verified (its `.git` link was removed, its filters cannot be read) is
+`changed`. A prefix-named directory without the marker `arev run` writes when it
+keeps a checkout (one from an older arev, a run still in progress, a saved copy)
+is `unknown`, with no head or age. Paths and repositories that look like secrets
+are shown as `<withheld>`.
 
 `arev checkouts remove PATH...` or `arev checkouts remove --all` deletes
-unchanged and gone ones, runs `git worktree remove` for the checkout and
-`git worktree prune` for a registration whose directory is gone. A changed
-checkout needs an explicit choice: it is removed only when its path is named with
-`--changed PATH`, and `--all` skips it. Nothing is deleted on a timer.
+unchanged and gone ones. It runs `git worktree remove` for the checkout or, when
+the checkout is gone, removes only that checkout's own registration (never a
+repository-wide prune), and confirms the registration is gone before it deletes
+the directory. If the registrations cannot be read, nothing is deleted. A changed
+or unknown checkout, or a parent holding anything `arev run` did not leave there
+(a saved patch, a moved worktree), needs an explicit choice: it is removed only
+when its path is named with `--changed PATH`, and `--all` skips it. An empty path
+is refused, and every named path must be a listed checkout. Nothing is deleted on
+a timer.
 
 ### Counting run attempts
 

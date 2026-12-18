@@ -3,7 +3,7 @@ import { sameFamilyRule } from "../src/family.ts";
 import { spawnSync } from "node:child_process";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
@@ -629,6 +629,39 @@ test("arev checkouts keeps unproven parents out of bulk removal and validates ev
   expect(cli("checkouts", "list", "--bogus").status).toBe(2);
   expect(cli("checkouts", "remove", "--changed", legacy).status).toBe(0);
   expect(existsSync(legacy)).toBe(false);
+});
+
+test("arev checkouts keeps a parent with unexpected files, an empty path and unreadable registrations (#296)", () => {
+  const { cli, git, dir, checkout, parent, registered, list } = retainedRun();
+  rmSync(join(checkout, "changed-by-reviewer.txt"));
+  // An empty --changed value never resolves to the current directory.
+  const empty = spawnSync(process.execPath, [join(import.meta.dir, "..", "bin", "arev.js"), "checkouts", "remove", "--all", "--changed="],
+    { cwd: checkout, env: { ...process.env, TMPDIR: dirname(parent) }, encoding: "utf8" });
+  expect(empty.status, empty.stderr).toBe(2);
+  expect(existsSync(checkout)).toBe(true);
+  // A saved patch beside the checkout keeps the whole parent out of --all.
+  writeFileSync(join(parent, "saved.patch"), "keep");
+  expect(cli("checkouts", "remove", "--all").status).toBe(1);
+  expect(existsSync(join(parent, "saved.patch"))).toBe(true);
+  rmSync(join(parent, "saved.patch"));
+  // Registrations that cannot be read are not proof of absence.
+  const admin = join(dir, ".git", "worktrees");
+  chmodSync(admin, 0o000);
+  try {
+    rmSync(checkout, { recursive: true, force: true });
+    expect(list()).toMatchObject([{ state: "gone" }]);
+    expect(cli("checkouts", "remove", parent).status).toBe(1);
+    expect(existsSync(parent)).toBe(true);
+  } finally { chmodSync(admin, 0o700); }
+  // A relative registration pointer is resolved from its own directory, as Git does.
+  const [name] = readdirSync(admin);
+  const pointer = join(admin, name!, "gitdir");
+  writeFileSync(pointer, relative(join(admin, name!), readFileSync(pointer, "utf8").trim()) + "\n");
+  const removed = cli("checkouts", "remove", parent);
+  expect(removed.status, removed.stdout + removed.stderr).toBe(0);
+  expect(existsSync(join(admin, name!))).toBe(false);
+  expect(registered()).toHaveLength(1);
+  expect(git("worktree", "list", "--porcelain")).not.toContain("prunable");
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {

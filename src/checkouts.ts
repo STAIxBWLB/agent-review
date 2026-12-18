@@ -115,23 +115,34 @@ export function listCheckouts(root = tmpdir(), now = Date.now()): RetainedChecko
     .sort((a, b) => (b.ageMs ?? -1) - (a.ageMs ?? -1));
 }
 
-export interface Removal { path: string; removed: boolean; reason?: string }
+export interface Removal { path: string; removed: boolean; reason?: string; note?: string }
 
 const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
 
-/** The registration directory under <gitDir>/worktrees whose gitdir file points at this checkout, if any. */
-function registration(gitDir: string, checkout: string): string | undefined {
+/** What `arev run` itself leaves in a parent. Anything else (a moved worktree, a saved patch) keeps it. */
+const RUNNER_ENTRIES = new Set(["checkout", "launch", "kimi-home", "hub-state", RETAINED_MARKER]);
+
+/**
+ * This checkout's registration under <gitDir>/worktrees: its directory, "absent" only when every entry was read and
+ * none points at the checkout, or "unknown" when anything could not be read. A relative pointer
+ * (worktree.useRelativePaths) is resolved from its own registration directory, as Git does.
+ */
+function registration(gitDir: string, checkout: string): string | "absent" | "unknown" {
   const admin = join(gitDir, "worktrees");
+  if (!present(gitDir)) return "unknown";
   let names: string[];
-  try { names = readdirSync(admin); } catch { return undefined; }
+  try { names = readdirSync(admin); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unknown"; }
   const targets = new Set([resolve(checkout, ".git"), join(real(resolve(checkout, "..")), basename(checkout), ".git")]);
   for (const name of names) {
-    try {
-      const pointer = readFileSync(join(admin, name, "gitdir"), "utf8").trim();
-      if (targets.has(pointer) || targets.has(real(pointer))) return join(admin, name);
-    } catch { /* not a registration */ }
+    const entry = join(admin, name);
+    let pointer: string;
+    try { pointer = readFileSync(join(entry, "gitdir"), "utf8").trim(); }
+    catch { return "unknown"; }
+    const target = resolve(entry, pointer);
+    if (targets.has(target) || targets.has(real(target))) return entry;
   }
-  return undefined;
+  return "absent";
 }
 
 function removeOne(entry: RetainedCheckout, allowChanged: boolean): Removal {
@@ -139,26 +150,35 @@ function removeOne(entry: RetainedCheckout, allowChanged: boolean): Removal {
   if ((entry.state === "changed" || entry.state === "unknown") && !allowChanged) {
     return keep(`${entry.state}: name it with --changed to remove it`);
   }
+  let contents: string[];
+  try { contents = readdirSync(entry.path); } catch { return keep("cannot read the directory"); }
+  const extra = contents.filter(name => !RUNNER_ENTRIES.has(name));
+  if (extra.length && !allowChanged) return keep("it holds files arev run did not leave: name it with --changed to remove it");
   const marker = readMarker(entry.path);
   const gitDir = marker?.gitDir ?? (present(entry.checkout) ? checkoutGitDir(entry.checkout) : null);
+  let note: string | undefined;
   if (gitDir !== null) {
     const admin = registration(gitDir, entry.checkout);
-    if (admin !== undefined && present(join(admin, "locked"))) return keep("its worktree registration is locked");
+    if (admin === "unknown") return keep("cannot read its repository's worktree registrations");
+    if (admin !== "absent" && present(join(admin, "locked"))) return keep("its worktree registration is locked");
     if (present(entry.checkout)) {
       const filters = (() => { try { return workspaceFilterOptions(entry.checkout); } catch { return undefined; } })();
       if (filters === undefined) return keep("cannot inspect its Git filters");
       const force = entry.state === "unchanged" ? [] : ["--force"];
       const removed = reviewGit(entry.path, ["--git-dir", gitDir, ...filters, "worktree", "remove", ...force, entry.checkout]);
       if (removed.status !== 0) return keep("git worktree remove failed");
-    } else if (admin !== undefined) {
+    } else if (admin !== "absent") {
       // Only this checkout's own registration: git worktree prune would also drop other missing worktrees.
       try { rmSync(admin, { recursive: true }); } catch { return keep("cannot remove its worktree registration"); }
     }
-    if (registration(gitDir, entry.checkout) !== undefined) return keep("its worktree registration is still present");
+    if (registration(gitDir, entry.checkout) !== "absent") return keep("its worktree registration could not be confirmed removed");
+  } else {
+    // Only an explicitly named unknown parent gets here: no marker and no readable checkout link name its repository.
+    note = "its repository is unknown, so no worktree registration was checked; run git worktree prune there";
   }
   try { rmSync(entry.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
   catch { return keep("could not delete the directory"); }
-  return { path: entry.path, removed: true };
+  return note === undefined ? { path: entry.path, removed: true } : { path: entry.path, removed: true, note };
 }
 
 /**
@@ -174,6 +194,7 @@ export function removeCheckouts(paths: readonly string[], options: { all: boolea
     byPath.set(real(path), entry);
   }
   const find = (path: string): RetainedCheckout => {
+    if (path.trim() === "") throw new PacketUsageError("A checkout path is empty.");
     const entry = byPath.get(resolve(path)) ?? byPath.get(real(path));
     if (entry === undefined) throw new Refusal(`${shown(path)} is not a retained reviewer checkout`, "list them with arev checkouts");
     return entry;
@@ -226,7 +247,8 @@ export function checkoutsCommand(_cwd: string, args: readonly string[]): number 
   const results = removeCheckouts(positionals, { all: Boolean(values.all), changed });
   if (values.json) console.log(JSON.stringify({ removals: results.map(result => ({ ...result, path: shown(result.path) })) }));
   else for (const result of results) {
-    console.log(result.removed ? `removed ${text(result.path)}` : `kept ${text(result.path)}: ${result.reason}`);
+    console.log(result.removed ? `removed ${text(result.path)}${result.note ? `: ${result.note}` : ""}`
+      : `kept ${text(result.path)}: ${result.reason}`);
   }
   return results.some(result => !result.removed) ? EXIT.fail : EXIT.ok;
 }

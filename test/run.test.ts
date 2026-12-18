@@ -1137,9 +1137,38 @@ test("#300 reject every empty or unmatched path before any bulk deletion (f82dc2
   remove(f, 1, "--all", "--changed", unknown);
   remove(f, 1, f.parent, "--changed", f.checkout, "--changed", unknown);
   expect(f.snapshot()).toEqual(before);
-  const relativeName = relative(f.dir, f.parent);
+  // The CLI resolves relative arguments from its physical cwd, including when /var aliases /private/var.
+  const relativeName = relative(realpathSync(f.dir), f.parent);
   expect(remove(f, 0, relativeName, f.checkout, "--all")).toEqual([{ path: f.parent, removed: true }]);
   remove(f, 1, "--all", "--changed", f.checkout);
+});
+
+test("#300 removal matches configured and physical paths through a symlink above AGENTHUB_HOME", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "arev-home-alias-")));
+  scratch.push(base);
+  const physical = join(base, "real", "nested");
+  mkdirSync(physical, { recursive: true });
+  const alias = join(base, "alias");
+  symlinkSync(physical, alias);
+  // Reproduce the difference in path depth even on platforms where the system temp directory has no alias.
+  const previous = process.env.TMPDIR;
+  let f: RetainedRun;
+  try {
+    process.env.TMPDIR = alias;
+    f = retainedRun();
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+  expect(dirname(f.home)).toBe(alias);
+  const before = f.snapshot();
+  remove(f, 1, "--changed", relative(f.dir, f.parent));
+  expect(f.snapshot()).toEqual(before);
+  const configured = join(f.home, relative(realpathSync(f.home), f.checkout));
+  const fromCwd = relative(realpathSync(f.dir), f.parent);
+  expect(realpathSync(configured)).toBe(f.checkout);
+  expect(remove(f, 0, fromCwd, "--changed", configured)).toEqual([{ path: f.parent, removed: true }]);
+  expect(f.registered()).not.toContain(f.checkout);
 });
 
 test("#300 legacy parents are never targets and refusal paths are screened (62af9b41)", () => {

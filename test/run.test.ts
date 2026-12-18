@@ -2973,8 +2973,10 @@ test("a --keep-session Pi run with an unparseable answer names reviewer-response
   const { cli, out } = reviewer("invalid", "# Review\n", "pi");
   const result = cli("run", "--host", "pi", "--keep-session", "--implementer", "claude", "--out", out);
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("reviewer-response.md");
+  expect(result.stderr).toContain(join(out, "reviewer-response.md"));
   expect(result.stderr).not.toContain("reviewer.stdout");
+  expect(result.stderr.trimEnd().split("\n").at(-1)).toBe(
+    "  → rerun arev run --host pi --implementer claude, which names no --out and so writes a fresh output directory");
 });
 
 test("a Pi screening failure that is not a redaction names its cause, not a secret in the answer", () => {

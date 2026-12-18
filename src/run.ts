@@ -1139,7 +1139,10 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     // report needs the run's attestation, so never suggest recording it manually.
     const refusal = (error: unknown) => {
       const message = error instanceof Refusal ? error.message : "Cannot read a valid reviewer report";
-      if (!(error instanceof ApprovalObligationRefusal)) return new Refusal(message, fresh);
+      if (!(error instanceof ApprovalObligationRefusal)) {
+        // Identify the saved answer separately from Pi's event stream without suggesting a format for it.
+        return new Refusal(file === response ? `${message} (${shown(file)})` : message, fresh);
+      }
       let next = fresh;
       if (!hasStagedReport && shown(file) === file) {
         const path = `'${file.replaceAll("'", "'\\''")}'`;

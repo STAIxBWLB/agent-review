@@ -3,6 +3,7 @@ import { frame } from "./frame.ts";
 import { delegationMatchesRecord, keepDescription, readLedger, recordIncomplete, secretShaped, shown, withholdSecrets, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import type { PacketSubject } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
+import { replayWithoutDelegations } from "./view.ts";
 
 export const advisoryCapGuidance = "The advisory cap never changes a finding's severity. Drop the weakest advisory finding instead.";
 /** #303: the same rule `assertApprovalObligations` enforces, so a reviewer is told before the report is refused. */
@@ -20,10 +21,11 @@ function changedPaths(cwd: string, before: string, head: string, withheldSide: (
 }
 
 export function previousRounds(cwd: string, subject: PacketSubject, withheldSide: (path: string) => boolean): string[] {
-  if (subject.pr === undefined) return [];
+  const pr = subject.pr;
+  if (pr === undefined) return [];
   const events = readLedger(cwd);
   // A later report can omit an id. Select the PR's last record before carrying any dispositions forward.
-  const last = events.findLast(event => event.type === "record" && event.record.packet.subject.pr === subject.pr);
+  const last = events.findLast(event => event.type === "record" && event.record.packet.subject.pr === pr);
   if (last?.type !== "record") return [];
   const lastHead = last.record.packet.subject.head;
   const findings = new Map<string, RecordFinding>();
@@ -32,9 +34,9 @@ export function previousRounds(cwd: string, subject: PacketSubject, withheldSide
   // whichever record the head holds, so a disposition this set names is not shown as settled for that approval.
   const delegated = new Set<string>();
   for (const event of events) {
-    if (event.type === "record" && event.record.packet.subject.pr === subject.pr) {
+    if (event.type === "record" && event.record.packet.subject.pr === pr) {
       for (const finding of event.record.findings) findings.set(finding.id, keepDescription(findings.get(finding.id), finding));
-    } else if (event.type === "resolve" && event.pr === subject.pr && delegationMatchesRecord(event, last)) {
+    } else if (event.type === "resolve" && event.pr === pr && delegationMatchesRecord(event, last)) {
       const finding = findings.get(event.finding);
       if (finding) {
         findings.set(event.finding, { ...finding, disposition: event.as });
@@ -42,18 +44,23 @@ export function previousRounds(cwd: string, subject: PacketSubject, withheldSide
       }
     }
   }
+  // #311: the note says an approval must report the id again, so it is decided by the replay that judges the approval,
+  // not by the order the resolutions arrived in. That replay ignores every delegation, which leaves a delegated answer
+  // unsettled - and a thread-wide one that came earlier, or an advisory, settled or never blocking. It is asked at the
+  // thread's last recorded head, because the head under review has no packet in the ledger yet.
+  const open = delegated.size === 0 ? new Set<string>() : new Set(replayWithoutDelegations(events, lastHead, pr).openBlocking);
   return [
     "Previous rounds:",
     "Last reviewed head:", frame(shown(lastHead)),
     ...[...findings.values()].map(finding => {
       const firstLine = finding.text.split(/[\r\n\p{Zl}\p{Zp}]/u, 1)[0] ?? "";
       const summary = secretShaped(finding.text) ? "<withheld>" : withholdSecrets(firstLine).text;
-      const by = delegated.has(finding.id) ? " (a delegated resolve answered only the record it named; an approval must report it again)" : "";
+      const by = delegated.has(finding.id) && open.has(finding.id) ? " (a delegated resolve answered only the record it named; an approval must report it again)" : "";
       return frame(withholdSecrets(`${finding.id} (${finding.severity}, ${finding.disposition}): ${summary}${by}`).text);
     }),
     ...changedPaths(cwd, lastHead, subject.head, withheldSide),
     "Reuse the earlier id when reporting the same defect. Check each fixed finding against the new head.",
-    "Do not report a false_positive or accepted finding again unless this head changed the code it rests on. Cite that change.",
+    "Except for an id an approval must answer, do not report a false_positive or accepted finding again unless this head changed the code it rests on. Cite that change.",
     approvalGuidance,
   ];
 }

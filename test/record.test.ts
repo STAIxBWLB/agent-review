@@ -1728,6 +1728,35 @@ test("#303: the brief's previous-rounds lines state the approval rule before the
   expect(previous(undefined)).toEqual([]);
 });
 
+// Issue #311: the note is read from the replay an approval is judged by, so it states what an approval owes and never
+// depends on which resolution was appended last.
+test("#311: the delegated note follows the approval's replay, not the resolve order", () => {
+  const { repo, home } = fixture();
+  const previous = () => inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
+    previousRounds(repo, { kind: "range", base: BASE, mergeBase: BASE, head: NEXT, pr: PR }, () => false));
+  const line = (id: string) => previous().find(row => row.includes(id));
+  appendEvent(repo, { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) }, { home });
+  const opening = recordAt(HEAD, [finding(), finding({ id: "bugs:polish", severity: "advisory" })]);
+  const id = recordId(opening);
+  appendEvent(repo, { v: 1, type: "record", at: "t1", id, record: opening }, { home });
+  const delegation = { instruction: "export-1", digest: "d".repeat(64), project: "p", revision: "r", record: id };
+  // A thread-wide resolve settles the blocker for an approval before the delegated one arrives. The delegation answers
+  // record-1 only, so it changes the disposition the brief shows and nothing about what an approval owes.
+  appendEvent(repo, { v: 1, type: "resolve", at: "t2", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "fixed", evidence: [HEAD] }, { home });
+  appendEvent(repo, { v: 1, type: "resolve", at: "t3", head: HEAD, pr: PR, finding: "bugs:missing-frame", as: "accepted", delegation }, { home });
+  expect(line("bugs:missing-frame")).toContain("(blocking, accepted)");
+  expect(line("bugs:missing-frame")).not.toContain("a delegated resolve");
+  expect(approvalObligations(readLedger(repo, { home }), recordAt(HEAD, [], "approved"))).toEqual([]);
+  // A delegation that answers an advisory answers nothing an approval owes, because the replay never counts an advisory
+  // as blocking. The old order-only marker named it anyway.
+  appendEvent(repo, { v: 1, type: "resolve", at: "t4", head: HEAD, pr: PR, finding: "bugs:polish", as: "fixed", delegation }, { home });
+  expect(line("bugs:polish")).toContain("(advisory, fixed)");
+  expect(line("bugs:polish")).not.toContain("a delegated resolve");
+  // The no-repeat rule leaves out the ids an approval must answer, which the line above is one of.
+  const noRepeat = previous().find(row => row.includes("do not report a false_positive or accepted finding again"));
+  expect(noRepeat?.startsWith("Except for an id an approval must answer")).toBe(true);
+});
+
 test("#303 AC5: an approval an older arev wrote replays as it stands, while the same record is refused at append time", () => {
   const { repo, home } = fixture();
   appendEvent(repo, { v: 1, type: "packet", at: "t0", packet: packetFor(HEAD) }, { home });

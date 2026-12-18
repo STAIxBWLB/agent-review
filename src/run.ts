@@ -1116,9 +1116,13 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     let id: string;
     // A report refused for what it says keeps its own next step, which asks for a corrected report: the run's generic
     // retry would send the reviewer back to the same report the ledger just refused (#303).
+    // The obligation refusal's own next step speaks to the report's author, whose process has exited here, so the run
+    // adds the command the person who ran it can type (#303).
     const refusal = (error: unknown) =>
       new Refusal(error instanceof Refusal ? error.message : "Cannot read a valid reviewer report",
-        error instanceof ApprovalObligationRefusal ? error.next : retry);
+        error instanceof ApprovalObligationRefusal
+          ? `${error.next}; then correct ${shown(file)} and record it with arev record, or rerun arev run --host ${host} with a fresh --out directory`
+          : retry);
     // The report is validated against this run's packet before anything is written, so a refusal here is the report's
     // own (#241). A failure of the recording step after it is a recording error (#242): the ledger, its lock or I/O,
     // except the approval obligation, which judges the report and not the write (#303).

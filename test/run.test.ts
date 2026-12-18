@@ -3400,6 +3400,9 @@ test("a run whose approval abandons the PR's earlier blocker is refused as inval
   expect(lines[1]).toBe("arev: the approval abandons a blocking finding this PR still has open: bugs:carried");
   // The refusal's own next step survives the run, and points at the report the reviewer has to change.
   expect(lines[2]).toContain("revisit each finding on this head: report it open with verdict changes_requested");
+  // The reviewer's process has exited, so the step names the commands the person who ran the review can type.
+  expect(lines[2]).toContain("record it with arev record");
+  expect(lines[2]).toContain("rerun arev run --host codex with a fresh --out directory");
   expect(lines[2]).not.toContain("inspect ");
   expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(before);
 });

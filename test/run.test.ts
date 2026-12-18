@@ -31,6 +31,10 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
+// Assemble the synthetic seed at runtime. Bun folds literal concatenation
+// into its transpiler cache, which is also covered by the file scan.
+const seedParts = ["AREV-KEY", "0123456789abcdefghijklmn"];
+
 type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary" | "interrupted";
 
 function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
@@ -228,7 +232,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     if (process.env.OPENAI_API_KEY) process.exit(9);
     if (mode === "key-boundary") {
       const input = JSON.stringify([process.argv, process.env]);
-      const seed = Buffer.from("AREV-KEY" + "0123456789abcdefghijklmn");
+      const seed = Buffer.from(${JSON.stringify(seedParts)}.join(""));
       for (const encoding of ["utf8", "hex", "base64"]) {
         if (input.includes(seed.toString(encoding).slice(0, 24))) process.exit(23);
       }
@@ -707,12 +711,12 @@ test("#301 #310 the signing key stays out of reviewer argv, environment, files a
   const f = reviewer("key-boundary");
   const diag = privateDir(f.sandbox);
   // Substitute a recognizable synthetic Ed25519 seed in a separate runner process only.
-  const seed = Buffer.from("AREV-KEY" + "0123456789abcdefghijklmn");
+  const seed = Buffer.from(seedParts.join(""));
   const key = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
   const result = runWithSetup(f, `
     import { mock } from "bun:test";
     import crypto from "node:crypto";
-    const seed = Buffer.from("AREV-KEY" + "0123456789abcdefghijklmn");
+    const seed = Buffer.from(${JSON.stringify(seedParts)}.join(""));
     const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
     const privateKey = crypto.createPrivateKey({ key: der, type: "pkcs8", format: "der" });
     const publicKey = crypto.createPublicKey(privateKey);
@@ -731,13 +735,15 @@ test("#301 #310 the signing key stays out of reviewer argv, environment, files a
   const scan = (file: string): void => {
     const stat = lstatSync(file);
     if (stat.isDirectory()) for (const name of readdirSync(file)) scan(join(file, name));
-    if (stat.isFile()) check(readFileSync(file));
+    if (stat.isFile()) check(readFileSync(file), basename(file));
   };
-  const check = (bytes: Buffer) => {
-    for (const encoding of ["utf8", "hex", "base64"] as const) expect(bytes.includes(seed.toString(encoding).slice(0, 24))).toBe(false);
-    expect(bytes.includes(key.toString("base64"))).toBe(false);
+  const check = (bytes: Buffer, source: string) => {
+    for (const encoding of ["utf8", "hex", "base64"] as const) {
+      expect(bytes.includes(seed.toString(encoding).slice(0, 24)), encoding + " seed in " + source).toBe(false);
+    }
+    expect(bytes.includes(key.toString("base64")), "PKCS#8 in " + source).toBe(false);
   };
-  check(Buffer.from(result.stdout + result.stderr));
+  check(Buffer.from(result.stdout + result.stderr), "runner output");
   for (const directory of [f.home, f.sandbox, f.dir]) scan(directory);
 });
 

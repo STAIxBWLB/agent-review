@@ -1828,6 +1828,20 @@ test("reviewer secrets are removed from stdout, stderr and the response artifact
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
 });
 
+// Issue #311: the withheld-output step is built from the same invocation the record retry uses, so a PR run keeps its
+// thread, its implementer and the caller's pins. A run without --pr keeps the text it had, pinned above.
+test("a withheld-output PR run's rerun step keeps the PR thread, the implementer and the caller's pins", () => {
+  const { cli, git, head, out } = reviewer("secret");
+  const base = git("rev-parse", "origin/main").trim();
+  const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen",
+    "--expect-base", base, "--expect-head", head, "--out", out);
+  expect(result.status).toBe(1);
+  expect(causeOf(result.stderr)).toBe("withheld-output");
+  expect(result.stderr).toContain(`inspect the redacted output in ${out} and rerun arev run --pr 7 ` +
+    `--expect-base ${base} --expect-head ${head} --host naming a reviewer that does not print sensitive values ` +
+    `--implementer qwen, which names no --out`);
+});
+
 test.each([["ordinary text", ""], ["line separator", " "], ["paragraph separator", " "]])(
   "escaped secrets in pretty-printed reviewer reports are removed before recording (%s)", (_, separator) => {
     const { cli, dir, home, out } = reviewer("escaped-secret", "# Review\n", "codex", separator);
@@ -3144,6 +3158,21 @@ test("a Kimi run whose session log shows its quota ran out fails as quota-exhaus
   const entries = JSON.parse(readFileSync(cooldownFile(home), "utf8")) as { host: string; since: string; until: string; source: string }[];
   expect(entries).toEqual([{ host: "kimi", since: expect.any(String), until: expect.any(String), source: "observed" }]);
   expect(Date.parse(entries[0]!.until) - Date.parse(entries[0]!.since)).toBe(5 * 60 * 60 * 1000);
+});
+
+// Issue #311: the quota step is built from the same invocation the record retry uses, and the exhausted host is left
+// for the caller to replace, so a PR run keeps its thread, its implementer and the caller's pins. A run without --pr
+// keeps the text it had, pinned above.
+test("a quota-exhausted PR run's rerun step keeps the PR thread, the implementer and the caller's pins", () => {
+  const { cli, git, head, out } = reviewer("quota", "# Review\n", "kimi");
+  const base = git("rev-parse", "origin/main").trim();
+  const result = cli("run", "--pr", "7", "--host", "kimi", "--implementer", "qwen",
+    "--expect-base", base, "--expect-head", head, "--out", out);
+  expect(result.status).toBe(1);
+  expect(causeOf(result.stderr)).toBe("quota-exhausted");
+  expect(result.stderr).toMatch(new RegExp("→ wait until \\S+, or rerun arev run --pr 7 " +
+    `--expect-base ${base} --expect-head ${head} --host naming another reviewer --implementer qwen, ` +
+    "which names no --out"));
 });
 
 // A refusal after the reviewer exits (its home not removable, its output withheld) keeps its own cause, and the quota

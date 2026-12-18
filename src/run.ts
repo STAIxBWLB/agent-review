@@ -1042,28 +1042,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       observed.cause = "cleanup-failure";
       throw streamRefusal;
     }
-    if (screening.refused.length) {
-      observed.cause = "withheld-output";
-      // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
-      // answer only when a redaction in it is the cause; any other entry is named as the screen reported it (#211).
-      if (host === "pi" && !options["keep-session"]) {
-        const answerOnly = screening.refused.every(entry => /^reviewer\.stdout: [0-9]+ redacted line\(s\)$/.test(entry));
-        throw new Refusal(`Reviewer output was withheld (${answerOnly ? "Pi's answer held a secret-shaped value" : screening.refused.join(", ")})`,
-          "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers");
-      }
-      throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
-        `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`);
-    }
-
-    const stdout = join(out, STDOUT_FILE);
-    const response = join(out, RESPONSE_FILE);
-    const staged = join(out, RUN_REPORT_FILE);
-    const hasStagedReport = existsSync(staged);
-    let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
     // #311: every next step below is a command this caller can type, against the same PR thread. A retry repeats this
     // invocation: --pr keeps the thread, --implementer is required, the caller's pins are kept, and --again is kept
     // because a head that already holds this host's record gets here only with it. It names no --out, so a retry writes
-    // its own output directory.
+    // its own output directory. The steps below this builder run before a report is read, so they are built here too:
+    // without that a PR run told to rerun lost its PR, its implementer and the caller's pins (item 7). A run without
+    // --pr is a local range, so its next step keeps the text it had.
     const invocation = (forHost: string) => ["arev run",
       ...(pr === undefined ? [] : ["--pr", String(pr)]),
       ...(options["expect-base"] === undefined ? [] : ["--expect-base", options["expect-base"]]),
@@ -1072,6 +1056,28 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       ...(options.again ? ["--again"] : []),
     ].join(" ");
     const fresh = (forHost = host) => `rerun ${invocation(forHost)}, which names no --out and so writes a fresh output directory`;
+    if (screening.refused.length) {
+      observed.cause = "withheld-output";
+      // Without --keep-session Pi's answers are already removed, so the refusal names no file to inspect. It names the
+      // answer only when a redaction in it is the cause; any other entry is named as the screen reported it (#211).
+      if (host === "pi" && !options["keep-session"]) {
+        const answerOnly = screening.refused.every(entry => /^reviewer\.stdout: [0-9]+ redacted line\(s\)$/.test(entry));
+        throw new Refusal(`Reviewer output was withheld (${answerOnly ? "Pi's answer held a secret-shaped value" : screening.refused.join(", ")})`,
+          pr === undefined
+            ? "rerun arev run --host pi with a fresh --out directory, or pass --keep-session to keep the redacted answers"
+            : `${fresh("pi")}, or pass --keep-session to keep the redacted answers`);
+      }
+      throw new Refusal(`Reviewer output was withheld (${screening.refused.join(", ")})`,
+        pr === undefined
+          ? `inspect the redacted output in ${shown(out)} and rerun with a reviewer that does not print sensitive values`
+          : `inspect the redacted output in ${shown(out)} and ${fresh("naming a reviewer that does not print sensitive values")}`);
+    }
+
+    const stdout = join(out, STDOUT_FILE);
+    const response = join(out, RESPONSE_FILE);
+    const staged = join(out, RUN_REPORT_FILE);
+    const hasStagedReport = existsSync(staged);
+    let file = hasStagedReport ? staged : existsSync(response) ? response : stdout;
     // A run that stops before a report is read has nothing to correct, so its next step is the retry itself. Pi's kept
     // stdout is its event stream, never a report to import (#211).
     let retry = fresh();
@@ -1094,7 +1100,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // A null code is a signal arev did not send: only a numeric code is the reviewer's own nonzero exit.
       observed.cause = typeof outcome.code !== "number" ? "unknown" : quota ? "quota-exhausted" : "nonzero-exit";
       // There is no report to correct: the host had no quota left, so the next step is time or another host.
-      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or rerun arev run with --host naming another reviewer and --implementer ${options.implementer}, naming no --out`;
+      // The exhausted host is not named as the rerun's host, so a PR run keeps its thread and pins while the caller
+      // picks the reviewer; a run without --pr keeps the text it had.
+      if (quota) retry = `wait${quotaUntil ? ` until ${quotaUntil}` : " for its quota to reset"}, or ${pr === undefined
+        ? `rerun arev run with --host naming another reviewer and --implementer ${options.implementer}, naming no --out`
+        : fresh("naming another reviewer")}`;
       throw new Refusal((outcome.reason ?? "The reviewer exited unsuccessfully") + ran, retry);
     }
     if (stream !== undefined) {

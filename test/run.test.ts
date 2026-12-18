@@ -550,6 +550,58 @@ esac
       }
     }
   }
+
+// Issue #296: a run's own TMPDIR keeps the listed checkouts to this case.
+function retainedRun() {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "arev-checkouts-test-")));
+  scratch.push(temp);
+  const run = reviewer("dirty", "# Review\n", "codex", "", { TMPDIR: temp });
+  const result = run.cli("run", "--host", "codex", "--implementer", "qwen", "--out", run.out);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("arev checkouts remove --changed");
+  const registered = () => run.git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!.map(line => line.slice("worktree ".length));
+  const checkout = registered().at(-1)!;
+  expect(checkout.startsWith(temp)).toBe(true);
+  const list = () => JSON.parse(run.cli("checkouts", "--json").stdout).checkouts as { path: string; head: string; ageMs: number; state: string }[];
+  return { ...run, temp, checkout, parent: dirname(checkout), registered, list };
+}
+
+test("arev checkouts lists a retained checkout with its head and age, and refuses a changed one without --changed (#296)", () => {
+  const { cli, head, checkout, parent, registered, list } = retainedRun();
+  expect(list()).toMatchObject([{ path: parent, head, state: "changed" }]);
+  expect(list()[0]!.ageMs).toBeGreaterThanOrEqual(0);
+  expect(cli("checkouts").stdout).toContain(head.slice(0, 12));
+  const refused = cli("checkouts", "remove", parent);
+  expect(refused.status).toBe(1);
+  expect(refused.stdout).toContain("--changed");
+  expect(cli("checkouts", "remove", "--all").status).toBe(0);
+  expect(existsSync(join(checkout, "changed-by-reviewer.txt"))).toBe(true);
+  const forced = cli("checkouts", "remove", "--changed", parent);
+  expect(forced.status, forced.stderr).toBe(0);
+  expect(existsSync(parent)).toBe(false);
+  expect(registered()).toHaveLength(1);
+  expect(list()).toEqual([]);
+});
+
+test("arev checkouts removes an unchanged retained checkout and its worktree registration (#296)", () => {
+  const { cli, checkout, parent, registered, list } = retainedRun();
+  rmSync(join(checkout, "changed-by-reviewer.txt"));
+  expect(list()).toMatchObject([{ path: parent, state: "unchanged" }]);
+  const removed = cli("checkouts", "remove", "--all");
+  expect(removed.status, removed.stderr).toBe(0);
+  expect(existsSync(parent)).toBe(false);
+  expect(registered()).toHaveLength(1);
+});
+
+test("arev checkouts cleans a directory whose checkout is gone and prunes its registration (#296)", () => {
+  const { cli, git, head, checkout, parent, registered, list } = retainedRun();
+  rmSync(checkout, { recursive: true, force: true });
+  expect(git("worktree", "list", "--porcelain")).toContain("prunable");
+  expect(list()).toMatchObject([{ path: parent, head, state: "gone" }]);
+  const removed = cli("checkouts", "remove", parent);
+  expect(removed.status, removed.stderr).toBe(0);
+  expect(existsSync(parent)).toBe(false);
+  expect(registered()).toHaveLength(1);
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {

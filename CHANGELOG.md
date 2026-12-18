@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `arev run` isolates `ahub` state when the command resolves the detached checkout as its project root (#295). Nested projects can still write audit files inside the checkout (#299). Any checkout change, including an ignored file, voids the review.
+- `arev checkouts` lists the reviewer checkouts `arev run` kept after a void review, with repository, head, age and state, and `arev checkouts remove` deletes them with their worktree registrations. A changed checkout is removed only when named with `--changed PATH` (#296).
 
 ## 0.33.0
 

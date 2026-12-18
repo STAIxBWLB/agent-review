@@ -6,6 +6,7 @@ import { mcpCommand, mcpManifest } from "./mcp.ts";
 import { gateCommand } from "./gate.ts";
 import { runCommand } from "./run.ts";
 import { hostCommand } from "./host.ts";
+import { checkoutsCommand } from "./checkouts.ts";
 import { Refusal } from "./ledger.ts";
 import { PacketUsageError, runPacket, runRules } from "./packet-cli.ts";
 import { decideCommand, recordCommand, resolveCommand, showCommand } from "./record.ts";
@@ -37,6 +38,7 @@ type Runner = (cwd: string, args: readonly string[]) => number | void | Promise<
 const RUN = {
   host: hostCommand,
   run: runCommand,
+  checkouts: checkoutsCommand,
   packet: runPacket,
   rules: runRules,
   import: importCommand,

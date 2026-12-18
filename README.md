@@ -43,6 +43,7 @@ For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` 
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
 - `arev run`: Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream
+- `arev checkouts`: List the reviewer checkouts arev run kept, or remove them; a changed one only when named with --changed
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
@@ -595,6 +596,21 @@ its lock or I/O) is `recording-error`, and a failure while importing a printed
 brief is `unknown`. A cleanup failure after the review was recorded keeps the
 record and says so. A run never retries or switches an explicitly chosen host,
 and remembers no failure other than a quota cooldown.
+
+### Retained reviewer checkouts
+
+When the reviewer changes its checkout, `arev run` voids the review and keeps the
+checkout, a `checkout` under an `arev-review-worktree-*` directory in the system
+temporary directory, still registered as a linked worktree of the reviewed
+repository. `arev checkouts` (or `arev checkouts list [--json]`) lists each one
+with its repository, reviewed head, age and state: `changed`, `unchanged`, or
+`gone` when the checkout itself was already deleted.
+
+`arev checkouts remove PATH...` or `arev checkouts remove --all` deletes
+unchanged and gone ones, runs `git worktree remove` for the checkout and
+`git worktree prune` for a registration whose directory is gone. A changed
+checkout needs an explicit choice: it is removed only when its path is named with
+`--changed PATH`, and `--all` skips it. Nothing is deleted on a timer.
 
 ### Counting run attempts
 

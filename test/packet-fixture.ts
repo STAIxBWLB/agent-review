@@ -3,21 +3,29 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildPacket, type PacketRequest } from "../src/packet.ts";
+import { buildPacket, type PacketBundle, type PacketRequest } from "../src/packet.ts";
 
 const cleanup: string[] = [];
 afterEach(() => {
   for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-export function isolatedPacket(cwd: string, request: PacketRequest) {
-  const previous = Object.fromEntries(["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"]
+/**
+ * A packet carrying a PR number reads that PR's previous rounds from the review ledger (`previousRounds`), and that
+ * read resolves `AGENTHUB_HOME` from the environment, so such a build runs with the fixture's home: a test never
+ * touches the real one. The overload refuses a PR build that names no home.
+ */
+export function isolatedPacket(cwd: string, request: PacketRequest & { pr: number }, home: string): PacketBundle;
+export function isolatedPacket(cwd: string, request: PacketRequest, home?: string): PacketBundle;
+export function isolatedPacket(cwd: string, request: PacketRequest, home?: string): PacketBundle {
+  const previous = Object.fromEntries(["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME", "AGENTHUB_HOME"]
     .map(key => [key, process.env[key]]));
   const config = mkdtempSync(join(tmpdir(), "arev-config-"));
   try {
     process.env.GIT_CONFIG_GLOBAL = join(config, "gitconfig");
     process.env.GIT_CONFIG_NOSYSTEM = "1";
     process.env.XDG_CONFIG_HOME = config;
+    if (home !== undefined) process.env.AGENTHUB_HOME = home;
     return buildPacket(cwd, request);
   } finally {
     for (const [key, value] of Object.entries(previous)) {

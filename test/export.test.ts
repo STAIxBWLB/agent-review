@@ -7,7 +7,7 @@ import { exchangeFixture } from "./exchange-fixture.ts";
 
 /** The packet for a head of PR 7, appended at a fixed time. */
 function prPacket(dir: string, home: string, base: string, head: string): PacketBlock {
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   return packet;
 }
@@ -61,7 +61,7 @@ test("Markdown export frames user text and shows the lifecycle, finding and cove
 
 test("markdown and hub exports can select an earlier record at the same PR head", () => {
   const { dir, home, cli, ingest, load, base, head } = exchangeFixture();
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   const report = load("hub");
   const hub = report.hub_review as Record<string, unknown>;
@@ -89,7 +89,7 @@ test("markdown and hub exports can select an earlier record at the same PR head"
 
 test("issue #231: an export of a selected record keeps the description an earlier record of the PR gave", () => {
   const { dir, home, cli, ingest, load, base, head } = exchangeFixture();
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   const report = load("hub");
   const hub = report.hub_review as { findings: { rationale?: string }[] };
@@ -111,7 +111,7 @@ for (const [initial, disposition] of [["open", "fixed"], ["fixed", "false_positi
   test(`hub export applies a later same-PR ${disposition} to an earlier ${initial} finding`, () => {
     const { dir, home, cli, ingest, load, git, write, base, head } = exchangeFixture();
     const savePacket = (head: string) => {
-      const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+      const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
       appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
       return packet.id;
     };
@@ -150,7 +150,7 @@ test("export selects numbered and no-PR records independently at a shared head",
   const noPr = { ...hub, note: "no-PR review fixture" };
   const seven = { ...hub, note: "PR 7 review fixture" };
   expect(ingest("hub", { ...report, hub_review: noPr }).status).toBe(0);
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   expect(ingest("hub", { ...report, hub_review: seven, packet_id: packet.id }).status).toBe(0);
 

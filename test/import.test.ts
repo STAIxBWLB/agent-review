@@ -117,7 +117,7 @@ test("missing import files and invalid exchange usage have actionable exit codes
 test("import uses the packet ID to select the correct review thread", () => {
   const { dir, home, head, base, load, ingest } = exchangeFixture();
   for (const pr of [7, 8]) {
-    const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr });
+    const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr }, home);
     appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   }
   const input = load("ocr");
@@ -187,7 +187,7 @@ test("an import refuses while another writer holds the review ledger", () => {
 // an approval, and the guard the CLI applies has to answer for this path too.
 test("an import that approves while the PR's blocker stays open is refused, leaving the ledger unchanged", () => {
   const { dir, home, head, base, load, ingest } = exchangeFixture();
-  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
+  const { packet } = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
   appendEvent(dir, { v: 1, type: "packet", at: "2026-11-26T00:00:00Z", packet }, { home });
   const report = load("ocr");
   const findings = report.findings as Record<string, unknown>[];

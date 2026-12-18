@@ -1673,7 +1673,10 @@ test("#303 AC1: arev record refuses the abandoning approval and appends nothing"
   const head = commit("export const a = 2;\n", "head");
   // `arev packet --pr N` reads that PR from GitHub and a test never reaches the network, so the range request carries
   // the number itself: the event names the thread the guard scopes to, exactly as `--pr` would.
-  const { packet } = buildPacket(repo, { kind: "range", base, head, pr: PR });
+  // A packet carrying the PR number reads that PR's previous rounds from the ledger, and that read resolves
+  // AGENTHUB_HOME from the environment, so the build runs in the fixture's home.
+  const { packet } = inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
+    buildPacket(repo, { kind: "range", base, head, pr: PR }));
   expect(packet.subject.pr).toBe(PR);
   appendEvent(repo, { v: 1, type: "packet", at: "2026-01-01T00:00:00Z", packet }, { home });
   const written = (name: string, findings: unknown[], verdict: string) => {
@@ -1788,7 +1791,10 @@ test("#303 AC3: a record appended between the report's validation and the locked
   };
   const base = commit("export const a = 1;\n", "base");
   const head = commit("export const a = 2;\n", "head");
-  const { packet } = buildPacket(repo, { kind: "range", base, head, pr: PR });
+  // A packet carrying the PR number reads that PR's previous rounds from the ledger, and that read resolves
+  // AGENTHUB_HOME from the environment, so the build runs in the fixture's home.
+  const { packet } = inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>
+    buildPacket(repo, { kind: "range", base, head, pr: PR }));
   appendEvent(repo, { v: 1, type: "packet", at: "2026-01-01T00:00:00Z", packet }, { home });
   const written = (name: string, findings: unknown[], verdict: string) => {
     const report = reportFor(head, {

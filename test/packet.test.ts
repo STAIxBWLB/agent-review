@@ -595,7 +595,7 @@ test("workspace packet identity binds changed content even if paths and counts s
 });
 
 test("fixed range and commit packets have repeatable content digests and ids", () => {
-  const { dir, git, write } = fixture();
+  const { dir, home, git, write } = fixture();
   write("file.txt", "original\n");
   git("add", ".");
   git("commit", "-qm", "base");
@@ -608,8 +608,8 @@ test("fixed range and commit packets have repeatable content digests and ids", (
     expect(isolatedPacket(dir, request).packet).toEqual(first.packet);
     expect(first.packet.diffSha256).toBe(createHash("sha256").update(first.diff).digest("hex"));
   }
-  const firstPr = isolatedPacket(dir, { kind: "range", base, head, pr: 7 });
-  const secondPr = isolatedPacket(dir, { kind: "range", base, head, pr: 8 });
+  const firstPr = isolatedPacket(dir, { kind: "range", base, head, pr: 7 }, home);
+  const secondPr = isolatedPacket(dir, { kind: "range", base, head, pr: 8 }, home);
   expect(firstPr.packet.subject.pr).toBe(7);
   expect(secondPr.packet.subject.pr).toBe(8);
   expect(firstPr.packet.diffSha256).toBe(secondPr.packet.diffSha256);

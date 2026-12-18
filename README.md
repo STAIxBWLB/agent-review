@@ -768,6 +768,12 @@ branch. A successful run with `report.json` in the output directory confirms
 that the report was staged over MCP. A successful run without that file used
 the output fallback.
 
+For commands the reviewer runs in the detached checkout, `arev run` sets
+`AGENTHUB_PROJECT_DIR` to that checkout and `AGENTHUB_STATE_DIR` to a private
+directory beside it. This keeps `ahub` CLI audit files out of the checkout.
+The runner removes that state even when the review fails or the checkout
+is retained. Any checkout change, including an ignored file, voids the review.
+
 The default timeout is 30 minutes. Use `--out DIR` outside the source
 worktree to choose where packet files and reviewer output are saved. A dirty
 reviewer checkout is retained for inspection and its review is void.

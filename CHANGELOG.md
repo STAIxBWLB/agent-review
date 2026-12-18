@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `arev run` gives reviewer commands a private directory for `ahub` state, so checking the hub version no longer voids a clean review. Changes inside the checkout still void the review, including ignored files (#295).
+
 ## 0.33.0
 
 When Kimi's quota runs out, Kimi is kept out of default rotation for a while; Claude

@@ -434,9 +434,8 @@ export type RunFailureCause = typeof RUN_FAILURE_CAUSES[number];
 
 function runReviewer(
   executable: string, host: string, args: string[], launch: string, out: string, prompt: string, timeout: number,
-  pathEnv: string, homes: NodeJS.ProcessEnv, onSpawned: () => void = () => {}, onLaunched: () => void = () => {},
+  env: NodeJS.ProcessEnv, onSpawned: () => void = () => {}, onLaunched: () => void = () => {},
 ) {
-  const env = reviewerEnv(pathEnv, homes);
   const stdout = openSync(join(out, STDOUT_FILE), "wx", 0o600);
   let stderr: number;
   try { stderr = openSync(join(out, STDERR_FILE), "wx", 0o600); }
@@ -910,6 +909,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
 
   const temp = mkdtempSync(join(tmpdir(), "arev-review-worktree-"));
   const checkout = join(temp, "checkout");
+  const hubState = join(temp, "hub-state");
   const kimiHome = host === "kimi" ? join(temp, "kimi-home") : undefined;
   const add = reviewGit(root, [...filters, "-c", "submodule.recurse=false", "worktree", "add", "--detach", checkout, head]);
   if (add.status !== 0) {
@@ -955,10 +955,14 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         bundle.instructions, ci, host, hints?.section);
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
-      const reviewerHomes = kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome };
+      const env = reviewerEnv(pathEnv, kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome });
+      // Even ahub --version can write an audit row. A fresh state directory needs its matching project root.
+      mkdirSync(hubState, { mode: 0o700 });
+      env.AGENTHUB_PROJECT_DIR = checkout;
+      env.AGENTHUB_STATE_DIR = hubState;
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
         host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
-        options.timeout, pathEnv, reviewerHomes, () => { observed.started = true; }, () => { observed.launched = true; observed.onLaunch(); }).catch((error: unknown) => {
+        options.timeout, env, () => { observed.started = true; }, () => { observed.launched = true; observed.onLaunch(); }).catch((error: unknown) => {
         // spawn() itself threw: the start was attempted and failed. A synchronous throw before it (the output files,
         // the arguments) never reaches here, so it prints no cause, as for any refusal before the start.
         observed.started = true;
@@ -1002,6 +1006,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         }
       }
       finally {
+        // A dirty checkout retains its parent, so remove the private audit state before deciding what to keep.
+        try { rmSync(hubState, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+        catch {
+          removalRefusal ??= new Refusal(`Cannot remove the temporary hub state ${shown(hubState)}`,
+            `check its permissions or active processes and remove ${shown(hubState)}`);
+        }
         if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
         // A cause already in observed.cause (the spawn call itself threw) stays the outcome. An asynchronous spawn `error`

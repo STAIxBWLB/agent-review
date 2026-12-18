@@ -29,7 +29,7 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | "dirty" | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -69,6 +69,7 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
   write("REVIEW.md", review);
   write("file.txt", "before\n");
+  if (mode === "hub-audit") write(".gitignore", ".agenthub/state/\nignored.txt\n");
   if (leanFixture === "eligible" || leanFixture === "excluded") write("file.ts", "function changed() { return 1; }\n");
   if (leanFixture === "excluded") {
     write(".gitattributes", "generated.ts linguist-generated=true\n");
@@ -265,6 +266,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       utimesSync(checkout + "/file.txt", new Date(), new Date());
       if (Bun.spawnSync(["git", "-C", checkout, "status", "--porcelain"]).exitCode !== 0) process.exit(17);
     }
+    if (mode === "hub-audit" && Bun.spawnSync(["ahub", "--version"], { cwd: checkout }).exitCode !== 0) process.exit(17);
     if (mode === "timeout") { await Bun.sleep(60_000); process.exit(1); }
     if (mode === "dirty") writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
     if (mode === "secret") {
@@ -450,6 +452,53 @@ test("a dirty reviewer voids the review and retains the checkout", () => {
   git("worktree", "remove", retained);
   rmSync(dirname(retained), { recursive: true });
 });
+
+for (const effect of ["clean", "tracked", "ignored", "direct-audit", "failed"] as const) {
+  test(`reviewer hub state stays outside the checkout and is removed (${effect})`, () => {
+    const caller = mkdtempSync(join(tmpdir(), "arev-caller-"));
+    scratch.push(caller);
+    const f = reviewer("hub-audit", "# Review\n", "claude", "", {
+      AGENTHUB_PROJECT_DIR: caller, AGENTHUB_STATE_DIR: join(caller, "state"),
+    });
+    // A fresh state directory is honored only for the declared project. Otherwise ahub audits in the checkout.
+    writeFileSync(join(f.bin, "ahub"), `#!/bin/sh
+set -e
+test "$1" = --version
+state="$PWD/.agenthub/state"
+if [ -n "$AGENTHUB_STATE_DIR" ] && [ "$(cd "$AGENTHUB_PROJECT_DIR" && pwd -P)" = "$(pwd -P)" ]; then
+  state="$AGENTHUB_STATE_DIR"
+fi
+mkdir -p "$state/cli-audit"
+echo '{}' > "$state/cli-audit/x.json"
+(cd "$state" && pwd -P) > ${JSON.stringify(f.hubCalls)}
+case ${effect} in
+  tracked) echo changed > file.txt ;;
+  ignored) echo changed > ignored.txt ;;
+  direct-audit) mkdir -p .agenthub/state/cli-audit && echo '{}' > .agenthub/state/cli-audit/y.json ;;
+  failed) exit 1 ;;
+esac
+`);
+    const result = f.cli("run", "--host", "claude", "--implementer", "codex", "--out", f.out);
+    const temp = dirname(readFileSync(f.runCwdFile, "utf8"));
+    const checkout = join(temp, "checkout");
+    expect(temp.startsWith(join(realpathSync(tmpdir()), "arev-review-worktree-"))).toBe(true);
+    if (existsSync(checkout)) scratch.push(temp);
+    const dirty = effect === "tracked" || effect === "ignored" || effect === "direct-audit";
+    expect(result.status, result.stderr).toBe(effect === "clean" ? 0 : 1);
+    expect(readLedger(f.dir, { home: f.home }).some(e => e.type === "record")).toBe(effect === "clean");
+    const state = readFileSync(f.hubCalls, "utf8").trimEnd();
+    expect(readdirSync(caller)).toEqual([]);
+    expect(dirname(state)).toBe(temp);
+    expect(existsSync(state)).toBe(false);
+    expect(existsSync(checkout)).toBe(dirty);
+    if (dirty) {
+      expect(result.stderr).toContain("failure cause: changed-checkout");
+      const expected = { tracked: " M file.txt", ignored: "!! ignored.txt", "direct-audit": "!! .agenthub/state/cli-audit/y.json" };
+      expect(f.git("-C", checkout, "status", "--porcelain", "--ignored", "--untracked-files=all")).toBe(expected[effect] + "\n");
+    }
+    if (effect === "failed") expect(result.stderr).toContain("failure cause: nonzero-exit");
+  });
+}
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {
   const { cli, dir, home, out, git } = reviewer("timeout");

@@ -43,6 +43,7 @@ For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` 
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
 - `arev run`: Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream
+- `arev checkouts`: List retained reviewer checkouts and their state
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
 - `arev decide`: Record the person's decision and restart review rounds for a PR
@@ -595,6 +596,34 @@ its lock or I/O) is `recording-error`, and a failure while importing a printed
 brief is `unknown`. A cleanup failure after the review was recorded keeps the
 record and says so. A run never retries or switches an explicitly chosen host,
 and remembers no failure other than a quota cooldown.
+
+### Retained reviewer checkouts
+
+When a reviewer changes its checkout, `arev run` voids the review and keeps
+the linked worktree. It tries to write `arev-retained.json` beside the checkout
+with the repository, common Git directory, reviewed head and retention time.
+An existing file is preserved. The list checks the marker's format and owner,
+but another process running as the same user can supply a valid-looking marker.
+Treat the details as unverified and inspect the checkout before manual cleanup.
+
+Run `arev checkouts list` to find these checkouts in the current user's
+temporary directory. If the review ran with a different `TMPDIR`, set it to
+the directory containing the `arev-review-worktree-*` parent shown in the
+refusal before listing. Each row shows the checkout path, state, age since
+retention, abbreviated head and repository. Add `--json` for the full head,
+`ageMs`, the parent `path` and the `checkout` path.
+
+| State | Meaning |
+| --- | --- |
+| `changed` | The checkout differs from the reviewed head, or its Git link or status could not be verified. |
+| `unchanged` | The checkout is clean at the reviewed head. |
+| `gone` | The marker remains but the checkout directory is missing. |
+| `unknown` | The marker is missing or invalid. Older or active runs can appear here. The repository, head and age are unknown. |
+
+Listing leaves files and worktree registrations in place. If the temporary
+directory cannot be read, check `TMPDIR` and its permissions. Inspect a
+checkout and save any changes before using `git worktree remove` from the
+reviewed repository.
 
 ### Counting run attempts
 

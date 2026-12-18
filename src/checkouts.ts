@@ -1,14 +1,15 @@
 import { createHash, createPublicKey, generateKeyPairSync, type KeyObject, randomBytes, sign, verify } from "node:crypto";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
+import { KIMI_CONFIG_DIRECTORY } from "./host.ts";
 import { ledgerPath, loadLedgerFlock, Refusal, reviewHome, shown } from "./ledger.ts";
 import { workspaceFilterOptions } from "./packet.ts";
 import { PacketUsageError } from "./packet-cli.ts";
-import { reviewGit } from "./review-git.ts";
+import { reviewEnv, reviewGit } from "./review-git.ts";
 
 const RETAINED_MARKER = "arev-retained.json";
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
@@ -63,20 +64,34 @@ const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).di
 let tryLock: ReturnType<typeof loadLedgerFlock> | undefined;
 
 // Lock the parent inode, not a file a reviewer can remove. Process exit releases the lock.
-function lockParent(parent: string): Disposable {
-  const lock = tryLock ??= loadLedgerFlock(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
-  const fd = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+function lockParent(parent: string, original: ReturnType<typeof parentIdentity>): Disposable {
+  try { tryLock ??= loadLedgerFlock(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6"); }
+  catch {
+    throw new Refusal("Cannot load the native flock library for the reviewer parent",
+      "use Bun with the platform C library available, then retry");
+  }
+  let fd: number | undefined;
   try {
+    fd = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     const actual = fstatSync(fd, { bigint: true });
     const named = lstatSync(parent, { bigint: true });
-    if (!actual.isDirectory() || named.ino !== actual.ino || named.dev !== actual.dev || lock(fd) !== 0) {
-      throw new Refusal("Review or removal in progress, or parent cannot be locked", "wait for the operation to finish and retry");
+    if (!actual.isDirectory() || named.ino !== actual.ino || named.dev !== actual.dev ||
+        String(actual.dev) !== original.device || String(actual.ino) !== original.inode) {
+      throw new Refusal("Reviewer parent was replaced before locking", "inspect the retained directory and retry");
     }
-    return { [Symbol.dispose]: () => closeSync(fd) };
+    const errno = tryLock(fd);
+    if (errno === osConstants.errno.EAGAIN || errno === osConstants.errno.EWOULDBLOCK) {
+      throw new Refusal("Review or removal in progress", "wait for the operation to finish and retry");
+    }
+    if (errno !== 0) throw new Refusal("Cannot lock the reviewer parent (flock returned errno " + errno + ")",
+      "check permissions and use a filesystem that supports directory locking");
   } catch (error) {
-    closeSync(fd);
-    throw error;
+    if (fd !== undefined) closeSync(fd);
+    if (error instanceof Refusal) throw error;
+    throw new Refusal("Cannot open or verify the reviewer parent for locking",
+      "check directory permissions and whether the parent was removed or replaced, then retry");
   }
+  return { [Symbol.dispose]: () => closeSync(fd) };
 }
 
 function parentIdentity(parent: string) {
@@ -133,7 +148,16 @@ export function createReviewerParent(cwd: string) {
     const gitDir = common.status === 0 ? common.stdout.replace(/\r?\n$/, "") : "";
     mkdirSync(parent, { mode: 0o700 });
     const original = parentIdentity(parent);
-    const lock = lockParent(parent);
+    let lock: Disposable;
+    try { lock = lockParent(parent, original); }
+    catch (error) {
+      // No reviewer has started. Never clean up a replacement or a populated directory.
+      try {
+        const current = parentIdentity(parent);
+        if (current.device === original.device && current.inode === original.inode) rmdirSync(parent);
+      } catch { /* Leave unexpected contents for inspection. */ }
+      throw error;
+    }
 
     function markRetained(head: string): void {
       // A failed marker or receipt write must preserve the void review and any existing files.
@@ -149,7 +173,10 @@ export function createReviewerParent(cwd: string) {
       } catch { /* Missing or ambiguous proof is always unknown. */ }
     }
     return { path: parent, markRetained, [Symbol.dispose]: lock[Symbol.dispose] };
-  } catch { throw storageRefusal(true); }
+  } catch (error) {
+    if (error instanceof Refusal) throw error;
+    throw storageRefusal(true);
+  }
 }
 
 export interface RetainedCheckout {
@@ -315,8 +342,8 @@ function present(path: string): boolean {
   }
 }
 
-function keep(reason: string): never {
-  throw new Refusal(reason, "inspect the checkout and registration from the reviewed repository");
+function keep(reason: string, next = "inspect the checkout and registration from the reviewed repository"): never {
+  throw new Refusal(reason, next);
 }
 
 function repositoryDirectory(cwd: string): string {
@@ -326,6 +353,15 @@ function repositoryDirectory(cwd: string): string {
     keep("cannot verify the current repository's Git directory");
   }
   return directory;
+}
+
+function listedWorktrees(cwd: string): string[] {
+  const list = reviewGit(cwd, ["worktree", "list", "--porcelain", "-z"]);
+  if (list.status === 129) keep("Git rejected worktree list --porcelain -z", "retry with Git 2.36 or later");
+  if (list.status !== 0 || !list.stdout.startsWith("worktree ") || !list.stdout.endsWith("\0")) {
+    keep("Git could not confirm the worktree registration");
+  }
+  return list.stdout.split("\0").filter(field => field.startsWith("worktree ")).map(field => field.slice("worktree ".length));
 }
 
 // Only a completed scan and Git's matching view can establish absence. Relative gitdir
@@ -343,7 +379,7 @@ function registration(gitDir: string, checkout: string): string | undefined {
       const pointer = readControlFile(join(admin, "gitdir"));
       if (!pointer || basename(pointer) !== ".git" || pointer.includes("\0")) keep("invalid worktree registration pointer");
       const target = resolve(admin, pointer);
-      if (dirname(dirname(target)) === dirname(checkout) && target !== file) keep("a worktree was moved inside this parent");
+      if (target.startsWith(dirname(checkout) + sep) && target !== file) keep("a worktree was moved inside this parent");
       if (target !== file) continue;
       if (match || (pointer !== file && pointer !== relative(admin, file))) keep("ambiguous worktree registration");
       const common = readControlFile(join(admin, "commondir"));
@@ -352,73 +388,127 @@ function registration(gitDir: string, checkout: string): string | undefined {
       match = admin;
     }
   }
-  const list = reviewGit(gitDir, ["worktree", "list", "--porcelain", "-z"]);
-  const rows = list.stdout.split("\0");
+  const worktreePaths = listedWorktrees(gitDir);
   // Older Git prints the literal relative pointer and refuses removal. Do not
   // rewrite the pointer, or mistake that disagreement for a missing registration.
-  if (match && rows.includes("worktree " + relative(match, checkout))) {
-    keep("this Git cannot resolve the relative registration, retry with Git supporting worktree.useRelativePaths");
+  if (match && worktreePaths.includes(relative(match, checkout))) {
+    keep("this Git cannot resolve the relative registration", "retry with Git supporting worktree.useRelativePaths");
   }
-  const count = rows.filter(field => field === "worktree " + checkout).length;
-  if (list.status !== 0 || !list.stdout.startsWith("worktree ") || count !== (match ? 1 : 0)) {
-    keep("Git could not confirm the worktree registration");
-  }
+  const count = worktreePaths.filter(path => path === checkout).length;
+  if (count !== (match ? 1 : 0)) keep("Git could not confirm the worktree registration");
   return match;
 }
 
-const EXTRA_CONTENTS = "parent contains other files or a moved worktree, inspect and save them first";
+interface RunnerLeftovers {
+  directories: Map<string, string>;
+  links: Map<string, string>;
+}
 
-function hasExtraContents(parent: string): boolean {
-  return readdirSync(parent).some(name => name !== RETAINED_MARKER && name !== "checkout");
+// Match only the direct links made by createKimiHome. Compare the stored link
+// bytes with the caller's configured paths without opening or resolving a target.
+function kimiLinks(cwd: string, directory: string, names: string[], original?: RunnerLeftovers): Map<string, string> {
+  const env = reviewEnv();
+  const source = resolve(cwd, env.KIMI_CODE_HOME || join(env.HOME ?? homedir(), KIMI_CONFIG_DIRECTORY));
+  const links = new Map<string, string>();
+  if (names.includes("sessions")) keep("kimi-home contains Kimi session data",
+    "inspect and save any logs you need, then delete kimi-home/sessions before retrying");
+  for (const name of names) {
+    const file = join(directory, name);
+    const stat = lstatSync(file, { bigint: true });
+    if (!["config.toml", "credentials", "oauth", "device_id"].includes(name) ||
+        !stat.isSymbolicLink() || stat.nlink !== 1n || (process.getuid && stat.uid !== BigInt(process.getuid())) ||
+        !readlinkSync(file, { encoding: "buffer" }).equals(Buffer.from(join(source, name)))) {
+      keep("kimi-home contains unexpected files or links",
+        "retry with the original KIMI_CODE_HOME or inspect and delete unexpected entries in kimi-home, never their targets");
+    }
+    const id = stat.dev + ":" + stat.ino;
+    if (original && original.links.get(file) !== id) keep("a kimi-home link appeared or was replaced during removal");
+    links.set(file, id);
+  }
+  return links;
+}
+
+// An interrupted run can leave its private directories beside the worktree.
+// Never recurse into them or accept a new directory during the Git checks.
+function runnerLeftovers(cwd: string, parent: string, allowChanged: boolean, original?: RunnerLeftovers): RunnerLeftovers {
+  const found: RunnerLeftovers = { directories: new Map(), links: new Map() };
+  for (const name of readdirSync(parent)) {
+    if (name === RETAINED_MARKER || name === "checkout") continue;
+    if (!["launch", "hub-state", "kimi-home"].includes(name)) {
+      keep("parent contains other files or a moved worktree", "inspect and save them outside the parent before retrying");
+    }
+    if (!allowChanged) keep("parent still contains " + name, "inspect it and use --changed PATH to discard runner leftovers");
+    const directory = join(parent, name);
+    const stat = lstatSync(directory, { bigint: true });
+    if (!stat.isDirectory() || (stat.mode & 0o777n) !== 0o700n ||
+        (process.getuid && stat.uid !== BigInt(process.getuid()))) {
+      keep(name + " is not a private runner directory", "inspect it and move it outside the parent before retrying");
+    }
+    const id = stat.dev + ":" + stat.ino;
+    if (original && original.directories.get(directory) !== id) keep(name + " appeared or was replaced during removal");
+    found.directories.set(directory, id);
+    const contents = readdirSync(directory);
+    if (name === "kimi-home") found.links = kimiLinks(cwd, directory, contents, original);
+    else if (name === "hub-state" && contents.includes("cli-audit")) keep("hub-state contains audit data",
+      "inspect and save any audit records you need, then delete hub-state/cli-audit before retrying");
+    else if (contents.length) keep(name + " contains other files",
+      "inspect and save what you need, then delete the remaining contents of " + name + " before retrying");
+  }
+  return found;
 }
 
 function checkLink(checkout: string, admin: string | undefined): void {
   if (!ownedDirectory(checkout)) keep("checkout is a symlink or not an owned directory");
   const file = join(checkout, ".git");
-  if (!present(file)) keep("missing .git link, inspect the checkout and repair its link from the reviewed repository");
+  if (!present(file)) keep("missing .git link", "inspect the checkout and repair its link from the reviewed repository");
   const link = readControlFile(file);
   if (!admin || (link !== "gitdir: " + admin && link !== "gitdir: " + relative(checkout, admin))) {
-    keep("invalid .git link or missing registration, inspect the checkout and its worktree registration");
+    keep("invalid .git link or missing registration");
   }
 }
 
 function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): Removal {
   const { path, checkout, original } = entry;
   try {
-    using lock = lockParent(path);
+    using lock = lockParent(path, original);
     const directory = dirname(path);
     const file = join(path, RETAINED_MARKER);
-    const checkParent = () => {
+    const checkParent = (previous?: RunnerLeftovers) => {
       const current = parentIdentity(path);
       if (current.device !== original.device || current.inode !== original.inode) keep("parent was replaced");
-      if (hasExtraContents(path)) keep(EXTRA_CONTENTS);
+      return runnerLeftovers(cwd, path, allowChanged, previous);
     };
     if (retainedDirectory(cwd, "list") !== directory) keep("retained directory changed");
-    checkParent();
+    const leftovers = checkParent();
     accessSync(directory, constants.W_OK | constants.X_OK);
     accessSync(path, constants.W_OK | constants.X_OK);
     const hadMarker = present(file);
     const saved = hadMarker ? readBytes(file) : undefined;
     if (hadMarker && !saved) keep("unsafe retention marker");
+    const checkMarker = () => {
+      if (present(file) !== hadMarker || (saved && !readBytes(file)?.equals(saved))) keep("retention marker changed");
+    };
     const gitDir = repositoryDirectory(cwd);
     const marker = verifiedMarker(path, receiptIndex(directory).get(original.parent));
-    if (marker && marker.gitDir !== gitDir) keep("run this command from the repository that owns the checkout");
+    if (marker && marker.gitDir !== gitDir) keep("different Git directory", "run this command from the repository that owns the checkout");
     const initial = present(checkout) ? lstatSync(checkout, { bigint: true }) : undefined;
     const exists = initial !== undefined;
     if (initial && !initial.isDirectory()) keep("checkout is a symlink or not a directory");
-    if (!exists && entry.state === "unchanged") keep("checkout disappeared, inspect its registration and retry");
-    if (cwd === path || cwd.startsWith(path + sep)) keep("run removal from the reviewed repository outside this parent");
-    if (!exists && !marker) keep("cannot verify the registration of a missing checkout without a verified marker");
+    if (!exists && entry.state === "unchanged") keep("checkout disappeared", "inspect its registration and retry");
+    if (cwd === path || cwd.startsWith(path + sep)) keep("inside the retained parent", "run removal from the reviewed repository outside this parent");
     if (!allowChanged && (!marker || entry.state === "unknown" || entry.state === "changed" ||
-        (entry.state === "gone" && exists))) keep("inspect it and name it with --changed PATH to discard changes");
+        (entry.state === "gone" && exists))) keep("checkout changed or unverified", "inspect it and name it with --changed PATH to discard changes");
 
     const admin = registration(gitDir, checkout);
+    // An explicitly named empty parent has no registration to remove. A missing
+    // checkout with a surviving registration still requires verified evidence.
+    if (!exists && !marker && (admin || hadMarker)) keep("cannot verify the registration of a missing checkout without a verified marker");
     const checkTarget = () => {
-      checkParent();
-      if (present(checkout) !== exists) keep("checkout appeared or disappeared, inspect it and retry");
+      checkParent(leftovers);
+      if (present(checkout) !== exists) keep("checkout appeared or disappeared", "inspect it and retry");
       if (initial) {
         const current = lstatSync(checkout, { bigint: true });
-        if (current.dev !== initial.dev || current.ino !== initial.ino) keep("checkout was replaced, inspect it and retry");
+        if (current.dev !== initial.dev || current.ino !== initial.ino) keep("checkout was replaced", "inspect it and retry");
         checkLink(checkout, admin);
       }
     };
@@ -429,24 +519,28 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
       checkTarget();
       const state = marker ? stateOf(checkout, marker) : "unknown";
       if (!allowChanged && (exists ? state !== "unchanged" : state !== "gone")) {
-        keep("checkout changed, inspect it and name it with --changed PATH");
+        keep("checkout changed", "inspect it and name it with --changed PATH");
       }
       checkTarget();
       if (present(join(admin, "locked"))) keep("worktree registration is locked");
+      checkMarker();
       if (marker && !verifiedMarker(path, receiptIndex(directory).get(original.parent))) keep("retention evidence changed");
       // Git owns both the worktree and its registration, including when the directory
       // has already gone. Never recursively delete a parent or sweep other registrations.
       const force = exists && allowChanged && state !== "unchanged" ? ["--force"] : [];
       const removed = reviewGit(gitDir, [...filters, "-c", "core.fileMode=true", "worktree", "remove", ...force, "--", checkout]);
-      if (removed.status !== 0) keep("git worktree remove failed, inspect locks and save any populated submodules before manual git worktree remove --force");
+      if (removed.status !== 0) keep("git worktree remove failed", "inspect locks and save any populated submodules before manual git worktree remove --force");
     }
     if (registration(gitDir, checkout) || present(checkout) || (admin && present(admin))) {
       keep("cannot confirm removal of the checkout and its registration");
     }
-    checkParent();
+    const remaining = checkParent(leftovers);
+    checkMarker();
+    for (const link of remaining.links.keys()) unlinkSync(link);
+    for (const leftover of remaining.directories.keys()) rmdirSync(leftover);
     // A late file prevents rmdir. Preserve the original marker for a retry in that case.
     if (saved) {
-      if (!readBytes(file)?.equals(saved)) keep("retention marker changed");
+      checkMarker();
       unlinkSync(file);
     }
     try { rmdirSync(path); }
@@ -456,8 +550,24 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     }
     return { path, removed: true };
   } catch (error) {
-    return { path, removed: false, reason: error instanceof Refusal ? error.message :
+    return { path, removed: false, reason: error instanceof Refusal ? error.message + ". " + error.next :
       "cannot verify or remove this checkout, inspect the parent, repository and worktree registration permissions" };
+  }
+}
+
+// A moved worktree can look gone. Warn from Git's view alone, without
+// opening skipped parents or making their contents affect the result.
+function warnMovedWorktrees(cwd: string, directory: string, skipped: Map<string, ScannedCheckout>): void {
+  let paths: string[];
+  try { paths = listedWorktrees(cwd); }
+  catch { return; } // Advisory only. Each selected removal must still verify its own registration.
+  for (const target of paths) {
+    if (!target.startsWith(directory + sep)) continue;
+    const name = target.slice(directory.length + 1).split(sep, 1)[0]!;
+    const entry = skipped.get(name);
+    if (entry && target !== entry.checkout) {
+      console.error(terminalText("arev: skipped " + shown(entry.path) + ". Inspect the moved worktree before cleanup."));
+    }
   }
 }
 
@@ -484,16 +594,16 @@ function removeCheckouts(cwd: string, paths: readonly string[], options: { all: 
       "not a listed checkout of this project. Old temporary checkouts are read-only. Inspect and save changes, then run git worktree remove with the listed checkout path from the reviewed repository" }];
     selected.set(entry, selected.get(entry) || options.changed.includes(name));
   }
-  const reported: Removal[] = [];
-  if (options.all) for (const entry of entries) {
-    if (selected.has(entry)) continue;
-    if (entry.state === "unchanged") selected.set(entry, false);
-    else if (entry.state !== "unknown" && hasExtraContents(entry.path)) {
-      // In particular a worktree moved within the parent will otherwise look gone.
-      reported.push({ path: entry.path, removed: false, reason: EXTRA_CONTENTS });
+  if (options.all && directory) {
+    const skipped = new Map<string, ScannedCheckout>();
+    for (const entry of entries) {
+      if (selected.has(entry)) continue;
+      if (entry.state === "unchanged") selected.set(entry, false);
+      else if (entry.state !== "unknown") skipped.set(basename(entry.path), entry);
     }
+    if (skipped.size) warnMovedWorktrees(cwd, directory, skipped);
   }
-  return reported.concat(Array.from(selected, ([entry, allowChanged]) => removeOne(cwd, entry, allowChanged)));
+  return Array.from(selected, ([entry, allowChanged]) => removeOne(cwd, entry, allowChanged));
 }
 
 function removalCommand(cwd: string, args: readonly string[]): number {
@@ -512,8 +622,8 @@ function removalCommand(cwd: string, args: readonly string[]): number {
   let results: Removal[];
   try { results = removeCheckouts(cwd, positionals, { all: !!values.all, changed }); }
   catch (error) {
-    const problem = error instanceof Refusal ? error : storageRefusal(false);
-    results = [{ path: names[0] ?? "", removed: false, reason: problem.message + ". " + problem.next }];
+    if (values.json) console.log(JSON.stringify({ removals: [] }));
+    throw error instanceof Refusal ? error : storageRefusal(false);
   }
   const removals = results.map(result => ({ ...result, path: shown(result.path) }));
   if (values.json) console.log(JSON.stringify({ removals }));

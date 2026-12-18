@@ -31,7 +31,11 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
-type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary";
+// Assemble the synthetic seed at runtime. Bun folds literal concatenation
+// into its transpiler cache, which is also covered by the file scan.
+const seedParts = ["AREV-KEY", "0123456789abcdefghijklmn"];
+
+type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary" | "interrupted";
 
 function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
@@ -228,10 +232,12 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     if (process.env.OPENAI_API_KEY) process.exit(9);
     if (mode === "key-boundary") {
       const input = JSON.stringify([process.argv, process.env]);
-      const seed = Buffer.from("AREV-KEY".repeat(4));
+      const seed = Buffer.from(${JSON.stringify(seedParts)}.join(""));
       for (const encoding of ["utf8", "hex", "base64"]) {
         if (input.includes(seed.toString(encoding).slice(0, 24))) process.exit(23);
       }
+      const pkcs8 = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
+      if (input.includes(pkcs8.toString("base64"))) process.exit(23);
       writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
     }
     // The reviewer's whole environment, as this process received it, so the test can read what was neutralized.
@@ -242,6 +248,25 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
     writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
     writeFileSync(${JSON.stringify(runCwdFile)}, process.cwd());
+    if (mode === "interrupted") {
+      if (host === "kimi") {
+        const home = process.env.KIMI_CODE_HOME;
+        const links = Object.fromEntries(readdirSync(home).map(name => [name, readlinkSync(home + "/" + name)]));
+        writeFileSync(${JSON.stringify(kimiLinksFile)}, JSON.stringify(links));
+        if (existsSync(${JSON.stringify(join(sandbox, "write-session"))})) {
+          mkdirSync(home + "/sessions/nested", { recursive: true });
+          writeFileSync(home + "/sessions/nested/session.jsonl", "fixture session");
+        }
+      }
+      if (existsSync(${JSON.stringify(join(sandbox, "write-audit"))})) {
+        if (Bun.spawnSync(["ahub", "--version"], { cwd: checkout }).exitCode !== 0) process.exit(17);
+      }
+      writeFileSync(out + "/ready", "");
+      const deadline = Date.now() + 15000;
+      while (!existsSync(out + "/stop") && Date.now() < deadline) await Bun.sleep(25);
+      writeFileSync(out + "/stopped", "");
+      process.exit(0);
+    }
     if (host === "claude") {
       if (process.argv[process.argv.indexOf("--setting-sources") + 1] !== "" ||
           JSON.parse(process.argv[process.argv.indexOf("--settings") + 1]).disableAllHooks !== true ||
@@ -483,18 +508,23 @@ for (const allow of [false, true]) {
   });
 }
 
-test("a dirty reviewer voids the review and retains the checkout", () => {
-  const { cli, dir, home, out, git } = reviewer("dirty");
+test("#310 a dirty reviewer voids the review and points to removal of the retained checkout", () => {
+  const temp = mkdtempSync(join(tmpdir(), "arev-void-"));
+  scratch.push(temp);
+  const { cli, dir, home, out, git } = reviewer("dirty", "# Review\n", "codex", "", { TMPDIR: temp });
   const result = cli("run", "--host", "codex", "--implementer", "qwen", "--out", out);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("this review is void");
+  expect(result.stderr).toContain("failure cause: changed-checkout");
+  expect(result.stderr).toContain("arev checkouts remove --changed PATH");
+  expect(result.stderr).not.toContain("git worktree remove");
   expect(readLedger(dir, { home }).some(event => event.type === "record")).toBe(false);
   const retained = git("worktree", "list", "--porcelain").match(/^worktree (.+)$/gm)!.at(-1)!.slice("worktree ".length);
   expect(retained).not.toBe(dir);
   expect(readFileSync(join(retained, "changed-by-reviewer.txt"), "utf8")).toBe("fixture edit");
-  rmSync(join(retained, "changed-by-reviewer.txt"));
-  git("worktree", "remove", retained);
-  rmSync(dirname(retained), { recursive: true });
+  expect(cli("checkouts", "remove", "--changed", retained).status).toBe(0);
+  expect(existsSync(dirname(retained))).toBe(false);
+  expect(git("worktree", "list", "--porcelain")).not.toContain(retained);
 });
 
 function retainedRoot({ dir, home }: { dir: string; home: string }): string {
@@ -615,8 +645,7 @@ function retainedRun(mode: RetentionMode = "dirty") {
   expect(result.stderr).toContain("failure cause: changed-checkout");
   expect(result.stderr).toContain("arev checkouts list");
   expect(result.stderr).not.toContain("TMPDIR");
-  expect(result.stderr).toContain("git worktree remove");
-  expect(result.stderr).not.toContain("arev checkouts remove");
+  expect(result.stderr).toContain("arev checkouts remove --changed PATH");
   const registered = () => run.git("worktree", "list", "--porcelain");
   const checkout = registered().match(/^worktree (.+)$/gm)!.at(-1)!.slice("worktree ".length);
   const parent = dirname(checkout);
@@ -678,41 +707,56 @@ test("checkouts list reports the retained head and marker age without touching t
 
 const unknownRetention = { state: "unknown", repository: null, head: null, ageMs: null };
 
-test("#301 the signing key stays out of reviewer argv, environment, files and diagnostics", () => {
+// Keep mocks out of the test process and the fake reviewer.
+function runWithSetup(f: ReturnType<typeof reviewer>, setup: string, ...extra: string[]) {
+  const args = ["run", "--host", "codex", "--implementer", "qwen", "--out", f.out, ...extra];
+  const script = `
+    ${setup}
+    const { main } = await import(${JSON.stringify(new URL("../src/cli.ts", import.meta.url).href)});
+    process.exitCode = await main(${JSON.stringify(args)});
+  `;
+  return spawnSync(process.execPath, ["--no-env-file", "-e", script], { cwd: f.dir, encoding: "utf8",
+    env: { HOME: f.userHome, PATH: f.bin + ":/usr/bin:/bin", AGENTHUB_HOME: f.home, TMPDIR: f.sandbox,
+      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir } });
+}
+
+test("#301 #310 the signing key stays out of reviewer argv, environment, files and diagnostics", () => {
   const f = reviewer("key-boundary");
   const diag = privateDir(f.sandbox);
   // Substitute a recognizable synthetic Ed25519 seed in a separate runner process only.
-  const setup = `
+  const seed = Buffer.from(seedParts.join(""));
+  const key = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
+  const result = runWithSetup(f, `
     import { mock } from "bun:test";
     import crypto from "node:crypto";
-    const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from("AREV-KEY".repeat(4))]);
+    const seed = Buffer.from(${JSON.stringify(seedParts)}.join(""));
+    const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
     const privateKey = crypto.createPrivateKey({ key: der, type: "pkcs8", format: "der" });
     const publicKey = crypto.createPublicKey(privateKey);
     mock.module("node:crypto", () => ({ ...crypto, generateKeyPairSync: () => ({ privateKey, publicKey }) }));
-    const { main } = await import(${JSON.stringify(new URL("../src/cli.ts", import.meta.url).href)});
-    process.exitCode = await main(["run", "--host", "codex", "--implementer", "qwen",
-      "--out", ${JSON.stringify(f.out)}, "--diagnostic", ${JSON.stringify(diag)}]);
-  `;
-  const result = spawnSync(process.execPath, ["--no-env-file", "-e", setup], { cwd: f.dir, encoding: "utf8",
-    env: { HOME: f.userHome, PATH: f.bin + ":/usr/bin:/bin", AGENTHUB_HOME: f.home, TMPDIR: f.sandbox,
-      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir } });
+  `, "--diagnostic", diag);
   expect(result.status, result.stderr).toBe(1);
   expect(result.stderr).toContain("failure cause: changed-checkout");
   expect(resultOf(diag)).toMatchObject([{ outcome: "changed-checkout", recorded: false }]);
-  const seed = Buffer.from("AREV-KEY".repeat(4));
-  const key = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
-  const der = createPublicKey(createPrivateKey({ key, type: "pkcs8", format: "der" })).export({ type: "spki", format: "der" });
+  const privateKey = createPrivateKey({ key, type: "pkcs8", format: "der" });
+  // This 48-byte PKCS#8 export occupies one full line of the PEM body.
+  expect(privateKey.export({ type: "pkcs8", format: "pem" })).toContain(key.toString("base64"));
+  expect(key.toString("base64")).not.toContain(seed.toString("base64").slice(0, 24));
+  const der = createPublicKey(privateKey).export({ type: "spki", format: "der" });
   const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
   expect(basename(parent)).toBe("arev-review-worktree-" + createHash("sha256").update(der).digest("hex"));
   const scan = (file: string): void => {
     const stat = lstatSync(file);
     if (stat.isDirectory()) for (const name of readdirSync(file)) scan(join(file, name));
-    if (stat.isFile()) check(readFileSync(file));
+    if (stat.isFile()) check(readFileSync(file), basename(file));
   };
-  const check = (bytes: Buffer) => {
-    for (const encoding of ["utf8", "hex", "base64"] as const) expect(bytes.includes(seed.toString(encoding).slice(0, 24))).toBe(false);
+  const check = (bytes: Buffer, source: string) => {
+    for (const encoding of ["utf8", "hex", "base64"] as const) {
+      expect(bytes.includes(seed.toString(encoding).slice(0, 24)), encoding + " seed in " + source).toBe(false);
+    }
+    expect(bytes.includes(key.toString("base64")), "PKCS#8 in " + source).toBe(false);
   };
-  check(Buffer.from(result.stdout + result.stderr));
+  check(Buffer.from(result.stdout + result.stderr), "runner output");
   for (const directory of [f.home, f.sandbox, f.dir]) scan(directory);
 });
 
@@ -972,7 +1016,7 @@ test("#300 a clean run uses a private project parent and leaves no checkout ther
 });
 
 test.each(["file", "symlink", "ancestor", "permissions", "inside", "invalid-home"] as const)(
-  "#300 unsafe retained location (%s) refuses before launch and list never follows it", kind => {
+  "#300 #310 unsafe retained location (%s) refuses before launch and removal reports no rows", kind => {
     if (kind === "permissions" && process.getuid?.() === 0) return;
     const temp = mkdtempSync(join(tmpdir(), "arev-unsafe-"));
     scratch.push(temp);
@@ -1003,8 +1047,12 @@ test.each(["file", "symlink", "ancestor", "permissions", "inside", "invalid-home
       }
       const removal = f.cli("checkouts", "remove", "--all", "--json");
       expect(removal.status).toBe(1);
-      expect(JSON.parse(removal.stdout).removals).toMatchObject([{ removed: false }]);
-      expect(removal.stdout).toContain("AGENTHUB_HOME");
+      expect(JSON.parse(removal.stdout)).toEqual({ removals: [] });
+      expect(removal.stderr).toContain("AGENTHUB_HOME");
+      const named = f.cli("checkouts", "remove", "first", "second");
+      expect(named.status).toBe(1);
+      expect(named.stdout).toBe("");
+      expect(named.stderr).toBe(removal.stderr);
       expect(f.starts()).toBe(0);
       expect(existsSync(join(f.dir, "review"))).toBe(false);
       expect(readdirSync(temp)).toEqual([]);
@@ -1234,7 +1282,11 @@ test("#300 moving a worktree inside its parent preserves it and its registration
   const f = retainedRun();
   f.git("worktree", "move", f.checkout, join(f.parent, "inspection"));
   const before = f.snapshot();
-  expect(remove(f, 1, "--all")[0]?.reason).toContain("moved worktree");
+  const skipped = f.cli("checkouts", "remove", "--all", "--json");
+  expect(skipped.status).toBe(0);
+  expect(JSON.parse(skipped.stdout)).toEqual({ removals: [] });
+  expect(skipped.stderr).toContain("moved worktree");
+  expect(skipped.stderr).toContain(f.parent);
   expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("moved worktree");
   expect(f.snapshot()).toEqual(before);
 });
@@ -1296,14 +1348,18 @@ test("#300 a parent or checkout symlink cannot redirect removal to another workt
   expect(existsSync(join(other, ".git"))).toBe(true);
 });
 
-test("#300 a locked live runner cannot be removed even by an explicit request", () => {
+test("#300 #310 a locked live runner cannot be removed and reports the next step in text and JSON", () => {
   const f = retainedRun();
   using running = inReviewSession({ cwd: f.dir, env: { ...process.env, AGENTHUB_HOME: f.home, TMPDIR: f.temp } },
     () => createReviewerParent(realpathSync(f.dir)));
   const checkout = join(running.path, "checkout");
   f.git("worktree", "add", "-q", "--detach", checkout);
   const before = f.snapshot();
-  expect(remove(f, 1, "--changed", running.path)[0]?.reason).toContain("in progress");
+  const reason = remove(f, 1, "--changed", running.path)[0]!.reason!;
+  expect(reason).toMatch(/in progress.*wait for the operation to finish and retry/);
+  const plain = f.cli("checkouts", "remove", "--changed", running.path);
+  expect(plain.status).toBe(1);
+  expect(plain.stdout).toContain(reason);
   expect(f.snapshot()).toEqual(before);
 });
 
@@ -1315,11 +1371,12 @@ test.each(["retained", "retention-receipts"])("#300 reserved origin component %s
   const event = recordEvent(earlierRecord(f.head, []));
   appendEvent(f.dir, event, { home: f.home });
   for (const args of [["run", "--host", "codex", "--implementer", "qwen", "--out", f.out],
-    ["checkouts", "list"], ["checkouts", "remove", "--all"]]) {
+    ["checkouts", "list"], ["checkouts", "remove", "--all"], ["checkouts", "remove", "--json", "first", "second"]]) {
     const result = f.cli(...args);
     expect(result.status).toBe(1);
-    expect(result.stdout + result.stderr).toMatch(/origin path.*reserved/s);
-    expect(result.stdout + result.stderr).toMatch(/arev packet.*arev record/s);
+    expect(result.stderr).toMatch(/origin path.*reserved/s);
+    expect(result.stderr).toMatch(/arev packet.*arev record/s);
+    expect(result.stdout).toBe(args.includes("--json") ? '{"removals":[]}\n' : "");
   }
   expect(f.starts()).toBe(0);
   expect(readLedger(f.dir, { home: f.home })).toEqual([event]);
@@ -1440,6 +1497,238 @@ test("#300 a replaced checkout cannot inherit --changed consent during registrat
   expect(readFileSync(join(f.checkout, "new"), "utf8")).toBe("save\n");
   expect(existsSync(f.marker)).toBe(true);
   expect(existsSync(join(backup, "changed-by-reviewer.txt"))).toBe(true);
+});
+
+test.each(["codex", "kimi", "session", "audit"] as const)("#310 an interrupted review clears only runner leftovers (%s)", async kind => {
+  const temp = mkdtempSync(join(tmpdir(), "arev-interrupt-"));
+  scratch.push(temp);
+  const host = kind === "codex" ? "codex" : "kimi";
+  const source = join(temp, "caller");
+  mkdirSync(join(source, "oauth"), { recursive: true });
+  writeFileSync(join(source, "oauth", "fixture"), "fixture oauth");
+  for (const name of ["config.toml", "credentials", "device_id"]) writeFileSync(join(source, name), "fixture");
+  const caller = checkoutTree(source);
+  const f = reviewer("interrupted", "# Review\n", host, "", { TMPDIR: temp, KIMI_CODE_HOME: source });
+  if (kind === "session" || kind === "audit") writeFileSync(join(f.sandbox, "write-" + kind), "");
+  if (kind === "audit") writeFileSync(join(f.bin, "ahub"), `#!/bin/sh
+mkdir -p "$AGENTHUB_STATE_DIR/cli-audit"
+echo '{}' > "$AGENTHUB_STATE_DIR/cli-audit/x.json"
+`);
+  const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../bin/arev.js"),
+    "run", "--host", host, "--implementer", "qwen", "--out", f.out], { cwd: f.dir, env: {
+      KIMI_CODE_HOME: source,
+      HOME: f.userHome, PATH: f.bin + ":/usr/bin:/bin", AGENTHUB_HOME: f.home, TMPDIR: temp,
+      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir },
+    stdout: "ignore", stderr: "ignore" });
+  try {
+    const deadline = Date.now() + 15_000;
+    const ready = join(f.out, "ready");
+    while (!existsSync(ready) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+    expect(existsSync(ready)).toBe(true);
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+    if (existsSync(f.out)) writeFileSync(join(f.out, "stop"), "");
+  }
+  const stopped = join(f.out, "stopped");
+  const deadline = Date.now() + 5_000;
+  while (!existsSync(stopped) && Date.now() < deadline) await Bun.sleep(25);
+  expect(existsSync(stopped)).toBe(true);
+  const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
+  const checkout = join(parent, "checkout");
+  if (host === "kimi") {
+    expect(JSON.parse(readFileSync(f.kimiLinksFile, "utf8"))).toEqual(Object.fromEntries(
+      ["config.toml", "credentials", "oauth", "device_id"].map(name => [name, join(source, name)])));
+  }
+  const before = checkoutTree(parent);
+  expect(JSON.parse(f.cli("checkouts", "list", "--json").stdout).checkouts).toMatchObject([{ path: parent, ...unknownRetention }]);
+  const bulk = f.cli("checkouts", "remove", "--all", "--json");
+  expect(bulk.status).toBe(0);
+  expect(JSON.parse(bulk.stdout)).toEqual({ removals: [] });
+  const plain = f.cli("checkouts", "remove", parent);
+  expect(plain.status).toBe(1);
+  expect(plain.stdout).toMatch(/(hub-state|launch|kimi-home).*--changed PATH/);
+  if (kind === "session" || kind === "audit") {
+    const refused = f.cli("checkouts", "remove", "--changed", parent, "--json");
+    expect(refused.status).toBe(1);
+    const [row] = JSON.parse(refused.stdout).removals;
+    expect(row.removed).toBe(false);
+    expect(row.reason).toContain(kind === "session" ? "kimi-home/sessions" : "hub-state/cli-audit");
+    expect(row.reason).toContain("delete");
+    expect(checkoutTree(parent)).toEqual(before);
+    expect(f.git("worktree", "list", "--porcelain")).toContain(checkout);
+    expect(checkoutTree(source)).toEqual(caller);
+    return;
+  }
+  f.git("worktree", "lock", checkout);
+  const locked = f.cli("checkouts", "remove", "--changed", parent);
+  expect(locked.status).toBe(1);
+  expect(locked.stdout).toContain("locked");
+  expect(checkoutTree(parent)).toEqual(before);
+  f.git("worktree", "unlock", checkout);
+  expect(f.git("worktree", "list", "--porcelain")).toContain(checkout);
+  const named = f.cli("checkouts", "remove", "--changed", parent, "--json");
+  expect(named.status, named.stdout + named.stderr).toBe(0);
+  expect(JSON.parse(named.stdout)).toEqual({ removals: [{ path: parent, removed: true }] });
+  expect(f.git("worktree", "list", "--porcelain")).not.toContain(checkout);
+  expect(existsSync(parent)).toBe(false);
+  expect(checkoutTree(source)).toEqual(caller);
+}, 30_000);
+
+test("#310 an empty unregistered unknown parent requires explicit consent", () => {
+  const f = retainedRun();
+  const empty = mkdtempSync(join(dirname(f.parent), "arev-review-worktree-"));
+  expect(remove(f, 0, "--all")).toEqual([]);
+  expect(remove(f, 1, empty)[0]?.reason).toContain("--changed PATH");
+  expect(existsSync(empty)).toBe(true);
+  expect(remove(f, 0, "--changed", empty)).toEqual([{ path: empty, removed: true }]);
+  expect(existsSync(empty)).toBe(false);
+  expect(existsSync(f.marker)).toBe(true);
+});
+
+test("#310 a named checkout keeps unexpected files, linked directories and substituted Kimi links", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const launch = join(f.parent, "launch");
+  mkdirSync(launch, { mode: 0o700 });
+  expect(remove(f, 1, "--all")[0]?.reason).toContain("launch");
+  const saved = join(launch, "saved");
+  writeFileSync(saved, "save me");
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toMatch(/launch.*inspect/);
+  expect(readFileSync(saved, "utf8")).toBe("save me");
+  renameSync(saved, join(f.sandbox, "saved"));
+  const home = join(f.parent, "kimi-home");
+  symlinkSync(f.userHome, home);
+  const before = f.snapshot();
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("kimi-home");
+  expect(f.snapshot()).toEqual(before);
+  rmSync(home);
+  mkdirSync(home, { mode: 0o700 });
+  const config = join(home, "config.toml");
+  writeFileSync(config, "preserve");
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toContain("kimi-home");
+  expect(readFileSync(config, "utf8")).toBe("preserve");
+  renameSync(config, join(f.sandbox, "config.saved"));
+  symlinkSync(join(f.sandbox, "config.saved"), config);
+  const substituted = f.snapshot();
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toContain("kimi-home");
+  expect(f.snapshot()).toEqual(substituted);
+});
+
+test.each([
+  ["library", '() => { throw new Error("unavailable"); }', /load.*flock.*library.*Bun/s],
+  ["open", '() => { fs.rmdirSync(parent()); return () => 0; }', /open.*reviewer parent.*permissions/s],
+  ["replacement", '() => { const p = parent(); fs.renameSync(p, retained + "/saved"); fs.mkdirSync(p); return () => 0; }',
+    /parent was replaced.*inspect/s],
+  ["busy", '() => () => constants.errno.EAGAIN', /in progress.*wait for the operation/s],
+  ["flock", '() => () => constants.errno.EPERM', /lock.*reviewer parent.*flock.*filesystem/s],
+] as const)("#310 a new parent lock failure identifies the cause and preserves replacements (%s)", (cause, load, expected) => {
+  const f = reviewer("json");
+  const result = runWithSetup(f, `
+    import { spyOn } from "bun:test";
+    import fs from "node:fs";
+    import { constants } from "node:os";
+    import * as ledger from ${JSON.stringify(new URL("../src/ledger.ts", import.meta.url).href)};
+    const retained = ${JSON.stringify(retainedRoot(f))};
+    const parent = () => retained + "/" + fs.readdirSync(retained)[0];
+    spyOn(ledger, "loadLedgerFlock").mockImplementation(${load});
+  `);
+  expect(result.status, cause).toBe(1);
+  expect(result.stderr).toMatch(expected);
+  expect(result.stderr).not.toContain("Cannot create");
+  expect(f.starts()).toBe(0);
+  const entries = readdirSync(retainedRoot(f));
+  if (cause === "replacement") {
+    expect(entries).toContain("saved");
+    expect(entries.some(name => name.startsWith("arev-review-worktree-"))).toBe(true);
+  } else expect(entries).toEqual([]);
+});
+
+test("#310 a replacement Kimi link with the same target does not inherit removal consent", () => {
+  const f = retainedRun();
+  const home = join(f.parent, "kimi-home");
+  mkdirSync(home, { mode: 0o700 });
+  const link = join(home, "oauth");
+  const target = join(f.userHome, ".kimi-code", "oauth");
+  symlinkSync(target, link);
+  const saved = join(f.sandbox, "original-link");
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list --porcelain -z"*) mv ' + JSON.stringify(link) + " " +
+    JSON.stringify(saved) + " && ln -s " + JSON.stringify(target) + " " + JSON.stringify(link) + " ;; esac");
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("replaced");
+  expect(readlinkSync(link)).toBe(target);
+  expect(readlinkSync(saved)).toBe(target);
+  expect(existsSync(f.marker)).toBe(true);
+  expect(f.registered()).toContain(f.checkout);
+});
+
+test.each([false, true])("#310 a late marker change preserves all runner directories (Kimi link %p)", withLink => {
+  const f = retainedRun();
+  f.git("worktree", "remove", "--force", f.checkout);
+  for (const name of ["launch", "hub-state", "kimi-home"]) mkdirSync(join(f.parent, name), { mode: 0o700 });
+  const link = join(f.parent, "kimi-home", "credentials");
+  const target = join(f.userHome, ".kimi-code", "credentials");
+  if (withLink) symlinkSync(target, link);
+  const first = join(f.sandbox, "listed");
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list --porcelain -z"*) if [ -f ' + JSON.stringify(first) +
+    ' ]; then echo changed > ' + JSON.stringify(f.marker) + '; else touch ' + JSON.stringify(first) + '; fi ;; esac');
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("marker changed");
+  expect(readdirSync(f.parent).sort()).toEqual(["arev-retained.json", "hub-state", "kimi-home", "launch"]);
+  if (withLink) expect(readlinkSync(link)).toBe(target);
+  expect(readFileSync(f.marker, "utf8")).toBe("changed\n");
+});
+
+test("#310 --all skips extra files in changed or gone parents without reporting a failure", () => {
+  const f = retainedRun();
+  writeFileSync(join(f.parent, "changes.patch"), "save");
+  for (const state of ["changed", "gone"] as const) {
+    if (state === "gone") rmSync(f.checkout, { recursive: true });
+    expect(f.list()[0]?.state).toBe(state);
+    const before = f.snapshot();
+    const result = f.cli("checkouts", "remove", "--all", "--json");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ removals: [] });
+    expect(result.stderr).toBe("");
+    expect(f.snapshot()).toEqual(before);
+  }
+});
+
+test("#310 Git without worktree list -z keeps the registration and recommends a supported version", () => {
+  const f = retainedRun();
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list --porcelain -z"*) exit 129 ;; esac');
+  const before = f.snapshot();
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toMatch(/worktree list --porcelain -z.*Git 2.36/);
+  expect(f.snapshot()).toEqual(before);
+});
+
+test("#310 --all still removes a selected checkout when it cannot enumerate a skipped parent", () => {
+  const f = retainedRun();
+  const clean = inReviewSession({ cwd: f.dir, env: { ...process.env, AGENTHUB_HOME: f.home, TMPDIR: f.temp } }, () => {
+    using parent = createReviewerParent(realpathSync(f.dir));
+    f.git("worktree", "add", "-q", "--detach", join(parent.path, "checkout"));
+    parent.markRetained(f.head);
+    return parent.path;
+  });
+  // Search permission lets the list verify the marker and see the checkout is changed.
+  chmodSync(f.parent, 0o300);
+  try {
+    expect(remove(f, 0, "--all")).toEqual([{ path: clean, removed: true }]);
+  } finally { chmodSync(f.parent, 0o700); }
+  expect(existsSync(clean)).toBe(false);
+  expect(existsSync(f.marker)).toBe(true);
+  expect(f.registered()).toContain(f.checkout);
+});
+
+test("#310 an empty replacement for a runner directory does not inherit removal consent", () => {
+  const f = retainedRun();
+  const launch = join(f.parent, "launch");
+  mkdirSync(launch, { mode: 0o700 });
+  const saved = join(f.sandbox, "saved");
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list --porcelain -z"*) mv ' + JSON.stringify(launch) + " " +
+    JSON.stringify(saved) + " && mkdir -m 700 " + JSON.stringify(launch) + " ;; esac");
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("replaced");
+  expect(existsSync(launch)).toBe(true);
+  expect(existsSync(f.marker)).toBe(true);
+  expect(f.registered()).toContain(f.checkout);
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {

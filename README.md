@@ -677,8 +677,10 @@ and location. Add `--json` for the full head, `ageMs`, parent `path`,
 
 Only verified entries get a Git status check. An older six-character parent
 suffix, an old temporary checkout, an unfinished run, a failed write, or
-missing, conflicting or invalid evidence gives `unknown`. Remounting or
-moving the storage can also change the recorded device or inode.
+missing, conflicting or invalid evidence gives `unknown`. A reboot or remount
+can change the storage device number. Moving the parent can also change its
+inode. When either differs from the signed v1 receipt, even a previously
+verified checkout shows `unknown` and `remove --all` skips it.
 
 Before launch the runner generates a fresh Ed25519 key pair. It names the
 parent `arev-review-worktree-<sha256>` using the public key's SPKI DER hash
@@ -712,6 +714,9 @@ With no entries the JSON output is `{"checkouts":[]}`.
 
 Run these commands from the repository that created the checkout. Inspect
 the listed paths and save your work first. Removal discards local files.
+Removal requires Git 2.36 or later for `git worktree list --porcelain -z`.
+The NUL separators keep paths containing newlines distinct during registration
+checks.
 
 | Command | What it removes |
 | --- | --- |
@@ -725,8 +730,24 @@ before anything is removed. Empty paths exit 2. The command never searches
 temporary storage. For an old checkout, inspect and save changes, then run
 `git worktree remove PATH` with the listed checkout path from its repository.
 
+After an interrupted run, wait for the reviewer to stop and inspect the
+parent. Use `arev checkouts remove --changed PATH` with the listed parent
+path to clear an empty, unregistered `unknown` parent or discard the
+interrupted checkout. Only this explicit request can also remove the
+runner's private `launch`, `hub-state` and `kimi-home` directories after
+the registration checks.
+
+These directories must be empty except for the runner's Kimi links. Use
+the same `KIMI_CODE_HOME` (default `~/.kimi-code`) as the interrupted run.
+Removal unlinks only `config.toml`, `credentials`, `oauth` and `device_id`
+in `kimi-home` that point to their matching paths in that home. It never
+follows the links. Kimi session logs in `kimi-home/sessions`, audit records
+in `hub-state/cli-audit` and other files block removal. Inspect and save
+what you need, then delete those entries from the retained parent before
+retrying. Leave the original Kimi home untouched.
+
 The runner locks the parent while active. Removal checks the lock, contents,
-Git links and current state again. It keeps symlinks, locked registrations,
+Git links and current state again. It keeps other symlinks, locked registrations,
 parents with extra files and moved worktrees. If the `.git` link is missing,
 inspect the checkout and repair the link before retrying. Save any populated
 submodules before considering a manual `git worktree remove --force PATH`.
@@ -736,7 +757,11 @@ Only the selected registration is removed. Its absence must be confirmed
 before the marker and empty parent are deleted. Separate receipts remain.
 An unverifiable registration or failed removal exits 1 and preserves the
 marker for retry. Add `--json` for a `removals` array with `path`, `removed`
-and a `reason` for any failed removal.
+and a `reason` with the cause and next step for any failed removal. If the
+project storage cannot be read, the command reports the cause on stderr,
+prints `{"removals":[]}` in JSON mode and exits 1. A worktree moved within
+a skipped parent can trigger a warning on stderr. Only selected entries
+contribute to the removal results and exit status.
 
 ### Counting run attempts
 

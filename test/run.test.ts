@@ -1607,6 +1607,44 @@ test("#310 an empty unregistered unknown parent requires explicit consent", () =
   expect(existsSync(f.marker)).toBe(true);
 });
 
+test.each(["constructed", "after Git removal"] as const)("#313 a marker-only unknown parent names both manual steps (%s)", scenario => {
+  const f = retainedRun("dirty-marker");
+  const parent = scenario === "constructed" ? mkdtempSync(join(dirname(f.parent), "arev-review-worktree-")) : f.parent;
+  const marker = join(parent, "arev-retained.json");
+  if (scenario === "constructed") {
+    writeFileSync(marker, "existing file");
+  } else {
+    // Let Git remove the real fixture worktree. Fail only the first registration check after it disappears.
+    const failed = join(f.sandbox, "failed-confirmation");
+    wrapCheckoutGit(f, `case "$*" in *"worktree list --porcelain -z"*)
+      if [ ! -d ${JSON.stringify(f.checkout)} ] && [ ! -f ${JSON.stringify(failed)} ]; then
+        touch ${JSON.stringify(failed)}
+        exit 1
+      fi ;; esac`);
+    expect(remove(f, 1, "--changed", parent)[0]?.reason).toContain("Git could not confirm the worktree registration");
+  }
+  expect(f.registered()).not.toContain(join(parent, "checkout"));
+  expect(readdirSync(parent)).toEqual(["arev-retained.json"]);
+  expect(remove(f, 0, "--all")).toEqual([]);
+  const reason = `only an unverified marker remains. manually delete the marker ${marker}, then remove the empty directory ${parent}`;
+  expect(remove(f, 1, "--changed", parent)).toEqual([{ path: parent, removed: false, reason }]);
+  const plain = f.cli("checkouts", "remove", "--changed", parent);
+  expect(plain.status).toBe(1);
+  expect(plain.stdout.trimEnd()).toBe(`kept ${parent}: ${reason}`);
+  expect(readdirSync(parent)).toEqual(["arev-retained.json"]);
+  expect(readFileSync(marker, "utf8")).toBe("existing file");
+});
+
+test("#313 a missing checkout with a surviving registration keeps the registration refusal", () => {
+  const f = retainedRun("dirty-marker");
+  rmSync(f.checkout, { recursive: true });
+  const before = f.snapshot();
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toBe(
+    "cannot verify the registration of a missing checkout without a verified marker. inspect the checkout and registration from the reviewed repository");
+  expect(f.registered()).toContain(f.checkout);
+  expect(f.snapshot()).toEqual(before);
+});
+
 test("#310 a named checkout keeps unexpected files, linked directories and substituted Kimi links", () => {
   const f = retainedRun();
   rmSync(join(f.checkout, "changed-by-reviewer.txt"));

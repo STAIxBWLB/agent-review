@@ -755,6 +755,12 @@ inspect the checkout and repair the link before retrying. Save any populated
 submodules before considering a manual `git worktree remove --force PATH`.
 For relative registrations use Git that supports `worktree.useRelativePaths`.
 
+If an `unknown` parent contains only an unverified `arev-retained.json`
+and Git has no registration for the missing checkout, even `--changed PATH`
+leaves both the file and directory in place. The refusal names both paths.
+To finish cleanup by hand, delete the marker file first, then remove the
+empty parent directory.
+
 Only the selected registration is removed. Its absence must be confirmed
 before the marker and empty parent are deleted. Separate receipts remain.
 An unverifiable registration or failed removal exits 1 and preserves the

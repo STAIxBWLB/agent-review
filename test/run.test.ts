@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
 import { RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
@@ -31,7 +31,7 @@ function hostGit(pathEnv = process.env.PATH ?? ""): string {
   return found ?? "/usr/bin/git";
 }
 
-type RetentionMode = "dirty" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary";
+type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary";
 
 function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
@@ -103,6 +103,11 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
     if (leanFixture === "excluded") write("generated.ts", "function generated() { return 2; }\n");
   }
   git("add", ".");
+  if (mode === "dirty-submodule") {
+    write(".gitmodules", '[submodule "sub"]\npath = sub\nurl = ../fixture\n');
+    git("add", ".gitmodules");
+    git("update-index", "--add", "--cacheinfo", "160000," + base + ",sub");
+  }
   git("commit", "-qm", "head");
   const head = git("rev-parse", "HEAD").trim();
   const gh = join(bin, "gh");
@@ -280,7 +285,7 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     }
     if (mode === "hub-audit" && Bun.spawnSync(["ahub", "--version"], { cwd: checkout }).exitCode !== 0) process.exit(17);
     if (mode === "timeout") { await Bun.sleep(60_000); process.exit(1); }
-    if (mode === "dirty" || mode === "dirty-marker") writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
+    if (mode === "dirty" || mode === "dirty-marker" || mode === "dirty-submodule") writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
     if (mode === "dirty-marker") writeFileSync(checkout + "/../arev-retained.json", "existing file");
     if (mode.startsWith("planted-") || mode === "blocked-receipts") {
       const { basename, dirname, join } = await import("node:path");
@@ -658,7 +663,7 @@ test("checkouts list reports the retained head and marker age without touching t
   const text = f.cli("checkouts", "list");
   expect(text.status, text.stderr).toBe(0);
   for (const field of [f.checkout, "changed", "0m", f.head.slice(0, 12), marker.repository]) expect(text.stdout).toContain(field);
-  expect(f.cli("checkouts", "remove", "--all").status).toBe(2);
+  expect(f.cli("checkouts", "remove", "--all").status).toBe(0);
   expect(f.cli("checkouts", "list", "--changed", f.parent).status).toBe(2);
   expect(f.snapshot()).toEqual(before);
 
@@ -926,7 +931,7 @@ test("checkouts list screens output and refuses an unreadable temporary root (#2
   const invalid = fixture({ TMPDIR: f.marker }).cli("checkouts", "list", "--json");
   expect(invalid.status, invalid.stderr).toBe(1);
   expect(invalid.stderr).toContain("TMPDIR");
-  expect(invalid.stdout).toBe("");
+  expect(JSON.parse(invalid.stdout)).toEqual({ checkouts: [] });
   if (process.getuid?.() === 0) return;
   chmodSync(f.temp, 0o000);
   try {
@@ -996,6 +1001,10 @@ test.each(["file", "symlink", "ancestor", "permissions", "inside", "invalid-home
         expect(result.status, result.stderr).toBe(1);
         expect(result.stderr).toContain("AGENTHUB_HOME");
       }
+      const removal = f.cli("checkouts", "remove", "--all", "--json");
+      expect(removal.status).toBe(1);
+      expect(JSON.parse(removal.stdout).removals).toMatchObject([{ removed: false }]);
+      expect(removal.stdout).toContain("AGENTHUB_HOME");
       expect(f.starts()).toBe(0);
       expect(existsSync(join(f.dir, "review"))).toBe(false);
       expect(readdirSync(temp)).toEqual([]);
@@ -1051,6 +1060,386 @@ test("#300 an unreadable old location reports failure without hiding current che
   expect(plain.status).toBe(1);
   expect(plain.stdout).toContain(f.checkout);
   expect(plain.stderr).toContain("TMPDIR");
+});
+
+type RetainedRun = ReturnType<typeof retainedRun>;
+
+function remove(f: RetainedRun, status: number, ...args: string[]) {
+  const result = f.cli("checkouts", "remove", "--json", ...args);
+  expect(result.status, result.stdout + result.stderr).toBe(status);
+  const removals = JSON.parse(result.stdout).removals as { path: string; removed: boolean; reason?: string }[];
+  if (status === 1) expect(removals).toContainEqual(expect.objectContaining({ removed: false }));
+  return removals;
+}
+
+test("#300 bulk selects verified unchanged only and never prunes another registration (62af9b41)", () => {
+  const f = retainedRun();
+  const sibling = join(f.sandbox, "offline");
+  f.git("worktree", "add", "-q", "--detach", sibling);
+  rmSync(sibling, { recursive: true });
+  const backup = f.parent + "-backup";
+  mkdirSync(backup);
+  writeFileSync(join(backup, "patch"), "saved");
+  const older = mkdtempSync(join(dirname(f.parent), "arev-review-worktree-"));
+  writeFileSync(join(older, "arev-retained.json"), readFileSync(f.marker));
+  const before = f.snapshot();
+  expect(remove(f, 0, "--all")).toEqual([]);
+  expect(remove(f, 1, f.checkout)[0]?.reason).toContain("--changed");
+  expect(f.snapshot()).toEqual(before);
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  expect(remove(f, 0, "--all")).toEqual([{ path: f.parent, removed: true }]);
+  expect(existsSync(f.parent)).toBe(false);
+  expect(f.registered()).not.toContain(f.checkout);
+  expect(f.registered()).toContain("offline");
+  expect(readFileSync(join(backup, "patch"), "utf8")).toBe("saved");
+  expect(existsSync(older)).toBe(true);
+});
+
+test.each(["dirty", "dirty-marker"] as const)("#300 %s requires a named --changed path (62af9b41)", mode => {
+  const f = retainedRun(mode);
+  expect(remove(f, 0, "--all")).toEqual([]);
+  expect(remove(f, 1, f.parent)[0]?.reason).toContain("--changed");
+  expect(remove(f, 0, "--changed", f.checkout)).toEqual([{ path: f.parent, removed: true }]);
+  expect(existsSync(f.parent)).toBe(false);
+  expect(f.registered()).not.toContain(f.checkout);
+});
+
+test("#300 explicit gone removal verifies both sides of a relative registration (f82dc24c, c999f5d9)", () => {
+  const f = retainedRun();
+  const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
+  writeFileSync(join(admin, "gitdir"), relative(admin, join(f.checkout, ".git")) + "\n");
+  writeFileSync(join(f.checkout, ".git"), "gitdir: " + relative(f.checkout, admin) + "\n");
+  f.git("config", "worktree.useRelativePaths", "true");
+  rmSync(f.checkout, { recursive: true });
+  expect(remove(f, 0, "--all")).toEqual([]);
+  expect(existsSync(admin)).toBe(true);
+  if (f.registered().includes("worktree " + relative(admin, f.checkout) + "\n")) {
+    // Git without relative-worktree support rejects the registration itself.
+    const before = f.snapshot();
+    expect(remove(f, 1, f.parent)[0]?.reason).toContain("worktree.useRelativePaths");
+    expect(f.snapshot()).toEqual(before);
+    writeFileSync(join(admin, "gitdir"), join(f.checkout, ".git") + "\n");
+  }
+  expect(remove(f, 0, f.parent)).toEqual([{ path: f.parent, removed: true }]);
+  expect(existsSync(admin)).toBe(false);
+  expect(existsSync(f.parent)).toBe(false);
+});
+
+test("#300 reject every empty or unmatched path before any bulk deletion (f82dc24c, c999f5d9)", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const before = f.snapshot();
+  for (const args of [[], ["--changed"], ["--changed="], ["--changed", ""], ["--all", "--changed", "   "],
+    ["--all", ""], [" "], ["--bogus"], ["--changed", "--all"]]) {
+    expect(f.cli("checkouts", "remove", ...args).status, JSON.stringify(args)).toBe(2);
+  }
+  const unknown = join(f.temp, "absent");
+  remove(f, 1, "--all", "--changed", unknown);
+  remove(f, 1, f.parent, "--changed", f.checkout, "--changed", unknown);
+  expect(f.snapshot()).toEqual(before);
+  // The CLI resolves relative arguments from its physical cwd, including when /var aliases /private/var.
+  const relativeName = relative(realpathSync(f.dir), f.parent);
+  expect(remove(f, 0, relativeName, f.checkout, "--all")).toEqual([{ path: f.parent, removed: true }]);
+  remove(f, 1, "--all", "--changed", f.checkout);
+});
+
+test("#300 removal matches configured and physical paths through a symlink above AGENTHUB_HOME", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "arev-home-alias-")));
+  scratch.push(base);
+  const physical = join(base, "real", "nested");
+  mkdirSync(physical, { recursive: true });
+  const alias = join(base, "alias");
+  symlinkSync(physical, alias);
+  // Reproduce the difference in path depth even on platforms where the system temp directory has no alias.
+  const previous = process.env.TMPDIR;
+  let f: RetainedRun;
+  try {
+    process.env.TMPDIR = alias;
+    f = retainedRun();
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+  expect(dirname(f.home)).toBe(alias);
+  const before = f.snapshot();
+  remove(f, 1, "--changed", relative(f.dir, f.parent));
+  expect(f.snapshot()).toEqual(before);
+  const configured = join(f.home, relative(realpathSync(f.home), f.checkout));
+  const fromCwd = relative(realpathSync(f.dir), f.parent);
+  expect(realpathSync(configured)).toBe(f.checkout);
+  expect(remove(f, 0, fromCwd, "--changed", configured)).toEqual([{ path: f.parent, removed: true }]);
+  expect(f.registered()).not.toContain(f.checkout);
+});
+
+test("#300 legacy parents are never targets and refusal paths are screened (62af9b41)", () => {
+  const f = retainedRun();
+  const legacy = mkdtempSync(join(f.temp, "arev-review-worktree-"));
+  writeFileSync(join(legacy, "arev-retained.json"), readFileSync(f.marker));
+  const before = f.snapshot();
+  expect(remove(f, 1, "--all", "--changed", legacy)[0]?.reason).toContain("git worktree remove");
+  const secret = "ghp_" + "z".repeat(36);
+  for (const flags of [[], ["--json"]]) {
+    const result = f.cli("checkouts", "remove", ...flags, "--changed", join(legacy, secret));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("<withheld>");
+    expect(result.stdout + result.stderr).not.toContain(secret);
+  }
+  expect(f.snapshot()).toEqual(before);
+});
+
+test("#300 an unknown checkout with a new detached HEAD cannot enter bulk cleanup (62af9b41)", () => {
+  const f = retainedRun();
+  rmSync(f.marker);
+  f.git("-C", f.checkout, "add", ".");
+  f.git("-C", f.checkout, "commit", "-qm", "preserve this commit");
+  const before = f.snapshot();
+  expect(remove(f, 0, "--all")).toEqual([]);
+  remove(f, 1, f.parent);
+  expect(f.snapshot()).toEqual(before);
+  expect(remove(f, 0, "--changed", f.parent)).toEqual([{ path: f.parent, removed: true }]);
+});
+
+test("#300 missing .git keeps the contents, marker and registration even when named (62af9b41)", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, ".git"));
+  const before = f.snapshot();
+  expect(remove(f, 0, "--all")).toEqual([]);
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toMatch(/missing .git.*inspect.*repair/);
+  expect(f.snapshot()).toEqual(before);
+});
+
+test("#300 status and Git removal suppress repository clean and process filters (62af9b41)", () => {
+  const f = retainedRun();
+  const flag = join(f.sandbox, "filter-executed");
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  writeFileSync(join(f.dir, ".git", "info", "attributes"), "file.txt filter=trap\n");
+  for (const name of ["process", "clean"]) f.git("config", "filter.trap." + name, "touch " + JSON.stringify(flag) + " && exit 1");
+  f.git("config", "filter.trap.required", "true");
+  writeFileSync(join(f.checkout, "file.txt"), "after\n");
+  expect(remove(f, 0, "--all")).toEqual([{ path: f.parent, removed: true }]);
+  expect(existsSync(flag)).toBe(false);
+});
+
+test("#300 extra parent contents always survive removal (f82dc24c, c999f5d9)", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  writeFileSync(join(f.parent, "changes.patch"), "save");
+  const before = f.snapshot();
+  expect(remove(f, 1, "--all")[0]?.reason).toContain("other files");
+  remove(f, 1, "--changed", f.parent);
+  expect(f.snapshot()).toEqual(before);
+});
+
+test("#300 moving a worktree inside its parent preserves it and its registration (f82dc24c, c999f5d9)", () => {
+  const f = retainedRun();
+  f.git("worktree", "move", f.checkout, join(f.parent, "inspection"));
+  const before = f.snapshot();
+  expect(remove(f, 1, "--all")[0]?.reason).toContain("moved worktree");
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("moved worktree");
+  expect(f.snapshot()).toEqual(before);
+});
+
+test("#300 locked and unreadable registrations keep the marker for retry (62af9b41, f82dc24c, c999f5d9)", () => {
+  const f = retainedRun();
+  const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
+  f.git("worktree", "lock", f.checkout);
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toContain("locked");
+  rmSync(f.checkout, { recursive: true });
+  expect(remove(f, 1, f.parent)[0]?.reason).toContain("locked");
+  f.git("worktree", "unlock", f.checkout);
+  for (const file of [join(admin, "gitdir"), admin, dirname(admin)]) {
+    const saved = join(f.sandbox, "original");
+    renameSync(file, saved);
+    symlinkSync(saved, file);
+    try {
+      const marker = readFileSync(f.marker);
+      remove(f, 1, f.parent);
+      expect(readFileSync(f.marker)).toEqual(marker);
+      expect(existsSync(saved)).toBe(true);
+    } finally {
+      rmSync(file);
+      renameSync(saved, file);
+    }
+  }
+  expect(remove(f, 0, f.parent)).toEqual([{ path: f.parent, removed: true }]);
+});
+
+test("#300 a different clone with the same project id cannot confirm a gone registration (f82dc24c, c999f5d9)", () => {
+  const f = retainedRun();
+  rmSync(f.checkout, { recursive: true });
+  const other = fixture({ AGENTHUB_HOME: f.home, TMPDIR: f.temp });
+  other.git("remote", "add", "origin", "https://github.com/owner/repo.git");
+  const before = f.snapshot();
+  const result = other.cli("checkouts", "remove", f.parent, "--json");
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout).removals).toMatchObject([{ removed: false }]);
+  expect(f.snapshot()).toEqual(before);
+  rmSync(f.marker);
+  remove(f, 1, "--changed", f.parent);
+  expect(f.registered()).toContain(f.checkout);
+});
+
+test("#300 a parent or checkout symlink cannot redirect removal to another worktree", () => {
+  const f = retainedRun();
+  const alias = join(dirname(f.parent), "arev-review-worktree-abc123");
+  symlinkSync(f.parent, alias);
+  remove(f, 1, "--changed", alias);
+  const other = join(f.sandbox, "elsewhere");
+  f.git("worktree", "add", "-q", "--detach", other);
+  rmSync(f.marker);
+  renameSync(f.checkout, join(f.sandbox, "saved"));
+  symlinkSync(other, f.checkout);
+  const before = f.snapshot();
+  remove(f, 1, "--changed", f.parent);
+  remove(f, 1, "--changed", f.checkout);
+  expect(f.snapshot()).toEqual(before);
+  expect(existsSync(join(other, ".git"))).toBe(true);
+});
+
+test("#300 a locked live runner cannot be removed even by an explicit request", () => {
+  const f = retainedRun();
+  using running = inReviewSession({ cwd: f.dir, env: { ...process.env, AGENTHUB_HOME: f.home, TMPDIR: f.temp } },
+    () => createReviewerParent(realpathSync(f.dir)));
+  const checkout = join(running.path, "checkout");
+  f.git("worktree", "add", "-q", "--detach", checkout);
+  const before = f.snapshot();
+  expect(remove(f, 1, "--changed", running.path)[0]?.reason).toContain("in progress");
+  expect(f.snapshot()).toEqual(before);
+});
+
+test.each(["retained", "retention-receipts"])("#300 reserved origin component %s blocks checkout commands only", segment => {
+  const temp = mkdtempSync(join(tmpdir(), "arev-reserved-"));
+  scratch.push(temp);
+  const f = reviewer("json", "# Review\n", "codex", "", { TMPDIR: temp });
+  f.git("remote", "set-url", "origin", "https://github.com/owner/" + segment + "/nested.git");
+  const event = recordEvent(earlierRecord(f.head, []));
+  appendEvent(f.dir, event, { home: f.home });
+  for (const args of [["run", "--host", "codex", "--implementer", "qwen", "--out", f.out],
+    ["checkouts", "list"], ["checkouts", "remove", "--all"]]) {
+    const result = f.cli(...args);
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).toMatch(/origin path.*reserved/s);
+    expect(result.stdout + result.stderr).toMatch(/arev packet.*arev record/s);
+  }
+  expect(f.starts()).toBe(0);
+  expect(readLedger(f.dir, { home: f.home })).toEqual([event]);
+});
+
+test("#300 legacy read failures give stable JSON and no text rows for empty or missing projects", () => {
+  const temp = mkdtempSync(join(tmpdir(), "arev-old-root-"));
+  scratch.push(temp);
+  const invalid = join(temp, "file");
+  writeFileSync(invalid, "invalid");
+  const f = fixture({ TMPDIR: invalid });
+  for (const exists of [false, true]) {
+    if (exists) mkdirSync(retainedRoot(f), { recursive: true });
+    for (const args of [[], ["--json"]]) {
+      const result = f.cli("checkouts", "list", ...args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("TMPDIR");
+      expect(result.stdout).toBe(args.length ? '{"checkouts":[]}\n' : "");
+    }
+    expect(f.cli("checkouts", "remove", "--all").status).toBe(0);
+  }
+});
+
+test("#300 a clean checkout with a populated submodule is kept with manual instructions", () => {
+  const f = retainedRun("dirty-submodule");
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const sub = join(f.checkout, "sub");
+  f.git("clone", "--local", "--no-hardlinks", "-q", f.dir, sub);
+  f.git("-C", sub, "checkout", "-q", "--detach", f.base);
+  expect(f.list()).toMatchObject([{ state: "unchanged" }]);
+  expect(remove(f, 1, "--all")[0]?.reason).toMatch(/submodules.*git worktree remove --force/);
+  expect(existsSync(join(sub, ".git"))).toBe(true);
+  expect(existsSync(f.marker)).toBe(true);
+});
+
+function wrapCheckoutGit(f: RetainedRun, script: string) {
+  const executable = join(f.bin, "git");
+  const git = readlinkSync(executable);
+  rmSync(executable);
+  writeFileSync(executable, "#!/bin/sh\n" + script + "\nexec " + JSON.stringify(git) + ' "$@"\n', { mode: 0o755 });
+}
+
+test("#300 a restored checkout is rechecked before removing a gone registration (c999f5d9)", () => {
+  const f = retainedRun();
+  const moved = join(f.sandbox, "moved");
+  renameSync(f.checkout, moved);
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list"*) if [ -d ' + JSON.stringify(moved) + " ]; then mv " +
+    JSON.stringify(moved) + " " + JSON.stringify(f.checkout) + "; fi ;; esac");
+  remove(f, 1, f.parent);
+  expect(readFileSync(join(f.checkout, "changed-by-reviewer.txt"), "utf8")).toBe("fixture edit");
+  expect(existsSync(f.marker)).toBe(true);
+  expect(f.registered()).toContain(f.checkout);
+});
+
+test("#300 a false success from Git never discards the marker or claims removal (62af9b41, f82dc24c, c999f5d9)", () => {
+  const f = retainedRun();
+  rmSync(f.checkout, { recursive: true });
+  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) exit 0 ;; esac');
+  const before = f.snapshot();
+  expect(remove(f, 1, f.parent)[0]?.reason).toContain("cannot confirm removal");
+  expect(f.snapshot()).toEqual(before);
+});
+
+test("#300 failed status prevents bulk cleanup even when the checkout looks clean", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  wrapCheckoutGit(f, 'case "$*" in *"status --porcelain"*) exit 1 ;; esac');
+  expect(f.list()).toMatchObject([{ state: "changed" }]);
+  expect(remove(f, 0, "--all")).toEqual([]);
+  expect(existsSync(f.marker)).toBe(true);
+});
+
+test("#300 a symlink replacing the Git directory cannot authorize explicit removal", () => {
+  const f = retainedRun();
+  const gitDir = join(f.dir, ".git");
+  const saved = join(f.sandbox, "git-directory");
+  renameSync(gitDir, saved);
+  symlinkSync(saved, gitDir);
+  try {
+    const before = checkoutTree(f.parent);
+    remove(f, 1, "--changed", f.checkout);
+    expect(checkoutTree(f.parent)).toEqual(before);
+    expect(existsSync(join(saved, "worktrees"))).toBe(true);
+  } finally {
+    rmSync(gitDir);
+    renameSync(saved, gitDir);
+  }
+});
+
+test("#300 present checkout without a matching registration is kept even when named", () => {
+  const f = retainedRun();
+  const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
+  writeFileSync(join(admin, "gitdir"), join(f.sandbox, "elsewhere", ".git") + "\n");
+  const before = f.snapshot();
+  remove(f, 1, "--changed", f.checkout);
+  expect(f.snapshot()).toEqual(before);
+});
+
+test("#300 new or ignored files after enumeration block an otherwise clean bulk removal", () => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const late = join(f.checkout, "saved.patch");
+  writeFileSync(join(f.dir, ".git", "info", "exclude"), "saved.patch\n");
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list"*) echo save > ' + JSON.stringify(late) + " ;; esac");
+  remove(f, 1, "--all");
+  expect(readFileSync(late, "utf8")).toBe("save\n");
+  expect(existsSync(f.marker)).toBe(true);
+});
+
+test("#300 a replaced checkout cannot inherit --changed consent during registration lookup", () => {
+  const f = retainedRun();
+  const backup = join(f.sandbox, "saved");
+  const target = JSON.stringify(f.checkout);
+  const saved = JSON.stringify(backup);
+  wrapCheckoutGit(f, 'case "$*" in *"worktree list"*) if [ ! -d ' + saved + ' ]; then mv ' + target + " " + saved +
+    " && mkdir " + target + " && cp " + saved + "/.git " + target + "/.git && echo save > " + target + "/new; fi ;; esac");
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toContain("replaced");
+  expect(readFileSync(join(f.checkout, "new"), "utf8")).toBe("save\n");
+  expect(existsSync(f.marker)).toBe(true);
+  expect(existsSync(join(backup, "changed-by-reviewer.txt"))).toBe(true);
 });
 
 test("a hung reviewer is killed and its clean checkout is removed", () => {

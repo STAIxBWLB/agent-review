@@ -1,0 +1,377 @@
+// Issue #317: measure a `bun compile` (AOT) arev executable against the JIT entry. Measurement only.
+//
+// The compiled stage is built under a temporary directory outside the package, moved away from its build tree, and
+// removed at the end unless --keep-stage is given. Nothing here is committed, published or reachable from `files`.
+// Every call runs against a synthetic fixture repository with its own HOME and AGENTHUB_HOME, and a PATH of the
+// fixture bin plus the system directories, so no real ledger, host config or network is touched.
+//
+//   bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]
+//
+// Prints the receipt tables as Markdown on stdout; --out also writes the raw samples as JSON.
+import { spawn, spawnSync } from "bun";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync,
+  rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { arch, cpus, platform, release, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const argv = process.argv.slice(2);
+const flag = (name: string, fallback: string) => {
+  const at = argv.indexOf(name);
+  return at >= 0 && argv[at + 1] !== undefined ? argv[at + 1]! : fallback;
+};
+const RUNS = Number(flag("--runs", "15")), WARMUP = Number(flag("--warmup", "2"));
+const OUT = argv.includes("--out") ? resolve(flag("--out", "")) : undefined;
+const KEEP = argv.includes("--keep-stage");
+const ROOT = resolve(import.meta.dir, "..");
+const BUN = process.execPath;
+const SYSTEM_PATH = "/usr/bin:/bin";
+const FIXED_DATE = "2026-01-01T00:00:00Z";
+
+type Variant = "jit" | "aot";
+const VARIANTS: readonly Variant[] = ["jit", "aot"];
+const stage = mkdtempSync(join(tmpdir(), "arev-aot-stage-"));
+
+function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>) {
+  const result = spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  return { status: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+}
+function must(command: string[], cwd: string, env?: Record<string, string>): string {
+  const result = sh(command, cwd, env);
+  if (result.status !== 0) throw new Error(`${command.join(" ")} exited ${result.status}: ${result.stderr}`);
+  return result.stdout;
+}
+function hostGit(): string {
+  const found = sh(["/bin/sh", "-c", "command -v git"], ROOT).stdout.trim();
+  if (!found.startsWith("/")) throw new Error("git is not on PATH");
+  return found;
+}
+
+// T1: what `bun check --aot` says about the entry point.
+const check = sh([BUN, "check", "--aot", "--no-pretty", "bin/arev.js"], ROOT);
+
+// T2: build in the stage, then move the executable away from the build tree.
+const buildDir = join(stage, "build"), runDir = join(stage, "run");
+mkdirSync(buildDir); mkdirSync(runDir);
+const buildStart = performance.now();
+const build = sh([BUN, "compile", "bin/arev.js", "--outfile", join(buildDir, "arev")], ROOT);
+const buildMs = performance.now() - buildStart;
+if (build.status !== 0) throw new Error(`bun compile failed:\n${build.stdout}\n${build.stderr}`);
+const exe = join(runDir, "arev");
+renameSync(join(buildDir, "arev"), exe);
+rmSync(buildDir, { recursive: true, force: true });
+const exeBytes = statSync(exe).size;
+
+function command(variant: Variant): string[] {
+  return variant === "aot" ? [exe] : [BUN, "--no-env-file", join(ROOT, "bin", "arev.js")];
+}
+
+interface Fixture { root: string; repo: string; bin: string; env: Record<string, string>; base: string; head: string }
+
+// One fixture per variant, built identically, so the files a call writes can be compared after masking the root.
+function fixture(variant: Variant): Fixture {
+  const root = join(stage, `fx-${variant}`);
+  const repo = join(root, "repo"), bin = join(root, "bin"), home = join(root, "home"), hub = join(root, "hub");
+  const tmp = join(root, "tmp");
+  for (const dir of [repo, bin, home, hub, tmp, join(home, ".codex")]) mkdirSync(dir, { recursive: true });
+  symlinkSync(hostGit(), join(bin, "git"));
+  const env: Record<string, string> = {
+    HOME: home, AGENTHUB_HOME: hub, TMPDIR: tmp, PATH: `${bin}:${SYSTEM_PATH}`, LANG: "C", NO_COLOR: "1",
+    GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE,
+    GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "",
+  };
+  const git = (...args: string[]) => must(["git", ...args], repo, env);
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", "https://github.com/owner/repo.git");
+  writeFileSync(join(repo, "REVIEW.md"), "# Review\n");
+  writeFileSync(join(repo, "AGENTS.md"), "# Fixture rules\n\n- Keep it small.\n");
+  mkdirSync(join(repo, "src"));
+  writeFileSync(join(repo, "src", "a.ts"), "export const a = 1;\n");
+  writeFileSync(join(repo, "file.txt"), "before\n");
+  git("add", "."); git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", base);
+  writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+  writeFileSync(join(repo, "file.txt"), "after\n");
+  git("add", "."); git("commit", "-qm", "head");
+  const head = git("rev-parse", "HEAD").trim();
+  // A fake gh answering PR 7, and a fake reviewer host that writes an approved report for the packet it is handed.
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\ntest "$1:$3" = pr:7 || exit 1\n` +
+    `printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Fixture","body":"Fixture body"}'\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "ahub"), `#!/bin/sh\necho '{"verdict":"unavailable"}'\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "codex"), `#!${BUN}
+import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("--version")) { console.log("codex fixture 0.0.0"); process.exit(0); }
+const o = args.lastIndexOf("-o");
+const out = o >= 0 ? args[o + 1].slice(0, args[o + 1].lastIndexOf("/")) : process.exit(3);
+const packet = JSON.parse(readFileSync(out + "/packet.json", "utf8"));
+const reviewer = { id: "fixture", modelFamily: "fixture", started: "self", sameFamilyFallback: false };
+writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer,
+  coverage: { reviewed: packet.units.map(unit => unit.path), skipped: [] }, call: { ok: true },
+  verdict: "approved", findings: [] }, null, 2));
+`, { mode: 0o755 });
+  // The reviewer starts `arev mcp` through PATH, so PATH names this variant.
+  writeFileSync(join(bin, "arev"), `#!/bin/sh\nexec ${command(variant).map(part => `'${part}'`).join(" ")} "$@"\n`, { mode: 0o755 });
+  return { root, repo, bin, env, base, head };
+}
+
+// Masking: the fixture root, the stage, both entry paths, times, uuids and durations differ per variant or per run.
+function mask(text: string, fx: Fixture): string {
+  return text
+    .split(fx.root).join("<FX>")
+    .split(stage).join("<STAGE>")
+    .split(ROOT).join("<ROOT>")
+    .split(BUN).join("<BUN>")
+    .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, "<TIME>")
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<UUID>")
+    .replace(/arev-[a-z-]+-[A-Za-z0-9]{6}/g, "<TMPNAME>")
+    .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>");
+}
+
+// Files written: every regular file and symlink under the fixture root, keyed by masked path, valued by masked hash.
+function snapshot(fx: Fixture): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const path = join(dir, entry);
+      // Git's own store, and Bun's runtime transpiler cache (written by the JIT entry under HOME), are not arev output.
+      if (path === join(fx.repo, ".git") || /\/(?:Library\/Caches\/bun|\.cache\/bun|\.bun\/install\/cache)$/.test(path)) continue;
+      const info = lstatSync(path);
+      if (info.isDirectory()) walk(path);
+      else if (info.isSymbolicLink()) files.set(mask(path, fx), "link:" + mask(readlinkSync(path), fx));
+      else {
+        const body = info.size > 4 * 1024 * 1024 ? `size:${info.size}` : mask(readFileSync(path, "utf8"), fx);
+        files.set(mask(path, fx), createHash("sha256").update(body).digest("hex").slice(0, 16));
+      }
+    }
+  };
+  walk(fx.root);
+  return files;
+}
+function changes(before: Map<string, string>, after: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${path}=${hash}`);
+  for (const path of before.keys()) if (!after.has(path)) out.push(`${path}=removed`);
+  return out.sort();
+}
+
+interface Sample { wallMs: number; cpuMs: number; rssMb: number }
+interface Observation { status: number | null; stdout: string; stderr: string; written: string[] }
+
+function maxRssMb(bytesOrKb: bigint | number): number {
+  // Bun reports maxRSS in bytes on every platform.
+  return Number(bytesOrKb) / (1024 * 1024);
+}
+
+// Each CLI call runs under a fresh probe process that starts it once and reports its wall time, CPU and peak RSS. On
+// Linux, Bun's per-child maxRSS is the high-water mark of every child the parent has waited for, so measuring from this
+// long-lived process would report the largest call so far. The probe's own start is outside the timed span.
+const probe = join(stage, "probe.ts");
+writeFileSync(probe, `
+const { cmd, cwd, env } = JSON.parse(await Bun.stdin.text());
+const start = performance.now();
+const result = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
+const wallMs = performance.now() - start;
+const usage = result.resourceUsage;
+process.stdout.write(JSON.stringify({ wallMs, cpuMs: Number(usage.cpuTime.user + usage.cpuTime.system) / 1000,
+  rssMb: Number(usage.maxRSS) / (1024 * 1024), status: result.exitCode,
+  stdout: result.stdout.toString("base64"), stderr: result.stderr.toString("base64") }));
+`);
+
+function runCli(fx: Fixture, variant: Variant, args: string[], watch = false): { sample: Sample; obs: Observation } {
+  const before = watch ? snapshot(fx) : undefined;
+  const result = spawnSync([BUN, "--no-env-file", probe], { cwd: stage, env: process.env, stdout: "pipe", stderr: "pipe",
+    stdin: Buffer.from(JSON.stringify({ cmd: [...command(variant), ...args], cwd: fx.repo, env: fx.env })) });
+  if (result.exitCode !== 0) throw new Error(`probe failed: ${result.stderr.toString()}`);
+  const report = JSON.parse(result.stdout.toString()) as Sample & { status: number | null; stdout: string; stderr: string };
+  const text = (value: string) => mask(Buffer.from(value, "base64").toString("utf8"), fx);
+  return {
+    sample: { wallMs: report.wallMs, cpuMs: report.cpuMs, rssMb: report.rssMb },
+    obs: { status: report.status, stdout: text(report.stdout), stderr: text(report.stderr),
+      written: before ? changes(before, snapshot(fx)) : [] },
+  };
+}
+
+// Linux exposes a live process's high-water RSS; elsewhere the parent's per-child figure is used.
+function highWaterMb(pid: number): number | undefined {
+  try {
+    const line = readFileSync(`/proc/${pid}/status`, "utf8").split("\n").find(row => row.startsWith("VmHWM:"));
+    return line === undefined ? undefined : Number(line.replace(/\D+/g, "")) / 1024;
+  } catch { return undefined; }
+}
+
+// MCP over stdio: start, initialize, tools/list; then idle RSS; then calls. Responses are matched by id.
+interface McpRun { startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
+async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise<McpRun> {
+  const start = performance.now();
+  const proc = spawn([...command(variant), "mcp"], { cwd: fx.repo, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const reader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const waiters = new Map<number, (value: unknown) => void>();
+  const pump = (async () => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value);
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
+        if (!line.trim()) continue;
+        const message = JSON.parse(line) as { id?: number };
+        if (typeof message.id === "number") waiters.get(message.id)?.(message);
+      }
+    }
+  })();
+  const send = (message: object) => { proc.stdin.write(JSON.stringify(message) + "\n"); proc.stdin.flush(); };
+  const request = (id: number, method: string, params: object) => {
+    const answer = new Promise<unknown>(done => waiters.set(id, done));
+    send({ jsonrpc: "2.0", id, method, params });
+    return answer;
+  };
+  await request(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "aot-measure", version: "1" } });
+  send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  const listed = await request(2, "tools/list", {}) as { result: { tools: { name: string }[] } };
+  const startMs = performance.now() - start;
+  await Bun.sleep(300);
+  const idleRssMb = Number(sh(["ps", "-o", "rss=", "-p", String(proc.pid)], fx.repo).stdout.trim()) / 1024;
+  const callStart = performance.now();
+  const rules = await request(3, "tools/call", { name: "arev_rules", arguments: { paths: ["src/a.ts"] } });
+  const callMs = performance.now() - callStart;
+  const results: Record<string, string> = { arev_rules: mask(JSON.stringify(rules), fx) };
+  if (families) {
+    const calls: [string, object][] = [
+      ["arev_packet", { subject: "commit", commit: "HEAD" }],
+      ["arev_show", {}],
+      ["arev_gate", {}],
+      ["arev_record", { report: { v: 1 } }],
+      ["arev_resolve", { finding: "bugs:none", as: "fixed", evidence: ["src/a.ts:1"] }],
+    ];
+    let id = 10;
+    for (const [name, args] of calls) results[name] = mask(JSON.stringify(await request(id++, "tools/call", { name, arguments: args })), fx);
+  }
+  const hwm = highWaterMb(proc.pid);
+  proc.stdin.end();
+  await proc.exited;
+  await pump;
+  return { startMs, idleRssMb, callMs, peakRssMb: hwm ?? maxRssMb(proc.resourceUsage()?.maxRSS ?? 0),
+    tools: JSON.stringify(listed.result.tools), results };
+}
+
+function pct(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)]!;
+}
+const f1 = (value: number) => value.toFixed(1);
+
+const fixtures = { jit: fixture("jit"), aot: fixture("aot") } as const;
+
+// Equivalence-only calls, once per variant on its own fixture, in order: they read and write the ledger.
+const equivalenceCalls: string[][] = [
+  ["--version"], ["--help"], ["manifest", "--json"], ["rules", "src/a.ts"], ["rules", "check", "src/a.ts"], ["status"],
+  ["packet", "--commit", "HEAD", "--json"], ["show"], ["gate"], ["checkouts", "list", "--json"],
+  ["host", "--pr", "7", "--implementer", "fixture", "--json"],
+  ["run", "--pr", "7", "--host", "codex", "--implementer", "fixture", "--out", "../tmp/run-out"],
+  ["show", "--pr", "7"], ["gate", "--pr", "7", "--json"], ["export", "--to", "markdown", "--pr", "7"],
+  ["setup", "codex"], ["setup", "codex", "--apply"], ["setup", "console"], ["setup", "console", "--apply"],
+];
+const equivalence: { call: string; same: boolean; detail?: string; jit: Observation; aot: Observation }[] = [];
+for (const args of equivalenceCalls) {
+  const jit = runCli(fixtures.jit, "jit", args, true).obs;
+  const aot = runCli(fixtures.aot, "aot", args, true).obs;
+  const parts: string[] = [];
+  if (jit.status !== aot.status) parts.push(`exit ${jit.status} vs ${aot.status}`);
+  if (jit.stdout !== aot.stdout) parts.push("stdout differs");
+  if (JSON.stringify(jit.written) !== JSON.stringify(aot.written)) parts.push(`files written differ: ${[...new Set([...jit.written, ...aot.written])]
+    .filter(item => !(jit.written.includes(item) && aot.written.includes(item))).slice(0, 3).join(", ")}`);
+  equivalence.push({ call: args.join(" "), same: parts.length === 0, ...(parts.length ? { detail: parts.join("; ") } : {}), jit, aot });
+}
+const mcpEquivalence = { jit: await runMcp(fixtures.jit, "jit", true), aot: await runMcp(fixtures.aot, "aot", true) };
+
+// Timed CLI ops, interleaved, after warm-up, each variant on its own fixture with the same state.
+const OPS: Record<string, string[]> = {
+  "--version": ["--version"], "--help": ["--help"], "rules src/a.ts": ["rules", "src/a.ts"], "status": ["status"],
+};
+const samples: Record<string, Record<Variant, Sample[]>> = {};
+const timedMismatch: string[] = [];
+for (const [op, args] of Object.entries(OPS)) {
+  samples[op] = { jit: [], aot: [] };
+  const reference: Partial<Record<Variant, string>> = {};
+  for (let index = 0; index < WARMUP + RUNS; index++) {
+    for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
+      const { sample, obs } = runCli(fixtures[variant], variant, args);
+      const key = `${obs.status}\n${obs.stdout}`;
+      reference[variant] ??= key;
+      if (reference[variant] !== key) timedMismatch.push(`${op} ${variant} run ${index} drifted`);
+      if (index >= WARMUP) samples[op]![variant].push(sample);
+    }
+  }
+  if (reference.jit !== reference.aot) timedMismatch.push(`${op}: jit and aot differ`);
+}
+const mcp: Record<Variant, McpRun[]> = { jit: [], aot: [] };
+for (let index = 0; index < WARMUP + RUNS; index++) {
+  for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
+    const run = await runMcp(fixtures[variant], variant, false);
+    if (run.tools !== mcpEquivalence[variant].tools || run.results.arev_rules !== mcpEquivalence[variant].results.arev_rules) {
+      timedMismatch.push(`mcp ${variant} run ${index} drifted`);
+    }
+    if (index >= WARMUP) mcp[variant].push(run);
+  }
+}
+
+// Report.
+const bunVersion = sh([BUN, "--version"], ROOT).stdout.trim();
+// A remote mirror carries no .git, so the caller names the commit there.
+const commit = process.env.AREV_MEASURE_COMMIT ?? sh(["git", "rev-parse", "HEAD"], ROOT).stdout.trim();
+const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
+const lines: string[] = [];
+lines.push(`### ${platform()} ${arch()}`, "",
+  `- commit \`${commit}\` (agent-review ${pkg.version}), Bun ${bunVersion} for both variants, ${cpus().length} CPUs, kernel ${release()}`,
+  `- JIT: \`bun --no-env-file bin/arev.js\` (the shebang's command); AOT: \`bun compile bin/arev.js\`, moved out of its build tree`,
+  `- executable ${(exeBytes / 1e6).toFixed(1)} MB, built in ${(buildMs / 1000).toFixed(1)} s`,
+  `- ${RUNS} timed runs per op and variant after ${WARMUP} warm-ups, variants interleaved, cwd the fixture repository`, "",
+  "| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MB | AOT peak RSS MB | p50 wall change | >=25% lower |",
+  "|---|---|---|---|---|---|---|---|---|");
+const gate: Record<string, boolean> = {};
+for (const [op, byVariant] of Object.entries(samples)) {
+  const j = byVariant.jit, a = byVariant.aot;
+  const jw = pct(j.map(s => s.wallMs), 50), aw = pct(a.map(s => s.wallMs), 50);
+  const change = (aw - jw) / jw * 100;
+  const gated = op !== "--help";
+  if (gated) gate[op] = change <= -25;
+  lines.push(`| \`${op}\` | ${f1(jw)} / ${f1(pct(j.map(s => s.wallMs), 95))} | ${f1(aw)} / ${f1(pct(a.map(s => s.wallMs), 95))} | ` +
+    `${f1(pct(j.map(s => s.cpuMs), 50))} | ${f1(pct(a.map(s => s.cpuMs), 50))} | ${f1(Math.max(...j.map(s => s.rssMb)))} | ` +
+    `${f1(Math.max(...a.map(s => s.rssMb)))} | ${change.toFixed(0)}% | ${gated ? (gate[op] ? "met" : "not met") : "not gated"} |`);
+}
+const mj = mcp.jit, ma = mcp.aot;
+const mcpRow = (label: string, pick: (run: McpRun) => number) =>
+  `| ${label} | ${f1(pct(mj.map(pick), 50))} / ${f1(pct(mj.map(pick), 95))} | ${f1(pct(ma.map(pick), 50))} / ${f1(pct(ma.map(pick), 95))} |`;
+const startChange = (pct(ma.map(r => r.startMs), 50) - pct(mj.map(r => r.startMs), 50)) / pct(mj.map(r => r.startMs), 50) * 100;
+gate["mcp start to tools/list"] = startChange <= -25;
+lines.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|---|",
+  mcpRow("start to `tools/list` ms", r => r.startMs), mcpRow("idle RSS MB (300 ms after `tools/list`)", r => r.idleRssMb),
+  mcpRow("one call (`arev_rules src/a.ts`) ms", r => r.callMs), mcpRow("peak RSS MB over the session", r => r.peakRssMb),
+  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"] ? "met" : "not met"}.`);
+lines.push("", "Equivalence (exit status, masked stdout, files written):", "");
+for (const row of equivalence) lines.push(`- \`arev ${row.call}\`: ${row.same ? "same" : `DIFFERS (${row.detail})`} (exit ${row.jit.status})`);
+lines.push(`- MCP tool list: ${mcpEquivalence.jit.tools === mcpEquivalence.aot.tools ? "same" : "DIFFERS"}`);
+for (const name of Object.keys(mcpEquivalence.jit.results)) {
+  lines.push(`- MCP \`${name}\` result: ${mcpEquivalence.jit.results[name] === mcpEquivalence.aot.results[name] ? "same" : "DIFFERS"}`);
+}
+lines.push(`- timed calls: ${timedMismatch.length === 0 ? "every timed call matched its variant's first run and the other variant" : timedMismatch.join("; ")}`);
+console.log(lines.join("\n"));
+
+if (OUT) {
+  writeFileSync(OUT, JSON.stringify({ platform: platform(), arch: arch(), cpus: cpus().length, kernel: release(), commit,
+    version: pkg.version, bun: bunVersion, exeBytes, buildMs, runs: RUNS, warmup: WARMUP,
+    check: { status: check.status, output: (check.stdout + check.stderr).split(ROOT).join("<ROOT>") },
+    build: (build.stdout + build.stderr).split(ROOT).join("<ROOT>").split(stage).join("<STAGE>"),
+    samples, mcp, equivalence, mcpEquivalence, timedMismatch, gate }, null, 2));
+}
+if (KEEP) console.error(`stage kept at ${stage}`);
+else rmSync(stage, { recursive: true, force: true });
+if (existsSync(join(ROOT, "arev"))) throw new Error("a compiled executable appeared in the package root");
+

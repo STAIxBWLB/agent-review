@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `arev` now requires Bun 1.5.0 or later. Upgrade Bun before installing this version (#316).
 - `arev run` creates reviewer checkouts under `$AGENTHUB_HOME/review/<project-id>/retained/`. `arev checkouts remove --all` removes verified unchanged checkouts there. Discarding changes or unknown checkouts requires `--changed PATH`. Older temporary entries remain read-only. A failed read of the old location keeps the JSON list shape and exits 1. Projects with `retained` or `retention-receipts` in the origin path can use `arev packet` and `arev record` (#300).
 - `arev checkouts list` checks a signed receipt before reporting Git state. Older checkouts and unverified markers show `unknown` with no repository, head or age. Inspect the checkout before cleanup, as a whole directory can still be fabricated (#301).
 - `arev checkouts remove --changed PATH` can clear an interrupted checkout or an empty unregistered parent. It unlinks matching Kimi configuration links without following them. Session logs and audit records still block removal. Removal requires Git 2.36 or later. Failures give a next step, and storage refusals exit 1 with a diagnostic on stderr and `{"removals":[]}` in JSON mode. Skipped entries no longer fail `--all`. A void review points to the removal command, and lock failures identify the cause (#310).

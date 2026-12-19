@@ -14,7 +14,7 @@
     "url": "https://github.com/STAIxBWLB/agent-review/issues"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.5.0"
   },
   "bin": {
     "arev": "./bin/arev.js"
@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@staix/agent-console": "0.2.0",
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "typescript": "5.9.3"
   }
 }

@@ -4,7 +4,7 @@
 
 ## Install
 
-Choose one installation method. Both use [Bun](https://bun.sh) 1.4.4 or later.
+Choose one installation method. Both use [Bun](https://bun.sh) 1.5.0 or later.
 
 ### Standalone install
 
@@ -996,7 +996,7 @@ publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/
 
 ## Development
 
-With Bun 1.4.4 or later, run:
+With Bun 1.5.0 or later, run:
 
 ```sh
 bun install --frozen-lockfile

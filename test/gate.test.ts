@@ -190,10 +190,8 @@ function seed(options: { repo: string; home: string; subject: Subject; record: R
  * A `gh` that records its arguments instead of making a network call: the status write's to `argsPath`, the pull-request
  * read's to `argsPath.read`. `FAKE_GH_PULLS` is the JSON the read returns - a page array when the case exercises
  * pagination - `FAKE_GH_READ_ERROR` makes the read fail, `FAKE_GH_ERROR` makes the write fail, and `FAKE_GH_HANG_READ` /
- * `FAKE_GH_HANG_WRITE` make that call sit there until the gate gives up on its timeout. Two knobs are the shapes a
- * killed call does not cover: `FAKE_GH_STUBBORN_READ` and the write's own hang trap SIGTERM and never exit, so that
- * call returns only if the deadline kills it outright, and `FAKE_GH_FLOOD_READ` / `FAKE_GH_FLOOD_WRITE` print more than
- * that call's buffer keeps, which fills `maxBuffer` on a call that also exits 0.
+ * `FAKE_GH_HANG_WRITE` make that call wait for the deadline. The stubborn read and the hanging write ignore
+ * SIGTERM. The two flood cases exceed their respective output limits.
  */
 function fakeGh(argsPath: string): string {
   const bin = temp("arev-bin-");
@@ -1155,11 +1153,9 @@ test("a gh call that ignores the signal it was sent still returns inside the bou
   const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
   seed({ repo, home, subject, record: recordFor(subject) });
   const args = join(home, "gh-args.txt");
-  // The stub never exits and traps SIGTERM, so `spawnSync`'s default kill signal cannot end it: with SIGTERM the call
-  // stays inside spawnSync until the child exits on its own (measured on Bun 1.4.4: a 500 ms bound returned after
-  // 2013 ms) and the gate's bound is not a bound. `killSignal: "SIGKILL"` makes it a hard return - 502 ms on the same
-  // probe, `status: null`, `signal: "SIGKILL"`, `error.code: "ETIMEDOUT"`. The case's own 17 s bun timeout is the
-  // assertion: with the default signal this stub would hold the run for its 600 s sleep and the case would be killed.
+  // With a 500 ms timeout on Bun 1.5.0 (macOS), a two-second sleep ignoring SIGTERM returned after
+  // 2012 ms with status 0. SIGKILL returned after 503 ms with null status. Both reported ETIMEDOUT.
+  // The stub sleeps for 600 s, so the test's 17 s deadline also guards against losing SIGKILL.
   const started = Date.now();
   const read = run(repo,
     { PATH: `${fakeGh(args)}:${process.env.PATH ?? ""}`, AGENTHUB_HOME: home, FAKE_GH_STUBBORN_READ: "1" },
@@ -1196,9 +1192,8 @@ test("a gh reply over the buffer is refused by its size, and the next step is no
   const subject: Subject = { kind: "range", base, head, mergeBase: base, pr: 7 };
   seed({ repo, home, subject, record: recordFor(subject) });
   const args = join(home, "gh-args.txt");
-  // A reply that fills `maxBuffer` also exits 0 (measured on Bun 1.4.4: status 0, error.code ENOBUFS, stdout a prefix),
-  // so the same status-first read would hand the truncated text on as an answer. The cause is size, not the network: a
-  // retry returns the same reply, which is why the next step here is a repair and the detail names the bytes.
+  // On Bun 1.5.0 (macOS), the 40,000-byte probe with maxBuffer 32,000 returned all 40,000 bytes,
+  // null status, SIGKILL and ENOBUFS. The gate must reject the reply by size even when stdout looks complete.
   const write = run(repo,
     { PATH: `${fakeGh(args)}:${process.env.PATH ?? ""}`, AGENTHUB_HOME: home, FAKE_GH_FLOOD_WRITE: "1",
       FAKE_GH_PULLS: JSON.stringify([{ number: 7, state: "open", head: { sha: head }, base: { sha: base } }]) },

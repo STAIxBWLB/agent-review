@@ -494,38 +494,34 @@ esac
   return { built, calls: readFileSync(calls, "utf8").trim().split("\n") };
 }
 
-test("a #N inside Markdown code is not a contract reference (#226)", () => {
-  for (const [title, body] of [
-    ["Sample", "The output says `no #9` or `#9`."],
-    ["Sample", "``a ` #9`` and `two\nlines #9`"],
-    ["Sample", "```\n#9\n```"],
-    ["Sample", "```#9\nx\n```\n\n~~~ #9\nx\n~~~"],
-    ["Sample", "~~~~sh\r\n#9\r\n```\r\n#9\r\n~~~~"],
-    ["Sample", "> ```\n> #9\n> ```\n\n- item\n  ```\n  #9\n  ```"],
-    ["Print `#9`", "No reference."],
-  ] as const) {
-    const { built, calls } = contractFlow(title, body);
-    expect(built.status, built.stderr).toBe(0);
-    expect(calls, body).toEqual(["pr:7"]);
-    expect(JSON.parse(built.stdout).packet.contract.kind).toBe("brief");
-  }
+test.each([
+  ["Sample", "The output says `no #9` or `#9`."],
+  ["Sample", "``a ` #9`` and `two\nlines #9`"],
+  ["Sample", "```\n#9\n```"],
+  ["Sample", "```#9\nx\n```\n\n~~~ #9\nx\n~~~"],
+  ["Sample", "~~~~sh\r\n#9\r\n```\r\n#9\r\n~~~~"],
+  ["Sample", "> ```\n> #9\n> ```\n\n- item\n  ```\n  #9\n  ```"],
+  ["Print `#9`", "No reference."],
+] as const)("a #N inside Markdown code is not a contract reference (#226) (case %#)", (title, body) => {
+  const { built, calls } = contractFlow(title, body);
+  expect(built.status, built.stderr).toBe(0);
+  expect(calls, body).toEqual(["pr:7"]);
+  expect(JSON.parse(built.stdout).packet.contract.kind).toBe("brief");
 });
 
-test("a reference beside code is still read, also when a backtick or fence does not pair (#226)", () => {
-  for (const [title, body] of [
-    ["Sample", "Closes #21, prints `#21`."],
-    ["Sample", "Prints `#21` and closes #21."],
-    ["Sample", "- run `foo\n- Closes #21 `x`"],
-    ["Sample", "```\n#9\n```\nCloses #21"],
-    ["```", "Closes #21"],
-    ["A stray ` tick", "Closes #21 ` here"],
-    ["Sample", "<!-- Closes #21 -->"],
-  ] as const) {
-    const { built, calls } = contractFlow(title, body);
-    expect(built.status, built.stderr).toBe(0);
-    expect(calls, body).toEqual(["pr:7", "issue:21"]);
-    expect(JSON.parse(built.stdout).contract).toContain("## Issue #21\n\n> Real requirement.");
-  }
+test.each([
+  ["Sample", "Closes #21, prints `#21`."],
+  ["Sample", "Prints `#21` and closes #21."],
+  ["Sample", "- run `foo\n- Closes #21 `x`"],
+  ["Sample", "```\n#9\n```\nCloses #21"],
+  ["```", "Closes #21"],
+  ["A stray ` tick", "Closes #21 ` here"],
+  ["Sample", "<!-- Closes #21 -->"],
+] as const)("a reference beside code is still read, also when a backtick or fence does not pair (#226) (case %#)", (title, body) => {
+  const { built, calls } = contractFlow(title, body);
+  expect(built.status, built.stderr).toBe(0);
+  expect(calls, body).toEqual(["pr:7", "issue:21"]);
+  expect(JSON.parse(built.stdout).contract).toContain("## Issue #21\n\n> Real requirement.");
 });
 
 test("a reference GitHub cannot find is named in the contract as unresolved (#226)", () => {

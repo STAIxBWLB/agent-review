@@ -1,4 +1,4 @@
-// Issue #317: measure a `bun compile` (AOT) arev executable against the JIT entry. Measurement only.
+// Measure the original #317 build, or check the release build against the JIT entry (#320).
 //
 // The compiled stage is built under a temporary directory outside the package, moved away from its build tree, and
 // removed at the end unless --keep-stage is given. Nothing here is committed, published or reachable from `files`.
@@ -6,6 +6,7 @@
 // fixture bin plus the system directories, so no real ledger, host config or network is touched.
 //
 //   bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]
+//   bun scripts/aot-measure.ts --check
 //
 // Prints the receipt tables as Markdown on stdout; --out also writes the raw samples as JSON.
 import { spawn, spawnSync } from "bun";
@@ -16,7 +17,9 @@ import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const argv = process.argv.slice(2);
-const KNOWN = new Set(["--runs", "--warmup", "--out", "--keep-stage"]);
+const CHECK = argv.includes("--check");
+if (CHECK && argv.length !== 1) throw new Error("--check runs alone, without measurement options");
+const KNOWN = new Set(["--runs", "--warmup", "--out", "--keep-stage", "--check"]);
 for (const arg of argv) if (arg.startsWith("--") && !KNOWN.has(arg)) throw new Error(`unknown option ${arg}`);
 for (const name of KNOWN) if (argv.filter(arg => arg === name).length > 1) throw new Error(`${name} is given more than once`);
 const flag = (name: string, fallback: string) => {
@@ -69,13 +72,16 @@ function hostGit(): string {
 
 // T1: what `bun check --aot` says about the entry point.
 const check = sh([BUN, "check", "--aot", "--no-pretty", "bin/arev.js"], ROOT);
+if (CHECK && check.status !== 0) throw new Error(`bun check --aot failed:\n${check.stdout}\n${check.stderr}`);
 
 // T2: build in the stage, then move the executable away from the build tree.
 const buildDir = join(stage, "build"), runDir = join(stage, "run");
 mkdirSync(buildDir); mkdirSync(runDir);
-const buildStart = performance.now();
-const build = sh([BUN, "compile", "bin/arev.js", "--outfile", join(buildDir, "arev")], ROOT);
-const buildMs = performance.now() - buildStart;
+const now = () => CHECK ? 0 : performance.now();
+const buildStart = now();
+const assets = CHECK ? ["--asset", "skills/arev-review"] : [];
+const build = sh([BUN, "compile", "bin/arev.js", ...assets, "--outfile", join(buildDir, "arev")], ROOT);
+const buildMs = now() - buildStart;
 if (build.status !== 0) throw new Error(`bun compile failed:\n${build.stdout}\n${build.stderr}`);
 const exe = join(runDir, "arev");
 renameSync(join(buildDir, "arev"), exe);
@@ -140,7 +146,7 @@ writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer,
 
 // Masking covers paths and times only: the fixture root, the stage, both entry paths, temp names, timestamps, durations.
 function mask(text: string, fx: Fixture): string {
-  return text
+  const masked = text
     .split(fx.root).join("<FX>")
     .split(stage).join("<STAGE>")
     .split(ROOT).join("<ROOT>")
@@ -148,6 +154,13 @@ function mask(text: string, fx: Fixture): string {
     .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, "<TIME>")
     .replace(/arev-[a-z-]+-[A-Za-z0-9]{6}/g, "<TMPNAME>")
     .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>");
+  // Match only the receipt for this fixture's absolute config path. A stray receipt must still differ.
+  if (!CHECK || !masked.includes("<FX>/hub/setup/")) return masked;
+  return masked.replace(/<FX>\/hub\/setup\/(console|codex)-([a-f0-9]{16})\.json/g, (path, host, hash) => {
+    const config = host === "console" ? "hub/console/plugins/arev.json" : "home/.codex/config.toml";
+    const expected = createHash("sha256").update(join(fx.root, config)).digest("hex").slice(0, 16);
+    return hash === expected ? `<FX>/hub/setup/${host}-<PATHHASH>.json` : path;
+  });
 }
 
 // Files written: every regular file and symlink under the fixture root, keyed by masked path, valued by masked hash.
@@ -189,7 +202,7 @@ function maxRssMb(bytesOrKb: bigint | number): number {
 // Linux, Bun's per-child maxRSS is the high-water mark of every child the parent has waited for, so measuring from this
 // long-lived process would report the largest call so far. The probe's own start is outside the timed span.
 const probe = join(stage, "probe.ts");
-writeFileSync(probe, `
+if (!CHECK) writeFileSync(probe, `
 const { cmd, cwd, env } = JSON.parse(await Bun.stdin.text());
 const start = performance.now();
 const result = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
@@ -232,7 +245,7 @@ function peak(hwm: number | undefined, maxRss: bigint | number | undefined, vari
 interface McpRun { status: number | null; written: string[]; transcript: string; stderr: string; startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
 async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise<McpRun> {
   const before = snapshot(fx);
-  const start = performance.now();
+  const start = now();
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.repo, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const stderrText = new Response(proc.stderr).text();
   const reader = proc.stdout.getReader();
@@ -277,15 +290,18 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   ok(await request(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "aot-measure", version: "1" } }), "initialize");
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   const listed = ok(await request(2, "tools/list", {}), "tools/list") as { result: { tools: { name: string }[] } };
-  const startMs = performance.now() - start;
-  await Bun.sleep(300);
-  const ps = sh(["ps", "-o", "rss=", "-p", String(proc.pid)], fx.repo);
-  if (ps.status !== 0 || !/^\d+$/.test(ps.stdout.trim())) throw new Error(`ps gave no RSS for arev mcp (${variant})`);
-  const idleRssMb = Number(ps.stdout.trim()) / 1024;
-  const callStart = performance.now();
+  const startMs = now() - start;
+  let idleRssMb = 0;
+  if (!CHECK) {
+    await Bun.sleep(300);
+    const ps = sh(["ps", "-o", "rss=", "-p", String(proc.pid)], fx.repo);
+    if (ps.status !== 0 || !/^\d+$/.test(ps.stdout.trim())) throw new Error(`ps gave no RSS for arev mcp (${variant})`);
+    idleRssMb = Number(ps.stdout.trim()) / 1024;
+  }
+  const callStart = now();
   // The timed call must succeed, so failure handling is never counted as work.
   const rules = ok(await request(3, "tools/call", { name: "arev_rules", arguments: { paths: ["src/a.ts"] } }), "arev_rules");
-  const callMs = performance.now() - callStart;
+  const callMs = now() - callStart;
   const results: Record<string, string> = { arev_rules: mask(JSON.stringify(rules), fx) };
   if (families) {
     const calls: [string, object][] = [
@@ -298,15 +314,18 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
     let id = 10;
     for (const [name, args] of calls) results[name] = mask(JSON.stringify(await request(id++, "tools/call", { name, arguments: args })), fx);
   }
-  const hwm = highWaterMb(proc.pid);
+  const hwm = CHECK ? undefined : highWaterMb(proc.pid);
   proc.stdin.end();
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   const status = await Promise.race([proc.exited, new Promise<never>((_, reject) => {
     exitTimer = setTimeout(() => reject(new Error(`arev mcp (${variant}) did not exit within 10 s of stdin closing`)), 10_000);
   })]).finally(() => clearTimeout(exitTimer));
-  await pump.catch(() => undefined);
+  if (CHECK) {
+    await pump;
+    if (buffer) throw new Error(`arev mcp (${variant}) left an incomplete stdout line`);
+  } else await pump.catch(() => undefined);
   if (status !== 0) throw new Error(`arev mcp (${variant}) exited ${status}`);
-  return { status, written: changes(before, snapshot(fx)), transcript: transcript.join("\n"), stderr: mask(await stderrText, fx), startMs, idleRssMb, callMs, peakRssMb: peak(hwm, proc.resourceUsage()?.maxRSS, variant),
+  return { status, written: changes(before, snapshot(fx)), transcript: transcript.join("\n"), stderr: mask(await stderrText, fx), startMs, idleRssMb, callMs, peakRssMb: CHECK ? 0 : peak(hwm, proc.resourceUsage()?.maxRSS, variant),
     tools: JSON.stringify(listed.result.tools), results };
   } finally {
     // Every path, a failed one included, reaps the child.
@@ -331,19 +350,61 @@ const equivalenceCalls: string[][] = [
   ["show", "--pr", "7"], ["gate", "--pr", "7", "--json"], ["export", "--to", "markdown", "--pr", "7"],
   ["setup", "codex"], ["setup", "codex", "--apply"], ["setup", "console"], ["setup", "console", "--apply"],
 ];
-const equivalence: { call: string; same: boolean; detail?: string; jit: Observation; aot: Observation }[] = [];
-for (const args of equivalenceCalls) {
-  const jit = runCli(fixtures.jit, "jit", args, true).obs;
-  const aot = runCli(fixtures.aot, "aot", args, true).obs;
+function observe(variant: Variant, args: string[]): Observation {
+  const fx = fixtures[variant];
+  if (!CHECK) return runCli(fx, variant, args, true).obs;
+  const before = snapshot(fx);
+  const result = sh([...command(variant), ...args], fx.repo, fx.env);
+  return { status: result.status, stdout: mask(result.stdout, fx), stderr: mask(result.stderr, fx),
+    written: changes(before, snapshot(fx)) };
+}
+
+function differences(jit: Observation, aot: Observation): string[] {
   const parts: string[] = [];
   if (jit.status !== aot.status) parts.push(`exit ${jit.status} vs ${aot.status}`);
   if (jit.stdout !== aot.stdout) parts.push("stdout differs");
   if (jit.stderr !== aot.stderr) parts.push("stderr differs");
   if (JSON.stringify(jit.written) !== JSON.stringify(aot.written)) parts.push(`files written differ: ${[...new Set([...jit.written, ...aot.written])]
     .filter(item => !(jit.written.includes(item) && aot.written.includes(item))).slice(0, 3).join(", ")}`);
+  return parts;
+}
+
+const equivalence: { call: string; same: boolean; detail?: string; jit: Observation; aot: Observation }[] = [];
+for (const args of equivalenceCalls) {
+  const jit = observe("jit", args), aot = observe("aot", args);
+  const parts = differences(jit, aot);
   equivalence.push({ call: args.join(" "), same: parts.length === 0, ...(parts.length ? { detail: parts.join("; ") } : {}), jit, aot });
 }
+function checkCli(): boolean {
+  let failed = false;
+  for (const { call, same, detail, jit, aot } of equivalence) {
+    // Require the specific refusal. A crash, a write or accidental success must break the release.
+    if (call === "setup console" || call === "setup console --apply") {
+      const refused = jit.status === 0 && aot.status === 1 && !aot.stdout && !aot.written.length &&
+        aot.stderr.includes("agent-console needs the plugin on disk") &&
+        aot.stderr.includes("arev setup console --apply from the npm package") && aot.stderr.includes("asuite");
+      console.log(`arev ${call}: ${refused ? "expected refusal" : "unexpected result"} (${detail ?? "same"})`);
+      if (!refused) failed = true;
+    } else {
+      const badSetup = call === "setup codex --apply" && jit.status !== 0;
+      if (!same || badSetup) failed = true;
+      console.log(`arev ${call}: ${detail ?? (badSetup ? "setup failed" : "same")}`);
+    }
+  }
+  return !failed;
+}
+
+const cliPassed = CHECK && checkCli();
 const mcpEquivalence = { jit: await runMcp(fixtures.jit, "jit", true), aot: await runMcp(fixtures.aot, "aot", true) };
+if (CHECK) {
+  const { jit, aot } = mcpEquivalence;
+  const parts = differences({ ...jit, stdout: jit.transcript }, { ...aot, stdout: aot.transcript });
+  for (const name of Object.keys(jit.results)) {
+    if (jit.results[name] !== aot.results[name]) parts.push(`${name} differs`);
+  }
+  console.log(`MCP family session: ${parts.join("; ") || "same"}`);
+  process.exit(cliPassed && !parts.length ? 0 : 1);
+}
 
 // Timed CLI ops, interleaved, after warm-up, each variant on its own fixture with the same state.
 const OPS: Record<string, string[]> = {

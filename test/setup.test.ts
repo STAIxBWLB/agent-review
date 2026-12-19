@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { launcherWarning, setupCommand, setupHosts } from "../src/setup.ts";
+import { fixture } from "./packet-fixture.ts";
 
 const HOST_VARS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "JCODE_HOME", "AGENTHUB_HOME", "AGENT_SUITE_HOME", "ORCA_USER_DATA_PATH", "HOME"];
 const cleanup: string[] = [];
@@ -350,6 +351,32 @@ test("console preview, apply and undo write a hash-pinned plugin and its receipt
   expect(setupCommand(home, ["console", "--undo"])).toBe(0);
   expect(readdirSync(state)).toEqual([]);
 });
+
+test("compiled console refuses preview and apply without writes and can undo a JIT registration (#320)", () => {
+  const { dir, cli } = fixture({ AGENTHUB_HOME: state });
+  const exe = join(dir, "arev");
+  const build = Bun.spawnSync([process.execPath, "compile", "bin/arev.js", "--asset", "skills/arev-review", "--outfile", exe],
+    { cwd: join(import.meta.dir, "..") });
+  expect(build.exitCode, build.stderr.toString()).toBe(0);
+  const consoleSetup = (...args: string[]) => Bun.spawnSync([exe, "setup", "console", ...args], {
+    cwd: dir, env: { HOME: home, AGENTHUB_HOME: state, NO_COLOR: "1" },
+  });
+  for (const args of [[], ["--apply"]]) {
+    const result = consoleSetup(...args);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    const message = result.stderr.toString();
+    expect(message).toContain("agent-console needs the plugin on disk");
+    expect(message).toContain("arev setup console --apply from the npm package");
+    expect(message).toContain("asuite");
+    expect(readdirSync(state)).toEqual([]);
+  }
+  expect(cli("setup", "console", "--apply").status).toBe(0);
+  expect(existsSync(join(state, "console", "plugins", "arev.json"))).toBe(true);
+  expect(receipts()).toHaveLength(1);
+  expect(consoleSetup("--undo").exitCode).toBe(0);
+  expect(readdirSync(state)).toEqual([]);
+}, 30_000);
 
 test("console apply and undo preserve foreign or modified manifests", () => {
   const file = join(state, "console", "plugins", "arev.json");

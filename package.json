@@ -27,7 +27,7 @@
   },
   "files": ["bin", "src", "skills", "fixtures", "README.md", "LICENSE"],
   "scripts": {
-    "check": "bun run typecheck && bun scripts/check-boundary.ts && bun scripts/gen-readme.ts --check && bun scripts/check-pack.ts && bun test",
+    "check": "bun run typecheck && bun check --aot bin/arev.js && bun scripts/check-boundary.ts && bun scripts/gen-readme.ts --check && bun scripts/check-pack.ts && bun test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

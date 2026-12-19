@@ -22,15 +22,21 @@ arev-owned location with safe removal.
 
 ### Upgrade
 
-Upgrade Bun to 1.5.0 or later first, then use `asuite update arev` or
-`bun add -g @staix/agent-review@0.35.0`. `CORE_CONTRACT` is 4.0.0: agent-hub
-0.67.0 or later accepts it, and older agent-hub releases refuse it, so upgrade
-agent-hub first. Ledgers written by 0.34.0 or earlier replay unchanged.
-A host that records or imports approvals through the core `recordReview`
-directly must, before recording an approval, settle every blocking finding
-still open on the PR as `fixed` or `false_positive` with evidence (an approval
-that omits one is now refused), and attach evidence to each carried blocker it
-maps to `fixed`. Otherwise report the finding open under `changes_requested`.
+Upgrade in this order:
+
+1. Bun to 1.5.0 or later.
+2. If you use agent-hub, agent-hub to 0.67.0 or later. `CORE_CONTRACT` is
+   4.0.0, and older agent-hub releases refuse it.
+3. arev, with `asuite update arev` or `bun add -g @staix/agent-review@0.35.0`.
+
+Ledgers written by 0.34.0 or earlier replay unchanged. A host that records or
+imports approvals through the core `recordReview` directly must, before
+recording an approval, settle each blocking finding that still binds it as
+`fixed` or `false_positive` with evidence, or report that finding open under
+`changes_requested`. A finding binds the approval when it is a blocking finding
+of the same PR, not `pre_existing`, and not settled by a thread-wide
+`arev resolve`. An approval that omits one is refused, and each carried blocker
+mapped to `fixed` needs evidence.
 
 ## 0.34.0
 

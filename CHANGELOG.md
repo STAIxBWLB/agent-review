@@ -1,17 +1,48 @@
 # Changelog
 
 ## Unreleased
+
+## 0.35.0
+
+`CORE_CONTRACT` moves to 4.0.0: an approval is refused while a blocking
+finding on its PR is still open. Bun 1.5.0 is now the minimum, GitHub
+Releases carry compiled executables, and reviewer checkouts move to an
+arev-owned location with safe removal.
+
 - GitHub Releases now include compiled `arev` executables and SHA-256 checksums for macOS arm64 and Linux x64. Use the npm package or asuite to register the console plugin. The compiled executable supports `arev setup console --undo` (#320).
 - `arev` now requires Bun 1.5.0 or later. Upgrade Bun before installing this version (#316).
 - `arev run` creates reviewer checkouts under `$AGENTHUB_HOME/review/<project-id>/retained/`. `arev checkouts remove --all` removes verified unchanged checkouts there. Discarding changes or unknown checkouts requires `--changed PATH`. Older temporary entries remain read-only. A failed read of the old location keeps the JSON list shape and exits 1. Projects with `retained` or `retention-receipts` in the origin path can use `arev packet` and `arev record` (#300).
 - `arev checkouts list` checks a signed receipt before reporting Git state. Older checkouts and unverified markers show `unknown` with no repository, head or age. Inspect the checkout before cleanup, as a whole directory can still be fabricated (#301).
 - `arev checkouts remove --changed PATH` can clear an interrupted checkout or an empty unregistered parent. It unlinks matching Kimi configuration links without following them. Session logs and audit records still block removal. Removal requires Git 2.36 or later. Failures give a next step, and storage refusals exit 1 with a diagnostic on stderr and `{"removals":[]}` in JSON mode. Skipped entries no longer fail `--all`. A void review points to the removal command, and lock failures identify the cause (#310).
 - When only an unverified marker remains and the checkout has no Git registration, `arev checkouts remove --changed PATH` leaves it in place and names the marker and parent directory to remove by hand (#313).
-
 - Core 3.3.0 adds `applyCarriedFinding` for a host-confirmed fix to an open blocker omitted by a PR approval (#304). The instruction binds both review records. A replacement approval needs fresh consent. Existing delegated resolution still refuses omitted IDs. Upgrade ledger readers and check for the new export before enabling it.
 - An approval is refused while a blocking finding the PR it approves still has open, including when the approval's own findings never name the ID. The check runs before the ledger write in `arev record`, `arev_record`, `arev import` and `arev run`, and appends nothing. The report must settle the finding as `fixed` or `false_positive` with evidence, or report it open under the verdict `changes_requested`. It reads the PR's own thread, so a thread-wide `arev resolve` still settles the finding where a resolution recorded against one review does not, and an advisory, `pre_existing` or other-PR finding imposes nothing. The brief's previous rounds say what a delegated resolution answers, so a reviewer is not told it is settled for the approval. Existing ledgers replay unchanged, and an older approval that omitted an ID is still shown and exported as the approval it is. Coverage and the round stop are checked as before. `CORE_CONTRACT` moves to 4.0.0: a core `recordReview` call now refuses an approval the gate would still report open, where before the ledger took it, so a host that records or imports through the core meets a new refusal on a path that used to write. agent-hub is handed the consumer change in the same cycle: accept contract major 4, settle a rejection's dropped blockers before it records, and attach evidence to the `fixed` it maps, tracked at https://github.com/STAIxBWLB/agent-hub/issues/2315, which answers the release order (#303).
 - The README states the `CORE_CONTRACT` range the conductor and the carried-fix APIs support: major 3 at the stated minor or later, or major 4 for a host adapted to it. A host following it no longer leaves the feature off at 4.0.0, and the capability tests gate on that same range and refuse a major the README does not name (#311).
 - `arev run` keeps the PR, implementer, pins, chosen host, explicit Pi model and `--again` on retry. After an approval refusal it names the command and file for correcting a parsed JSON report or brief. Unparseable answers get a rerun only. Quota and withheld-output advice preserves the PR thread and keeps the original wording for local runs (#311).
+
+### Upgrade
+
+Upgrade in this order:
+
+1. Bun to 1.5.0 or later.
+2. If you use agent-hub, agent-hub to 0.67.0 or later. `CORE_CONTRACT` is
+   4.0.0, and older agent-hub releases refuse it.
+3. arev, with `asuite update arev` or `bun add -g @staix/agent-review@0.35.0`.
+
+Ledgers written by 0.34.0 or earlier replay unchanged. A host that records or
+imports approvals through the core `recordReview` directly must, before
+recording an approval, settle each blocking finding that still binds it as
+`fixed` or `false_positive` with evidence, or report that finding open under
+`changes_requested`. The binding findings are the blocking findings still open
+after replaying the PR's ledger for the incoming approval; `pre_existing`
+findings and resolutions recorded against a single review do not count. An
+approval that omits one is refused, and each carried blocker mapped to `fixed`
+needs evidence.
+
+The release workflow publishes to npm first and attaches the compiled
+executables to the GitHub release afterwards. To install the compiled build,
+wait until both the archive and the `.sha256` file for your target are listed
+on the release.
 
 ## 0.34.0
 

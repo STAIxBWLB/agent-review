@@ -973,8 +973,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const env = reviewerEnv(pathEnv, kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome });
-      // Even ahub --version can write an audit row. A fresh state directory needs its matching project root.
+      // Even ahub --version writes an audit row. From 0.67.0 each resolved root gets its own
+      // directory under this base. Keep the matching project/state pair for older clients.
       mkdirSync(hubState, { mode: 0o700 });
+      env.AGENTHUB_STATE_TREE = checkout;
+      env.AGENTHUB_STATE_BASE = hubState;
       env.AGENTHUB_PROJECT_DIR = checkout;
       env.AGENTHUB_STATE_DIR = hubState;
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,

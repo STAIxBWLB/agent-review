@@ -37,7 +37,7 @@ const seedParts = ["AREV-KEY", "0123456789abcdefghijklmn"];
 
 type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary" | "interrupted";
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hub-tree" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -78,6 +78,10 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
   write("REVIEW.md", review);
   write("file.txt", "before\n");
   if (mode === "hub-audit") write(".gitignore", ".agenthub/state/\nignored.txt\n");
+  if (mode === "hub-tree") {
+    write("inner/.agenthub/config.json", "{}\n");
+    for (const dir of ["plain", "inner", "subrepo"]) write(dir + "/deep/file.txt", "fixture\n");
+  }
   if (leanFixture === "eligible" || leanFixture === "excluded") write("file.ts", "function changed() { return 1; }\n");
   if (leanFixture === "excluded") {
     write(".gitattributes", "generated.ts linguist-generated=true\n");
@@ -319,6 +323,28 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       if (Bun.spawnSync(["git", "-C", checkout, "status", "--porcelain"]).exitCode !== 0) process.exit(17);
     }
     if (mode === "hub-audit" && Bun.spawnSync(["ahub", "--version"], { cwd: checkout }).exitCode !== 0) process.exit(17);
+    if (mode === "hub-tree") {
+      const { join, dirname } = await import("node:path");
+      const { unlinkSync } = await import("node:fs");
+      const sandbox = ${JSON.stringify(sandbox)};
+      const git = join(checkout, "subrepo");
+      // A .git file cannot be committed. Create only the boundary for the probe and leave any audit writes visible.
+      if (Bun.spawnSync(["git", "init", "-q", "--separate-git-dir", join(sandbox, "git"), git]).exitCode !== 0) process.exit(17);
+      const ahub = ${JSON.stringify(mode === "hub-tree" && process.env.AREV_TEST_AHUB)};
+      const cmd = ahub ? [process.execPath, "--no-env-file", ahub, "--version"] : ["ahub", "--version"];
+      const env = { ...process.env, AGENTHUB_HOME: join(sandbox, "hub-home"), AGENTHUB_PEER_ID: "codex" };
+      const base = join(process.cwd(), "../hub-state");
+      const rows = [];
+      for (const dir of [checkout, join(checkout, "plain/deep"), join(checkout, "inner/deep"), join(git, "deep"), join(sandbox, "outside")]) {
+        const run = Bun.spawnSync(cmd, { cwd: dir, env });
+        if (run.exitCode !== 0) { console.error(run.stderr.toString()); process.exit(17); }
+        rows.push(readdirSync(base, { recursive: true }).filter(file => file.endsWith(".json")).map(dirname).sort());
+      }
+      unlinkSync(join(git, ".git"));
+      writeFileSync(${JSON.stringify(hubCalls)}, JSON.stringify({
+        tree: env.AGENTHUB_STATE_TREE, base: env.AGENTHUB_STATE_BASE, rows,
+      }));
+    }
     if (mode === "timeout") { await Bun.sleep(60_000); process.exit(1); }
     if (mode === "dirty" || mode === "dirty-marker" || mode === "dirty-submodule") writeFileSync(checkout + "/changed-by-reviewer.txt", "fixture edit");
     if (mode === "dirty-marker") writeFileSync(checkout + "/../arev-retained.json", "existing file");
@@ -552,6 +578,52 @@ function retainedRoot({ dir, home }: { dir: string; home: string }): string {
   return join(dirname(ledgerPath(dir, { home: realpathSync(home) })), "retained");
 }
 
+// Set AREV_TEST_AHUB to the absolute path of an installed 0.67.0+ CLI entry to repeat the same
+// assertions against real audit rows. The default fixture needs no installed hub or network.
+test("#299 reviewer audits at checkout, descendant, nested config and nested Git roots stay private", () => {
+  if (process.env.AREV_TEST_AHUB) expect(isAbsolute(process.env.AREV_TEST_AHUB)).toBe(true);
+  const caller = realpathSync(mkdtempSync(join(tmpdir(), "arev-caller-")));
+  scratch.push(caller);
+  const f = reviewer("hub-tree", "# Review\n", "claude", "", {
+    AGENTHUB_STATE_TREE: caller, AGENTHUB_STATE_BASE: join(caller, "state"),
+    AGENTHUB_PROJECT_DIR: caller, AGENTHUB_STATE_DIR: join(caller, "state"),
+  });
+  const outside = join(f.sandbox, "outside");
+  mkdirSync(join(outside, ".agenthub"), { recursive: true });
+  writeFileSync(join(outside, ".agenthub/config.json"), "{}\n");
+  // Model only the known fixture roots. Project discovery and containment belong to ahub.
+  writeFileSync(join(f.bin, "ahub"), `#!${process.execPath}
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    import { createHash } from "node:crypto";
+    const { AGENTHUB_STATE_TREE: tree, AGENTHUB_STATE_BASE: base } = process.env;
+    const root = new Map([
+      [tree, tree], [join(tree, "plain/deep"), tree],
+      [join(tree, "inner/deep"), join(tree, "inner")], [join(tree, "subrepo/deep"), join(tree, "subrepo")],
+    ]).get(process.cwd());
+    const project = root ?? process.cwd();
+    const id = "p_" + createHash("sha256").update(project).digest("hex").slice(0, 24);
+    const state = root ? join(base, id) : join(project, ".agenthub/state");
+    const dir = join(state, "cli-audit");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, crypto.randomUUID() + ".json"), "{}");
+  `);
+  const result = f.cli("run", "--host", "claude", "--implementer", "codex", "--out", f.out);
+  expect(result.status, result.stderr).toBe(0);
+  const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
+  const tree = join(parent, "checkout");
+  const audit = (dir: string) => join("p_" + createHash("sha256").update(join(tree, dir)).digest("hex").slice(0, 24), "cli-audit");
+  const root = audit("."), inner = audit("inner"), sub = audit("subrepo");
+  const all = [root, root, inner, sub].sort();
+  expect(JSON.parse(readFileSync(f.hubCalls, "utf8"))).toEqual({
+    tree, base: join(parent, "hub-state"),
+    rows: [[root], [root, root], [root, root, inner].sort(), all, all],
+  });
+  expect(readdirSync(join(outside, ".agenthub/state/cli-audit"))).toHaveLength(1);
+  expect(readdirSync(caller)).toEqual([]);
+  expect(existsSync(parent)).toBe(false);
+}, 30_000);
+
 for (const effect of ["clean", "tracked", "ignored", "direct-audit", "failed"] as const) {
   test(`reviewer hub state stays outside the checkout and is removed (${effect})`, () => {
     const caller = mkdtempSync(join(tmpdir(), "arev-caller-"));
@@ -605,12 +677,12 @@ test.each(["clean", "dirty", "kimi-home"] as const)("reviewer hub state removal 
   const host = effect === "kimi-home" ? "kimi" : "claude";
   const f = reviewer("hub-audit", "# Review\n", host, "", { TMPDIR: temp });
   const diag = privateDir(f.sandbox);
-  // Leave a nonempty directory that rm cannot empty, even on its last retry.
+  // Leave a per-project audit directory that rm cannot empty, even on its last retry.
   writeFileSync(join(f.bin, "ahub"), `#!/bin/sh
 set -eu
 test "$1" = --version
-audit="$AGENTHUB_STATE_DIR/cli-audit"
-mkdir "$audit"
+audit="$AGENTHUB_STATE_BASE/p_fixture/cli-audit"
+mkdir -p "$audit"
 echo '{}' > "$audit/x.json"
 chmod 500 "$audit"
 case ${effect} in
@@ -624,7 +696,7 @@ esac
     const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
     expect(dirname(parent)).toBe(retainedRoot(f));
     const state = join(parent, "hub-state");
-    expect(existsSync(join(state, "cli-audit", "x.json"))).toBe(true);
+    expect(existsSync(join(state, "p_fixture", "cli-audit", "x.json"))).toBe(true);
     // The earlier Kimi failure retains priority if both removals fail.
     expect(result.stderr).toContain(effect === "kimi-home"
       ? `Cannot remove the temporary Kimi home ${join(parent, "kimi-home")}`
@@ -644,7 +716,7 @@ esac
   } finally {
     const retained = retainedRoot(f);
     for (const name of readdirSync(retained)) {
-      for (const dir of ["hub-state/cli-audit", "kimi-home/sessions/nested"]) {
+      for (const dir of ["hub-state/p_fixture/cli-audit", "kimi-home/sessions/nested"]) {
         const blocked = join(retained, name, dir);
         if (existsSync(blocked)) chmodSync(blocked, 0o700);
       }

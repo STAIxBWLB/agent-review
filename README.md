@@ -758,7 +758,7 @@ the same `KIMI_CODE_HOME` (default `~/.kimi-code`) as the interrupted run.
 Removal unlinks only `config.toml`, `credentials`, `oauth` and `device_id`
 in `kimi-home` that point to their matching paths in that home. It never
 follows the links. Kimi session logs in `kimi-home/sessions`, audit records
-in `hub-state/cli-audit` and other files block removal. Inspect and save
+under `hub-state/` and other files block removal. Inspect and save
 what you need, then delete those entries from the retained parent before
 retrying. Leave the original Kimi home untouched.
 
@@ -957,14 +957,19 @@ branch. A successful run with `report.json` in the output directory confirms
 that the report was staged over MCP. A successful run without that file used
 the output fallback.
 
-For commands the reviewer runs in the detached checkout, `arev run` sets
-`AGENTHUB_PROJECT_DIR` to that checkout and `AGENTHUB_STATE_DIR` to a private
-directory beside it. This keeps `ahub` audits outside the checkout when
-`ahub` resolves the project root to that checkout. A nested
-`.agenthub/config.json` or Git repository can select a different root, and
-an explicit `ahub --project` selection does not use the private directory.
-In those cases `ahub` can write to `.agenthub/state/` inside the checkout
-and void the review, so run `ahub` there without `--project` ([#299](https://github.com/STAIxBWLB/agent-review/issues/299)).
+For reviewer commands, `arev run` sets `AGENTHUB_STATE_TREE` to the detached
+checkout and `AGENTHUB_STATE_BASE` to a private directory beside it.
+With `ahub` 0.67.0 or later, each project root inside the checkout gets its
+own state under `<base>/<project id>/`, including its `cli-audit/` rows.
+This covers the checkout itself, ordinary subdirectories, nested
+`.agenthub/config.json` files and nested Git repositories, including roots
+selected with `--project`. A root outside the checkout keeps its own state.
+
+Older versions ignore this pair. The runner also sets `AGENTHUB_PROJECT_DIR`
+to the checkout and `AGENTHUB_STATE_DIR` to the private directory. With
+`ahub` 0.66.0 this protects commands that resolve to the checkout root.
+Nested roots and explicit project selection can still write inside the
+checkout on that version. Upgrade `ahub` before using them during a review.
 Any checkout change, including an ignored file, still voids the review.
 The runner attempts to remove its private state even on failure or a void
 review. If removal fails, check the reported path before cleaning it up.

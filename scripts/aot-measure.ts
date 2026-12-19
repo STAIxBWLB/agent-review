@@ -18,7 +18,10 @@ import { join, resolve } from "node:path";
 const argv = process.argv.slice(2);
 const flag = (name: string, fallback: string) => {
   const at = argv.indexOf(name);
-  return at >= 0 && argv[at + 1] !== undefined ? argv[at + 1]! : fallback;
+  if (at < 0) return fallback;
+  const value = argv[at + 1];
+  if (value === undefined || value.startsWith("--")) throw new Error(`${name} needs a value`);
+  return value;
 };
 const RUNS = Number(flag("--runs", "15")), WARMUP = Number(flag("--warmup", "2"));
 if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
@@ -211,6 +214,12 @@ function highWaterMb(pid: number): number | undefined {
   } catch { return undefined; }
 }
 
+function peak(hwm: number | undefined, maxRss: bigint | number | undefined, variant: Variant): number {
+  const value = hwm ?? (maxRss === undefined ? undefined : maxRssMb(maxRss));
+  if (value === undefined || !(value > 0)) throw new Error(`no peak RSS reading for arev mcp (${variant})`);
+  return value;
+}
+
 // MCP over stdio: start, initialize, tools/list; then idle RSS; then calls. Responses are matched by id.
 interface McpRun { status: number | null; written: string[]; startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
 async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise<McpRun> {
@@ -274,7 +283,7 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   proc.stdin.end();
   const status = await proc.exited;
   await pump.catch(() => undefined);
-  return { status, written: changes(before, snapshot(fx)), startMs, idleRssMb, callMs, peakRssMb: hwm ?? maxRssMb(proc.resourceUsage()?.maxRSS ?? 0),
+  return { status, written: changes(before, snapshot(fx)), startMs, idleRssMb, callMs, peakRssMb: peak(hwm, proc.resourceUsage()?.maxRSS, variant),
     tools: JSON.stringify(listed.result.tools), results };
 }
 

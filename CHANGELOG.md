@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- GitHub Releases now include compiled `arev` executables and SHA-256 checksums for macOS arm64 and Linux x64. Use the npm package or asuite to register the console plugin. The compiled executable supports `arev setup console --undo` (#320).
 - `arev` now requires Bun 1.5.0 or later. Upgrade Bun before installing this version (#316).
 - `arev run` creates reviewer checkouts under `$AGENTHUB_HOME/review/<project-id>/retained/`. `arev checkouts remove --all` removes verified unchanged checkouts there. Discarding changes or unknown checkouts requires `--changed PATH`. Older temporary entries remain read-only. A failed read of the old location keeps the JSON list shape and exits 1. Projects with `retained` or `retention-receipts` in the origin path can use `arev packet` and `arev record` (#300).
 - `arev checkouts list` checks a signed receipt before reporting Git state. Older checkouts and unverified markers show `unknown` with no repository, head or age. Inspect the checkout before cleanup, as a whole directory can still be fabricated (#301).

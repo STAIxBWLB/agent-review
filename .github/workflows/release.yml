@@ -3,17 +3,22 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Manual runs only check and package. They never publish or upload.
+  workflow_dispatch:
 
 concurrency:
-  group: release
+  group: release-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -49,8 +54,66 @@ jobs:
       - run: bun run check
       - run: npm publish --access public
 
-  github-release:
+  build-executable:
     needs: publish
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.publish.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/aot-measure.ts --check
+      - name: Build and verify the native archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$(uname -s)-$(uname -m):$TARGET" in
+            Darwin-arm64:aarch64-apple-darwin|Linux-x86_64:x86_64-unknown-linux-gnu) ;;
+            *) echo "Runner does not match $TARGET" >&2; exit 1 ;;
+          esac
+          version=$(bun -p 'require("./package.json").version')
+          name="arev-v$version-$TARGET"
+          mkdir "$RUNNER_TEMP/assets" "$RUNNER_TEMP/compiled"
+          bun compile bin/arev.js --asset skills/arev-review --outfile "$RUNNER_TEMP/arev"
+          cd "$RUNNER_TEMP/assets"
+          COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" -C "$RUNNER_TEMP" arev
+          shasum -a 256 "$name.tar.gz" > "$name.sha256"
+          shasum -a 256 -c "$name.sha256"
+          entries=$(tar -tzf "$name.tar.gz")
+          test "$entries" = arev
+          tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP/compiled"
+          cd "$RUNNER_TEMP"
+          actual=$(./compiled/arev --version)
+          test "$actual" = "$version"
+          echo "$name.tar.gz contains arev $actual"
+          cat "assets/$name.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: arev-${{ matrix.target }}
+          path: ${{ runner.temp }}/assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  github-release:
+    needs: [publish, build-executable]
+    # Keep the release notes even when a native build fails after npm published.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -75,3 +138,23 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$notes"
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build-executable.result == 'success'
+        with:
+          pattern: arev-*
+          merge-multiple: true
+          path: assets
+      - name: Upload both verified archive and checksum pairs
+        if: needs.build-executable.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd assets
+          files=()
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+            name="arev-$GITHUB_REF_NAME-$target"
+            shasum -a 256 "$name.tar.gz" | diff - "$name.sha256"
+            files+=("$name.tar.gz" "$name.sha256")
+          done
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber

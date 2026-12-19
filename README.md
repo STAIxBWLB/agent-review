@@ -33,6 +33,20 @@ Keep `$HOME/.local/bin` on `PATH`. If the installer kept a standalone copy, back
 
 For a Suite-managed MCP entry, preview `asuite sync --tools arev --hosts codex` and review the changes before adding `--apply`. Use `arev setup` only for registrations you manage directly.
 
+### Compiled executables
+
+[GitHub Releases](https://github.com/STAIxBWLB/agent-review/releases) include
+`arev-v<version>-<target>.tar.gz` and its checksum file `arev-v<version>-<target>.sha256`
+for macOS arm64 (`aarch64-apple-darwin`) and Linux x64 (`x86_64-unknown-linux-gnu`).
+Each archive contains one executable named `arev`. For installation, see
+[Agent Suite](https://github.com/STAIxBWLB/agent-suite#install). The npm package
+remains available on all supported platforms.
+
+The compiled executable refuses `arev setup console` and `arev setup console --apply`
+because agent-console needs the plugin on disk. Run `arev setup console --apply`
+from the npm package or let asuite register the plugin. The compiled executable
+can still remove an existing registration with `arev setup console --undo`.
+
 ## Commands
 
 <!-- arev commands:start -->
@@ -575,7 +589,7 @@ owns the entry, run `asuite sync` to manage it.
 to the host configuration path. Run `arev setup <host> --undo` in the same
 configuration to revert what setup installed.
 
-Run `arev setup console` to preview registration of the review plugin.
+From the npm package, run `arev setup console` to preview registration of the review plugin.
 `arev setup console --apply` writes the hash-pinned manifest to
 `$AGENTHUB_HOME/console/plugins/arev.json` and saves an undo receipt under
 `$AGENTHUB_HOME/setup/`. Run `arev setup console --undo` to remove the
@@ -988,11 +1002,14 @@ publishing within two days. See [npm trusted publishing](https://docs.npmjs.com/
 - Confirm the publish job succeeded with
   `npm view "@staix/agent-review@${release_version}" version`.
   The job checks ancestry, version, tests and package contents before publishing via OIDC.
-- After npm publishes, the `github-release` job creates or updates the
-  [GitHub Release](https://github.com/STAIxBWLB/agent-review/releases)
-  using the matching changelog section. If it fails, rerun that job alone or
-  create the GitHub Release by hand with the notes from
-  `bun scripts/release-notes.ts "${release_version}"`.
+- After npm publishes, each native runner compares the compiled CLI and MCP
+  server with the npm entry using `bun scripts/aot-measure.ts --check`, then
+  checks the archive, checksum and extracted executable's version. A manual
+  run of the Release workflow performs these checks without publishing or uploading.
+- The `github-release` job creates or updates the release notes from the
+  matching changelog section even if a native build fails. It uploads both
+  archive and checksum pairs only when both builds pass. On failure, rerun
+  the failed jobs and their dependents without repeating npm publication.
 
 ## Development
 

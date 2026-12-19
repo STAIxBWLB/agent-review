@@ -3,7 +3,7 @@
 Measurement only. No change to `src/`, `bin/` or the package. The compiled executable was built in a temporary stage
 outside the package, moved out of its build tree, and deleted after the run. It was never committed or published.
 
-- Source: `f00e5a0` (main after #318, Bun pin 1.5.0). The measured tree is `6a5a29f`, which is that commit plus
+- Source: `f00e5a0` (main after #318, Bun pin 1.5.0). The measured tree is `1bb07b5`, which is that commit plus
   `scripts/aot-measure.ts`.
 - Bun 1.5.0 for both variants. JIT is `bun --no-env-file bin/arev.js`, the shebang's command. AOT is
   `bun compile bin/arev.js` with no extra flags.
@@ -53,56 +53,55 @@ Executable 64.2 MB, built in 0.4 s. 15 timed runs per op and variant after 2 war
 fixture repository. Each CLI call ran under a fresh probe process that reports the call's wall time, user+system CPU
 and peak RSS. MCP runs are cold starts over stdio.
 
-| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MB | AOT peak RSS MB | p50 wall change | >=25% lower |
+| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 36.7 / 50.2 | 10.8 / 13.4 | 38.1 | 8.4 | 34.5 | 18.7 | -71% | met |
-| `--help` | 37.2 / 49.8 | 10.4 / 13.7 | 40.3 | 8.4 | 35.0 | 18.8 | -72% | not gated |
-| `rules src/a.ts` | 101.6 / 142.1 | 69.3 / 85.8 | 89.5 | 54.6 | 36.8 | 21.2 | -32% | met |
-| `status` | 36.1 / 48.1 | 10.7 / 13.2 | 38.4 | 8.5 | 33.8 | 18.6 | -70% | met |
+| `--version` | 38.4 / 42.8 | 10.1 / 21.4 | 39.7 | 8.3 | 35.4 | 18.7 | -74% | met |
+| `--help` | 42.3 / 62.3 | 11.2 / 12.4 | 45.9 | 9.0 | 35.5 | 18.8 | -74% | not gated |
+| `rules src/a.ts` | 110.2 / 153.3 | 79.7 / 94.8 | 97.3 | 63.2 | 37.3 | 21.2 | -28% | met |
+| `status` | 38.0 / 56.7 | 11.0 / 46.6 | 40.4 | 8.7 | 35.0 | 18.6 | -71% | met |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 38.0 / 47.0 | 9.4 / 14.8 |
-| idle RSS MB (300 ms after `tools/list`) | 37.1 / 38.1 | 20.4 / 20.5 |
-| one call (`arev_rules src/a.ts`) ms | 62.4 / 93.0 | 66.4 / 72.5 |
-| peak RSS MB over the session | 38.7 / 39.6 | 22.8 / 22.8 |
+| start to `tools/list` ms | 44.7 / 107.3 | 10.4 / 13.2 |
+| idle RSS MiB (300 ms after `tools/list`) | 37.6 / 38.5 | 20.4 / 20.5 |
+| one call (`arev_rules src/a.ts`) ms | 75.2 / 115.7 | 69.8 / 100.1 |
+| peak RSS MiB over the session | 39.1 / 40.0 | 22.8 / 22.9 |
 
-MCP start to `tools/list` p50 change -75%: met.
+MCP start to `tools/list` p50 change -77%: met.
 
-`rules` is the noisiest op here. An earlier full run of the same source with the previous script revision gave -24%
-(110.9 to 84.5 ms), which does not meet the threshold. This run gives -32%. Both are reported, and the gate row uses this run.
+`rules` is the noisiest op here. Across three full runs it gave -24% (not met), -32% and -28% (this run). The gate row uses this run.
 
 ### Linux x64 (224 CPUs, kernel 6.8, remote container)
 
 Executable 81.2 MB, built in 0.6 s. The method is the same as on macOS. The commit was passed with
-`AREV_MEASURE_COMMIT` (`6a5a29f`), because the mirror has no `.git`. Peak RSS for a live MCP session is `VmHWM`.
+`AREV_MEASURE_COMMIT` (`1bb07b5`), because the mirror has no `.git`. Peak RSS for a live MCP session is `VmHWM`.
 
-| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MB | AOT peak RSS MB | p50 wall change | >=25% lower |
+| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 24.1 / 25.2 | 6.5 / 8.2 | 28.9 | 6.2 | 21.0 | 22.8 | -73% | met |
-| `--help` | 24.0 / 25.7 | 6.3 / 7.3 | 28.7 | 5.8 | 21.0 | 22.8 | -74% | not gated |
-| `rules src/a.ts` | 40.2 / 42.6 | 20.2 / 22.5 | 47.0 | 20.9 | 24.5 | 24.5 | -50% | met |
-| `status` | 23.6 / 24.5 | 6.1 / 7.0 | 28.3 | 5.7 | 21.0 | 22.8 | -74% | met |
+| `--version` | 23.4 / 24.1 | 5.5 / 6.2 | 27.6 | 5.2 | 21.0 | 22.8 | -77% | met |
+| `--help` | 24.4 / 25.7 | 6.7 / 8.5 | 29.6 | 6.4 | 21.0 | 22.8 | -73% | not gated |
+| `rules src/a.ts` | 41.7 / 49.4 | 21.9 / 22.3 | 48.2 | 22.4 | 22.8 | 24.5 | -47% | met |
+| `status` | 23.7 / 25.2 | 6.1 / 7.7 | 28.6 | 5.9 | 21.0 | 22.8 | -74% | met |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 32.0 / 33.7 | 7.0 / 8.3 |
-| idle RSS MB (300 ms after `tools/list`) | 30.6 / 30.9 | 26.4 / 26.5 |
-| one call (`arev_rules src/a.ts`) ms | 16.9 / 18.5 | 14.4 / 16.3 |
-| peak RSS MB over the session | 32.3 / 32.5 | 28.7 / 28.8 |
+| start to `tools/list` ms | 31.1 / 32.8 | 6.9 / 8.0 |
+| idle RSS MiB (300 ms after `tools/list`) | 30.6 / 30.9 | 26.3 / 26.5 |
+| one call (`arev_rules src/a.ts`) ms | 16.6 / 18.5 | 13.7 / 15.1 |
+| peak RSS MiB over the session | 32.3 / 32.5 | 28.7 / 28.8 |
 
 MCP start to `tools/list` p50 change -78%: met.
 
 ## Equivalence (AC4)
 
 Each call compares exit status, stdout with paths, times and uuids masked, and the files written under the fixture,
-with Bun's own transpiler cache excluded. That covers every equivalence call, every timed CLI call (snapshotted outside the timed span), and every MCP session (exit status and files written), and the JIT and AOT references are cross-checked. On macOS arm64 and on Linux x64, the results are identical:
+with Bun's own transpiler cache excluded. That covers every equivalence call, every timed CLI call (snapshotted outside the timed span), and every MCP session (exit status, files written and its whole masked stdout, including the `initialize` response and any line without a request id). Each timed MCP session is compared with its own variant's first session and with the other variant's session in the same round. A timed sample counts only when the CLI call exits 0, or when the MCP `initialize`, `tools/list` and `arev_rules` answers carry no error, so failure handling is never timed as work. RSS is reported in MiB (2^20 bytes); the executable size is in MB (10^6 bytes). On macOS arm64 and on Linux x64, the results are identical:
 
 - Same: `--version`, `--help`, `manifest --json`, `rules src/a.ts`, `rules check src/a.ts`, `status`,
   `packet --commit HEAD --json`, `show`, `gate`, `checkouts list --json`, `host --pr 7 ... --json`,
   `run --pr 7 --host codex ...`, `show --pr 7`, `gate --pr 7 --json`, `export --to markdown --pr 7`,
   `setup codex` (preview).
-- Same over MCP: the tool list, and one result each for `arev_rules`, `arev_packet`, `arev_show`, `arev_gate`,
+- Same over MCP: the whole masked stdout of the family session (`initialize`, `tools/list` and every call), the tool list, and one result each for `arev_rules`, `arev_packet`, `arev_show`, `arev_gate`,
   `arev_record` (refusal) and `arev_resolve` (refusal).
 - Every timed call matched its variant's first run and the other variant.
 - Different: `setup codex --apply` and `setup console --apply` (exit 0 vs 1), and the `setup console` preview
@@ -114,7 +113,7 @@ Proposed threshold: p50 wall at least 25% lower.
 
 | op | macOS arm64 | Linux x64 |
 |---|---|---|
-| `--version` | met (-71%) | met (-73%) |
-| `rules src/a.ts` | met (-32%; -24%, not met, in the earlier run) | met (-50%) |
-| `status` | met (-70%) | met (-74%) |
-| MCP start to `tools/list` | met (-75%) | met (-78%) |
+| `--version` | met (-74%) | met (-77%) |
+| `rules src/a.ts` | met (-28%; earlier runs -24%, not met, and -32%) | met (-47%) |
+| `status` | met (-71%) | met (-74%) |
+| MCP start to `tools/list` | met (-77%) | met (-78%) |

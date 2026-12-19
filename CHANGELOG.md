@@ -26,6 +26,11 @@ Upgrade Bun to 1.5.0 or later first, then use `asuite update arev` or
 `bun add -g @staix/agent-review@0.35.0`. `CORE_CONTRACT` is 4.0.0: agent-hub
 0.67.0 or later accepts it, and older agent-hub releases refuse it, so upgrade
 agent-hub first. Ledgers written by 0.34.0 or earlier replay unchanged.
+A host that records or imports approvals through the core `recordReview`
+directly must, before recording an approval, settle every blocking finding
+still open on the PR as `fixed` or `false_positive` with evidence (an approval
+that omits one is now refused), and attach evidence to each carried blocker it
+maps to `fixed`. Otherwise report the finding open under `changes_requested`.
 
 ## 0.34.0
 

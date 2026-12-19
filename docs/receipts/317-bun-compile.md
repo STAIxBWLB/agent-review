@@ -69,20 +69,31 @@ and peak RSS. MCP runs are cold starts over stdio.
 
 MCP start to `tools/list` p50 change -75%: met.
 
-### Linux x64
+### Linux x64 (224 CPUs, kernel 6.8, remote container)
 
-**Not measured for this receipt.** The remote Linux container deferred with exit 75 twice: once immediately, and
-once after one bounded `--wait 15m`. Each time the host was at its run limit. The script needs a single rerun there,
-using the same command with `AREV_MEASURE_COMMIT` set, because the mirror has no `.git`.
+Executable 81.2 MB, built in 0.6 s. The method is the same as on macOS. The commit was passed with
+`AREV_MEASURE_COMMIT` (`77a2616`), because the mirror has no `.git`. Peak RSS for a live MCP session is `VmHWM`.
 
-A trial at `d2a6012` (Bun 1.5.0, 2 runs after 1 warm-up) is not a receipt. It pointed the same way: p50 wall
-`--version` 23.2 to 5.3 ms, `rules` 39.2 to 18.6 ms, `status` 23.4 to 5.5 ms, MCP start to `tools/list` 31.9 to
-6.9 ms. The executable was 81.2 MB.
+| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MB | AOT peak RSS MB | p50 wall change | >=25% lower |
+|---|---|---|---|---|---|---|---|---|
+| `--version` | 23.9 / 25.8 | 6.5 / 7.6 | 28.6 | 6.1 | 21.0 | 22.8 | -73% | met |
+| `--help` | 24.3 / 26.5 | 6.4 / 7.3 | 29.1 | 6.1 | 21.0 | 22.8 | -74% | not gated |
+| `rules src/a.ts` | 41.0 / 42.3 | 20.2 / 22.7 | 47.7 | 21.4 | 24.5 | 24.5 | -51% | met |
+| `status` | 24.0 / 24.5 | 5.6 / 7.0 | 28.6 | 5.3 | 21.0 | 22.8 | -77% | met |
+
+| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
+|---|---|---|
+| start to `tools/list` ms | 32.2 / 33.4 | 7.5 / 8.2 |
+| idle RSS MB (300 ms after `tools/list`) | 30.6 / 30.8 | 26.4 / 26.6 |
+| one call (`arev_rules src/a.ts`) ms | 17.3 / 18.4 | 14.3 / 15.1 |
+| peak RSS MB over the session | 32.3 / 32.5 | 28.7 / 28.8 |
+
+MCP start to `tools/list` p50 change -77%: met.
 
 ## Equivalence (AC4)
 
 Each call compares exit status, stdout with paths, times and uuids masked, and the files written under the fixture,
-with Bun's own transpiler cache excluded. On macOS arm64, and in the Linux trial:
+with Bun's own transpiler cache excluded. On macOS arm64 and on Linux x64, the results are identical:
 
 - Same: `--version`, `--help`, `manifest --json`, `rules src/a.ts`, `rules check src/a.ts`, `status`,
   `packet --commit HEAD --json`, `show`, `gate`, `checkouts list --json`, `host --pr 7 ... --json`,
@@ -100,7 +111,7 @@ Proposed threshold: p50 wall at least 25% lower.
 
 | op | macOS arm64 | Linux x64 |
 |---|---|---|
-| `--version` | met (-72%) | not measured |
-| `rules src/a.ts` | not met (-24%) | not measured |
-| `status` | met (-71%) | not measured |
-| MCP start to `tools/list` | met (-75%) | not measured |
+| `--version` | met (-72%) | met (-73%) |
+| `rules src/a.ts` | not met (-24%) | met (-51%) |
+| `status` | met (-71%) | met (-77%) |
+| MCP start to `tools/list` | met (-75%) | met (-77%) |

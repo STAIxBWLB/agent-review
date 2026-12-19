@@ -138,7 +138,7 @@ writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer,
   return { root, repo, bin, env, base, head };
 }
 
-// Masking: the fixture root, the stage, both entry paths, times, uuids and durations differ per variant or per run.
+// Masking covers paths and times only: the fixture root, the stage, both entry paths, temp names, timestamps, durations.
 function mask(text: string, fx: Fixture): string {
   return text
     .split(fx.root).join("<FX>")
@@ -146,7 +146,6 @@ function mask(text: string, fx: Fixture): string {
     .split(ROOT).join("<ROOT>")
     .split(BUN).join("<BUN>")
     .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, "<TIME>")
-    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<UUID>")
     .replace(/arev-[a-z-]+-[A-Za-z0-9]{6}/g, "<TMPNAME>")
     .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>");
 }
@@ -230,11 +229,12 @@ function peak(hwm: number | undefined, maxRss: bigint | number | undefined, vari
 }
 
 // MCP over stdio: start, initialize, tools/list; then idle RSS; then calls. Responses are matched by id.
-interface McpRun { status: number | null; written: string[]; transcript: string; startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
+interface McpRun { status: number | null; written: string[]; transcript: string; stderr: string; startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
 async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise<McpRun> {
   const before = snapshot(fx);
   const start = performance.now();
-  const proc = spawn([...command(variant), "mcp"], { cwd: fx.repo, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const proc = spawn([...command(variant), "mcp"], { cwd: fx.repo, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const stderrText = new Response(proc.stderr).text();
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -306,7 +306,7 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   })]).finally(() => clearTimeout(exitTimer));
   await pump.catch(() => undefined);
   if (status !== 0) throw new Error(`arev mcp (${variant}) exited ${status}`);
-  return { status, written: changes(before, snapshot(fx)), transcript: transcript.join("\n"), startMs, idleRssMb, callMs, peakRssMb: peak(hwm, proc.resourceUsage()?.maxRSS, variant),
+  return { status, written: changes(before, snapshot(fx)), transcript: transcript.join("\n"), stderr: mask(await stderrText, fx), startMs, idleRssMb, callMs, peakRssMb: peak(hwm, proc.resourceUsage()?.maxRSS, variant),
     tools: JSON.stringify(listed.result.tools), results };
   } finally {
     // Every path, a failed one included, reaps the child.
@@ -338,6 +338,7 @@ for (const args of equivalenceCalls) {
   const parts: string[] = [];
   if (jit.status !== aot.status) parts.push(`exit ${jit.status} vs ${aot.status}`);
   if (jit.stdout !== aot.stdout) parts.push("stdout differs");
+  if (jit.stderr !== aot.stderr) parts.push("stderr differs");
   if (JSON.stringify(jit.written) !== JSON.stringify(aot.written)) parts.push(`files written differ: ${[...new Set([...jit.written, ...aot.written])]
     .filter(item => !(jit.written.includes(item) && aot.written.includes(item))).slice(0, 3).join(", ")}`);
   equivalence.push({ call: args.join(" "), same: parts.length === 0, ...(parts.length ? { detail: parts.join("; ") } : {}), jit, aot });
@@ -357,7 +358,7 @@ for (const [op, args] of Object.entries(OPS)) {
     for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
       // Files are snapshotted outside the timed span: the probe times only the call itself.
       const { sample, obs } = runCli(fixtures[variant], variant, args, true);
-      const key = `${obs.status}\n${obs.stdout}\n${obs.written.join("\n")}`;
+      const key = `${obs.status}\n${obs.stdout}\n${obs.stderr}\n${obs.written.join("\n")}`;
       reference[variant] ??= key;
       if (reference[variant] !== key) timedMismatch.push(`${op} ${variant} run ${index} drifted`);
       // Only a successful call is timed work; a shared failure would otherwise pass as equivalent.
@@ -371,7 +372,7 @@ for (const [op, args] of Object.entries(OPS)) {
 // with its own variant's first timed session (drift), and per round with the other variant's session (JIT vs AOT).
 const mcp: Record<Variant, McpRun[]> = { jit: [], aot: [] };
 const mcpReference: Partial<Record<Variant, McpRun>> = {};
-const sessionKey = (run: McpRun) => `${run.status}\n${run.transcript}\n${run.written.join("\n")}`;
+const sessionKey = (run: McpRun) => `${run.status}\n${run.transcript}\n${run.stderr}\n${run.written.join("\n")}`;
 for (let index = 0; index < WARMUP + RUNS; index++) {
   const round: Partial<Record<Variant, McpRun>> = {};
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
@@ -421,9 +422,9 @@ lines.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|-
   mcpRow("start to `tools/list` ms", r => r.startMs), mcpRow("idle RSS MiB (300 ms after `tools/list`)", r => r.idleRssMb),
   mcpRow("one call (`arev_rules src/a.ts`) ms", r => r.callMs), mcpRow("peak RSS MiB over the session", r => r.peakRssMb),
   "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"] ? "met" : "not met"}.`);
-lines.push("", "Equivalence (exit status, masked stdout, files written):", "");
+lines.push("", "Equivalence (exit status, masked stdout and stderr, files written):", "");
 for (const row of equivalence) lines.push(`- \`arev ${row.call}\`: ${row.same ? "same" : `DIFFERS (${row.detail})`} (exit ${row.jit.status})`);
-lines.push(`- MCP family session, whole masked stdout (initialize, tools/list, every call): ${familySame ? "same" : "DIFFERS"}`);
+lines.push(`- MCP family session, whole masked stdout and stderr (initialize, tools/list, every call): ${familySame ? "same" : "DIFFERS"}`);
 lines.push(`- MCP session exit status: ${mcpEquivalence.jit.status === mcpEquivalence.aot.status ? "same" : "DIFFERS"} (${mcpEquivalence.jit.status})`);
 lines.push(`- MCP session files written: ${JSON.stringify(mcpEquivalence.jit.written) === JSON.stringify(mcpEquivalence.aot.written) ? "same" : "DIFFERS"}`);
 lines.push(`- MCP tool list: ${mcpEquivalence.jit.tools === mcpEquivalence.aot.tools ? "same" : "DIFFERS"}`);

@@ -331,7 +331,15 @@ function consoleDirectory(path: string, secure = false): void {
   }
 }
 
+function compiledBuild(): boolean {
+  return import.meta.dir.startsWith("/$bunfs/");
+}
+
 function setupConsole(mode: "preview" | "apply" | "undo"): number {
+  if (mode !== "undo" && compiledBuild()) {
+    throw new Refusal("the compiled executable cannot register the console plugin because agent-console needs the plugin on disk",
+      "run arev setup console --apply from the npm package or let asuite register the plugin");
+  }
   const home = reviewHome();
   const consoleDir = join(home, "console"), plugins = join(consoleDir, "plugins");
   const manifest = join(plugins, "arev.json"), receipt = receiptPath("console", manifest);

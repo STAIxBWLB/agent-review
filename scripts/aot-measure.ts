@@ -21,6 +21,9 @@ const flag = (name: string, fallback: string) => {
   return at >= 0 && argv[at + 1] !== undefined ? argv[at + 1]! : fallback;
 };
 const RUNS = Number(flag("--runs", "15")), WARMUP = Number(flag("--warmup", "2"));
+if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
+  throw new Error("--runs takes a positive integer and --warmup a non-negative integer");
+}
 const OUT = argv.includes("--out") ? resolve(flag("--out", "")) : undefined;
 const KEEP = argv.includes("--keep-stage");
 const ROOT = resolve(import.meta.dir, "..");
@@ -31,6 +34,11 @@ const FIXED_DATE = "2026-01-01T00:00:00Z";
 type Variant = "jit" | "aot";
 const VARIANTS: readonly Variant[] = ["jit", "aot"];
 const stage = mkdtempSync(join(tmpdir(), "arev-aot-stage-"));
+// The stage holds the executable and fixtures: removed on every exit, a failed one included, unless --keep-stage.
+process.on("exit", () => {
+  if (KEEP) console.error(`stage kept at ${stage}`);
+  else rmSync(stage, { recursive: true, force: true });
+});
 
 function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>) {
   const result = spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe" });
@@ -204,14 +212,15 @@ function highWaterMb(pid: number): number | undefined {
 }
 
 // MCP over stdio: start, initialize, tools/list; then idle RSS; then calls. Responses are matched by id.
-interface McpRun { startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
+interface McpRun { status: number | null; written: string[]; startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
 async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise<McpRun> {
+  const before = snapshot(fx);
   const start = performance.now();
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.repo, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  const waiters = new Map<number, (value: unknown) => void>();
+  const waiters = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   const pump = (async () => {
     for (;;) {
       const { value, done } = await reader.read();
@@ -222,22 +231,30 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
         const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
         if (!line.trim()) continue;
         const message = JSON.parse(line) as { id?: number };
-        if (typeof message.id === "number") waiters.get(message.id)?.(message);
+        if (typeof message.id === "number") waiters.get(message.id)?.resolve(message);
       }
     }
-  })();
+  })().finally(() => {
+    for (const waiter of waiters.values()) waiter.reject(new Error(`arev mcp (${variant}) closed stdout with a request pending`));
+  });
   const send = (message: object) => { proc.stdin.write(JSON.stringify(message) + "\n"); proc.stdin.flush(); };
   const request = (id: number, method: string, params: object) => {
-    const answer = new Promise<unknown>(done => waiters.set(id, done));
+    const answer = new Promise<unknown>((resolve, reject) => waiters.set(id, { resolve, reject }));
     send({ jsonrpc: "2.0", id, method, params });
-    return answer;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { proc.kill(); reject(new Error(`arev mcp (${variant}) gave no answer to ${method} in 30 s`)); }, 30_000);
+    });
+    return Promise.race([answer, deadline]).finally(() => clearTimeout(timer));
   };
   await request(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "aot-measure", version: "1" } });
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   const listed = await request(2, "tools/list", {}) as { result: { tools: { name: string }[] } };
   const startMs = performance.now() - start;
   await Bun.sleep(300);
-  const idleRssMb = Number(sh(["ps", "-o", "rss=", "-p", String(proc.pid)], fx.repo).stdout.trim()) / 1024;
+  const ps = sh(["ps", "-o", "rss=", "-p", String(proc.pid)], fx.repo);
+  if (ps.status !== 0 || !/^\d+$/.test(ps.stdout.trim())) throw new Error(`ps gave no RSS for arev mcp (${variant})`);
+  const idleRssMb = Number(ps.stdout.trim()) / 1024;
   const callStart = performance.now();
   const rules = await request(3, "tools/call", { name: "arev_rules", arguments: { paths: ["src/a.ts"] } });
   const callMs = performance.now() - callStart;
@@ -255,9 +272,9 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   }
   const hwm = highWaterMb(proc.pid);
   proc.stdin.end();
-  await proc.exited;
-  await pump;
-  return { startMs, idleRssMb, callMs, peakRssMb: hwm ?? maxRssMb(proc.resourceUsage()?.maxRSS ?? 0),
+  const status = await proc.exited;
+  await pump.catch(() => undefined);
+  return { status, written: changes(before, snapshot(fx)), startMs, idleRssMb, callMs, peakRssMb: hwm ?? maxRssMb(proc.resourceUsage()?.maxRSS ?? 0),
     tools: JSON.stringify(listed.result.tools), results };
 }
 
@@ -302,8 +319,9 @@ for (const [op, args] of Object.entries(OPS)) {
   const reference: Partial<Record<Variant, string>> = {};
   for (let index = 0; index < WARMUP + RUNS; index++) {
     for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
-      const { sample, obs } = runCli(fixtures[variant], variant, args);
-      const key = `${obs.status}\n${obs.stdout}`;
+      // Files are snapshotted outside the timed span: the probe times only the call itself.
+      const { sample, obs } = runCli(fixtures[variant], variant, args, true);
+      const key = `${obs.status}\n${obs.stdout}\n${obs.written.join("\n")}`;
       reference[variant] ??= key;
       if (reference[variant] !== key) timedMismatch.push(`${op} ${variant} run ${index} drifted`);
       if (index >= WARMUP) samples[op]![variant].push(sample);
@@ -315,10 +333,20 @@ const mcp: Record<Variant, McpRun[]> = { jit: [], aot: [] };
 for (let index = 0; index < WARMUP + RUNS; index++) {
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
     const run = await runMcp(fixtures[variant], variant, false);
-    if (run.tools !== mcpEquivalence[variant].tools || run.results.arev_rules !== mcpEquivalence[variant].results.arev_rules) {
+    const reference = mcpEquivalence[variant];
+    if (run.status !== reference.status || run.tools !== reference.tools || run.results.arev_rules !== reference.results.arev_rules
+      || run.written.length !== 0) {
       timedMismatch.push(`mcp ${variant} run ${index} drifted`);
     }
     if (index >= WARMUP) mcp[variant].push(run);
+  }
+}
+
+// The two variants' references must also agree, or a consistent difference would pass as "matched".
+{
+  const [j, a] = [mcpEquivalence.jit, mcpEquivalence.aot];
+  if (j.status !== a.status || j.tools !== a.tools || j.results.arev_rules !== a.results.arev_rules) {
+    timedMismatch.push("mcp: jit and aot differ");
   }
 }
 
@@ -357,6 +385,8 @@ lines.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|-
   "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"] ? "met" : "not met"}.`);
 lines.push("", "Equivalence (exit status, masked stdout, files written):", "");
 for (const row of equivalence) lines.push(`- \`arev ${row.call}\`: ${row.same ? "same" : `DIFFERS (${row.detail})`} (exit ${row.jit.status})`);
+lines.push(`- MCP session exit status: ${mcpEquivalence.jit.status === mcpEquivalence.aot.status ? "same" : "DIFFERS"} (${mcpEquivalence.jit.status})`);
+lines.push(`- MCP session files written: ${JSON.stringify(mcpEquivalence.jit.written) === JSON.stringify(mcpEquivalence.aot.written) ? "same" : "DIFFERS"}`);
 lines.push(`- MCP tool list: ${mcpEquivalence.jit.tools === mcpEquivalence.aot.tools ? "same" : "DIFFERS"}`);
 for (const name of Object.keys(mcpEquivalence.jit.results)) {
   lines.push(`- MCP \`${name}\` result: ${mcpEquivalence.jit.results[name] === mcpEquivalence.aot.results[name] ? "same" : "DIFFERS"}`);
@@ -371,7 +401,5 @@ if (OUT) {
     build: (build.stdout + build.stderr).split(ROOT).join("<ROOT>").split(stage).join("<STAGE>"),
     samples, mcp, equivalence, mcpEquivalence, timedMismatch, gate }, null, 2));
 }
-if (KEEP) console.error(`stage kept at ${stage}`);
-else rmSync(stage, { recursive: true, force: true });
 if (existsSync(join(ROOT, "arev"))) throw new Error("a compiled executable appeared in the package root");
 

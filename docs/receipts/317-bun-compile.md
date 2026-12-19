@@ -41,9 +41,9 @@ Nothing blocks compilation.
 | item | outcome |
 |---|---|
 | `arev setup <host> --apply` reads `skills/arev-review` next to the package | fails without a flag (exit 1, "the arev-review skill is missing from this install"). **Works with `--asset skills/arev-review`**: config and `SKILL.md` were installed into the fixture home. |
-| `arev setup console` registers `src/ui/plugin.ts` (`src/setup.ts:385`, `import.meta.dir`); the plugin reads `panel.js` through `import.meta.url` (`src/ui/plugin.ts:306`) | **needs a code change.** Without a flag, `--apply` exits 1 because `/$bunfs/root/src/ui/plugin.ts` does not resolve. With `--asset src/ui` it exits 0, but it registers `/$bunfs/root/src/ui/plugin.ts`, a path that exists only inside the executable, so agent-console cannot import it. The change, described but not made: register the plugin from an on-disk install, such as the npm package next to the executable, or refuse `setup console` from the compiled executable. `panel.js` is read only by the plugin when the console loads it from disk, so it stays correct when the plugin is on disk. The preview (`setup console` without `--apply`) differs only in the receipt file name, which hashes the module path. |
+| `arev setup console` registers `src/ui/plugin.ts` (`src/setup.ts:385`, `import.meta.dir`); the plugin reads `panel.js` through `import.meta.url` (`src/ui/plugin.ts:306`) | **needs a code change.** Without a flag, `--apply` exits 1 because `/$bunfs/root/src/ui/plugin.ts` does not resolve. With `--asset src/ui` it exits 0, but it registers `/$bunfs/root/src/ui/plugin.ts`, a path that exists only inside the executable, so agent-console cannot import it. The change, described but not made: register the plugin from an on-disk install, such as the npm package next to the executable, or refuse `setup console` from the compiled executable. `panel.js` is read only by the plugin when the console loads it from disk, so it stays correct when the plugin is on disk. The preview (`setup console` without `--apply`) differs only in the receipt file name. That is a fixture artifact, not an AOT difference: `receiptPath` (`src/setup.ts:117`) hashes the absolute manifest path, which is under each variant's own fixture home, and the preview returns before it resolves the plugin module. |
 | Commands that run `git` (`rules`, `packet`, `show`, `gate`, `checkouts`, `export`) | works unchanged |
-| Commands that start a reviewer host or call `gh` (`host --pr 7`, `run --pr 7 --host codex`, which records an approved review) | works unchanged. The reviewer finds `arev` through PATH, so the compiled executable serves its MCP. |
+| Commands that start a reviewer host or call `gh` (`host --pr 7`, `run --pr 7 --host codex`, which records an approved review) | works unchanged as far as this fixture reaches. The fake `codex` writes `report.json` itself and never calls the `arev` MCP server it is configured with, so this row does not show that the compiled executable serves a reviewer's MCP. The MCP path is covered separately by the stdio sessions below (tool list plus one call per tool family), not through `arev run`. |
 
 ## T3: timings (AC3)
 
@@ -103,7 +103,7 @@ with Bun's own transpiler cache excluded. On macOS arm64 and on Linux x64, the r
   `arev_record` (refusal) and `arev_resolve` (refusal).
 - Every timed call matched its variant's first run and the other variant.
 - Different: `setup codex --apply` and `setup console --apply` (exit 0 vs 1), and the `setup console` preview
-  (receipt name). The causes are in T2. None of these calls is in the timed set.
+  (receipt name, a fixture artifact). The causes are in T2. None of these calls is in the timed set.
 
 ## Gate (AC5)
 

@@ -33,10 +33,16 @@ Ledgers written by 0.34.0 or earlier replay unchanged. A host that records or
 imports approvals through the core `recordReview` directly must, before
 recording an approval, settle each blocking finding that still binds it as
 `fixed` or `false_positive` with evidence, or report that finding open under
-`changes_requested`. A finding binds the approval when it is a blocking finding
-of the same PR, not `pre_existing`, and not settled by a thread-wide
-`arev resolve`. An approval that omits one is refused, and each carried blocker
-mapped to `fixed` needs evidence.
+`changes_requested`. The binding findings are the blocking findings still open
+after replaying the PR's ledger for the incoming approval; `pre_existing`
+findings and resolutions recorded against a single review do not count. An
+approval that omits one is refused, and each carried blocker mapped to `fixed`
+needs evidence.
+
+The release workflow publishes to npm first and attaches the compiled
+executables to the GitHub release afterwards. To install the compiled build,
+wait until both the archive and the `.sha256` file for your target are listed
+on the release.
 
 ## 0.34.0
 

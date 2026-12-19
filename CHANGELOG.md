@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- With `ahub` 0.67.0 or later, `arev run` keeps reviewer audit files outside the checkout even in nested hub projects and Git repositories (#299).
 
 ## 0.35.0
 

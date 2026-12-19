@@ -3337,22 +3337,20 @@ test("a cleanup failure after a recorded Kimi review keeps the record and names 
   }
 });
 
-test("an approval and a request for changes are both completed calls, and the next run picks the same host (#241 AC3)", () => {
-  for (const mode of ["json", "blocking"] as const) {
-    const { cli, dir, home, out, starts } = reviewer(mode);
-    const first = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
-    expect(first.status, first.stderr).toBe(0);
-    expect(causeOf(first.stderr)).toBeUndefined();
-    // A later gate refusal (the blocking finding) is about the head, not the host: the next run still picks it.
-    expect(cli("gate", "--pr", "7").status).toBe(mode === "json" ? 0 : 1);
-    rmSync(out, { recursive: true, force: true });
-    const again = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out, "--again");
-    expect(again.status, again.stderr).toBe(0);
-    const records = readLedger(dir, { home }).flatMap(event => event.type === "record" ? [event.record] : []);
-    expect(records.map(record => record.reviewer.id)).toEqual(["codex", "codex"]);
-    expect(records[0]!.verdict).toBe(mode === "json" ? "approved" : "changes_requested");
-    expect(starts()).toBe(2);
-  }
+test.each(["json", "blocking"] as const)("#241 AC3: %s completes and the next run picks the same host", mode => {
+  const { cli, dir, home, out, starts } = reviewer(mode);
+  const first = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+  expect(first.status, first.stderr).toBe(0);
+  expect(causeOf(first.stderr)).toBeUndefined();
+  // A later gate refusal (the blocking finding) is about the head, not the host: the next run still picks it.
+  expect(cli("gate", "--pr", "7").status).toBe(mode === "json" ? 0 : 1);
+  rmSync(out, { recursive: true, force: true });
+  const again = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out, "--again");
+  expect(again.status, again.stderr).toBe(0);
+  const records = readLedger(dir, { home }).flatMap(event => event.type === "record" ? [event.record] : []);
+  expect(records.map(record => record.reviewer.id)).toEqual(["codex", "codex"]);
+  expect(records[0]!.verdict).toBe(mode === "json" ? "approved" : "changes_requested");
+  expect(starts()).toBe(2);
 });
 
 test("an explicit host that is missing is refused without starting another reviewer (#241 AC5)", () => {
@@ -3573,23 +3571,21 @@ test("a missing executable and a preflight refusal stay outside the started deno
   expect(starts()).toBe(1);
 });
 
-test("approval and changes requested both complete, repeated identical attempts stay distinct, and a later gate changes nothing (#242 AC2)", () => {
-  for (const mode of ["json", "blocking"] as const) {
-    const { cli, out, sandbox } = reviewer(mode);
-    const directory = privateDir(sandbox);
-    for (const again of [[], ["--again"]]) {
-      rmSync(out, { recursive: true, force: true });
-      const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory, ...again);
-      expect(result.status, result.stderr).toBe(0);
-    }
-    const snapshot = readdirSync(directory).sort().map(name => readFileSync(join(directory, name), "utf8"));
-    expect(cli("gate", "--pr", "7").status).toBe(mode === "json" ? 0 : 1);
-    expect(readdirSync(directory).sort().map(name => readFileSync(join(directory, name), "utf8"))).toEqual(snapshot);
-    const results = resultOf(directory);
-    expect(results.map(item => item.outcome)).toEqual(["recorded", "recorded"]);
-    expect(new Set(results.map(item => item.attempt)).size).toBe(2);
-    expect(countAttempts(diagnostics(directory))).toMatchObject({ attempts: 2, started: 2, completed: 2 });
+test.each(["json", "blocking"] as const)("#242 AC2: %s attempts complete with distinct IDs and a later gate leaves them unchanged", mode => {
+  const { cli, out, sandbox } = reviewer(mode);
+  const directory = privateDir(sandbox);
+  for (const again of [[], ["--again"]]) {
+    rmSync(out, { recursive: true, force: true });
+    const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out, "--diagnostic", directory, ...again);
+    expect(result.status, result.stderr).toBe(0);
   }
+  const snapshot = readdirSync(directory).sort().map(name => readFileSync(join(directory, name), "utf8"));
+  expect(cli("gate", "--pr", "7").status).toBe(mode === "json" ? 0 : 1);
+  expect(readdirSync(directory).sort().map(name => readFileSync(join(directory, name), "utf8"))).toEqual(snapshot);
+  const results = resultOf(directory);
+  expect(results.map(item => item.outcome)).toEqual(["recorded", "recorded"]);
+  expect(new Set(results.map(item => item.attempt)).size).toBe(2);
+  expect(countAttempts(diagnostics(directory))).toMatchObject({ attempts: 2, started: 2, completed: 2 });
 });
 
 test("diagnostic bytes hold no path, repository, prompt, output or secret (#242 AC3)", () => {

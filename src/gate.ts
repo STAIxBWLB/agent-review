@@ -82,10 +82,9 @@ const shownHead = (value: string): string =>
  * metadata read or a status write that has not answered in fifteen seconds is a network that is not going to, and the
  * gate is meant to be runnable in a hook.
  *
- * The bound is a hard return because both calls pass `killSignal: "SIGKILL"`: `spawnSync`'s default signal is SIGTERM,
- * and a child that ignores it keeps the call inside `spawnSync` until that child exits on its own (measured on Bun
- * 1.4.4: a 500 ms bound returned after 2013 ms, with `status: 0` and the timeout in `error`). With SIGKILL the same
- * probe returns at 502 ms with `status: null`, `signal: "SIGKILL"` and `error.code: "ETIMEDOUT"`.
+ * Both calls use SIGKILL to enforce the deadline. On Bun 1.5.0 (macOS), a two-second sleep ignoring SIGTERM
+ * with a 500 ms spawnSync timeout returned after 2012 ms with status 0. SIGKILL returned after 503 ms with
+ * null status and signal SIGKILL. Both calls reported ETIMEDOUT.
  */
 const GH_TIMEOUT_MS = 15_000;
 const GH_KILL_SIGNAL = "SIGKILL" as const;
@@ -109,24 +108,18 @@ interface GhCall {
 
 const errorCode = (call: GhCall): string | undefined => (call.error as NodeJS.ErrnoException | undefined)?.code;
 
-/**
- * A refused call, whichever way it says so, and read before the status: a child that ignores the signal it is sent
- * exits 0 while `spawnSync` still reports `ETIMEDOUT`, and a reply that filled `maxBuffer` exits 0 as well. Testing
- * `status !== 0` alone would read both as a success - the first as an answer that never came, the second by handing a
- * truncated reply to `JSON.parse`.
- */
+/** A child that ignores SIGTERM can exit successfully after spawnSync has reported a timeout. */
 const failed = (call: GhCall): boolean => call.error !== undefined || call.status !== 0;
 
 /**
- * A call that ran out of its bound: the error code, or - only when the call carries no error of its own - the signal
- * that ended it. The signal cannot decide on its own: a reply that fills `maxBuffer` also ends with the child signalled
- * (measured: `ENOBUFS` beside `SIGTERM`), and reading that as a timeout would name a bound it never reached.
+ * Prefer the error code. On Bun 1.5.0 (macOS), exceeding either maxBuffer by one byte returned ENOBUFS
+ * with signal SIGKILL. The same signal also ends a timed-out call.
  */
 const timedOut = (call: GhCall): boolean =>
   errorCode(call) === "ETIMEDOUT" ||
   (call.error === undefined && (call.signal === "SIGTERM" || call.signal === "SIGKILL"));
 
-/** A reply that reached `maxBuffer`, where what came back is a prefix of it. */
+/** Refuse an oversized reply even when the last read captured all its bytes. */
 const overBuffer = (call: GhCall): boolean => errorCode(call) === "ENOBUFS";
 
 /**

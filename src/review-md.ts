@@ -23,8 +23,8 @@ export interface ReviewMdSettings {
   advisoryCap: number;
   stopAfter: number;
   sameFamily: "allow" | "deny";
-  /** #325: whether a code brief asks that a new or changed operator-tunable value be configurable. */
-  hardcodedTunable: "on" | "off";
+  /** #325: whether a code brief asks that a new or changed operator-tunable value be configurable. Always parsed; optional because core exports this type. */
+  hardcodedTunable?: "on" | "off";
 }
 
 type Section = "review" | "gate";

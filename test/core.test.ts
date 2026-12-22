@@ -40,8 +40,10 @@ test("core records a blocking finding and gates the head after resolution", () =
     const bundle = core.buildPacket(dir, { kind: "range", base, head });
     const settings = core.packetSettings(dir, bundle);
     expect(settings.stopAfter).toBe(core.DEFAULT_STOP_AFTER);
-    // The settings shape contract 4.0.0 required still type-checks (#325).
-    core.appendPacketEvent(dir, bundle, { advisoryCap: settings.advisoryCap, sameFamily: settings.sameFamily });
+    // The settings shapes of contract 4.0.0 still type-check (#325).
+    const { advisoryCap, stopAfter, sameFamily } = settings;
+    const declared: core.ReviewMdSettings = { advisoryCap, stopAfter, sameFamily };
+    core.appendPacketEvent(dir, bundle, { advisoryCap: declared.advisoryCap, sameFamily: declared.sameFamily });
     const finding = "bugs:feature-validation";
     // #196 AC1: the core refuses a verdict that contradicts the blocking findings, as agent-hub's path calls it.
     const mismatch = {

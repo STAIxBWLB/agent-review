@@ -1,10 +1,28 @@
 # Changelog
 
 ## Unreleased
+
+## 0.36.0
+
+Every code brief now asks the reviewer about operator-tunable values compiled
+in as constants, and such findings have their own category. With `ahub` 0.67.0
+or later, `arev run` also keeps reviewer hub state out of the checkout in
+nested hub projects.
+
 - With `ahub` 0.67.0 or later, `arev run` keeps reviewer audit files outside the checkout even in nested hub projects and Git repositories (#299).
 - Findings can use the new category `hardcoded-tunable`: an operator-tunable value compiled in as a constant, with no configuration and no stated reason. `arev recurrence` counts it like the others. It is stored as `addedCategory`, so arev 0.35.0 still reads the ledger: its `recurrence`, `show`, `gate`, `export`, `record` and `resolve` work, and its `recurrence` does not count the new category. arev 0.35.0 refuses a report that names it (#325).
 - Every code brief now asks the reviewer to check that new or changed operator-tunable values are configurable, or that the change states why they stay constant. Set `[review] hardcoded_tunable = off` in `REVIEW.md` to turn the line off. The packet event records `on` or `off`. arev 0.35.0 and earlier refuse a `REVIEW.md` with this key, so upgrade every arev and agent-hub core that reads the project first (#325).
 - `CORE_CONTRACT` moves to 4.1.0 for the new optional fields: `addedCategory` on a stored finding, `review.hardcoded_tunable` on a packet event, and `hardcodedTunable` in the packet bundle and settings (#325).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.36.0`.
+`CORE_CONTRACT` is 4.1.0 and adds optional fields only, so a host that accepts
+major 4 needs no change. Ledgers written by 0.35.0 or earlier replay unchanged.
+
+Add `[review] hardcoded_tunable` to a project's `REVIEW.md` only after every
+arev and agent-hub core that reads that project is on 0.36.0 or later: older
+ones refuse the file. Without the key, the new brief line is on.
 
 ## 0.35.0
 

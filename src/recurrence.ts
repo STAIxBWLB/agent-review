@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { frame } from "./frame.ts";
 import { positionalFindingId } from "./findings.ts";
-import { FINDING_CATEGORIES, delegationMatchesRecord, keepDescription, readLedgerAt, Refusal, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
+import { FINDING_CATEGORIES, delegationMatchesRecord, findingCategory, keepDescription, readLedgerAt, Refusal, reviewHome, secretShaped, shown, type FindingCategory, type LedgerEvent, type RecordFinding } from "./ledger.ts";
 import { projectLedgers, unreadProjectEntries } from "./project-ledgers.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { COVERAGE_PREFIX } from "./record.ts";
@@ -43,7 +43,7 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
     interface State { id: string; pass: string; pr: number; disposition: string; heads: string[]; text: string; category?: FindingCategory; at: string }
     const states = new Map<string, State>();
     // #231, #232: the description and category are followed through every record; --since limits only what is counted.
-    const described = new Map<string, RecordFinding>();
+    const described = new Map<string, { finding: RecordFinding; category?: FindingCategory }>();
     for (const event of events) {
       if (event.type === "resolve") {
         const pr = event.pr ?? prOfHead.get(event.head);
@@ -59,9 +59,11 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
       for (const finding of event.record.findings) {
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
-        const { text } = keepDescription(described.get(key), finding);
-        const category = finding.category ?? described.get(key)?.category;
-        described.set(key, { ...finding, text, category });
+        const { text } = keepDescription(described.get(key)?.finding, finding);
+        // Only a finding that names no category keeps the earlier one; one this version does not know replaces it with none.
+        const category = finding.category === undefined && finding.addedCategory === undefined
+          ? described.get(key)?.category : findingCategory(finding);
+        described.set(key, { finding: { ...finding, text }, category });
         if (!inWindow) continue;
         const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text, at: "" };
         state.pass = finding.term;

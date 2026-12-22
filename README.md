@@ -93,6 +93,27 @@ spelling is matched the way the packet matches it, so a folded or backslashed
 spelling counts too, and the output counts it as `withheld as denied` instead of
 echoing it.
 
+#### Operator-tunable values
+
+Every code brief asks the reviewer to check that each new or changed
+operator-tunable value is configurable, or that the change states why it stays
+constant. A value is operator-tunable when an operator could reasonably need to
+change it for their workload, host or policy without changing what stored or
+exchanged data means or what untrusted input is accepted: a timeout, retry,
+retention window, size cap, page size or threshold, for example. It is
+configurable when it comes from the project's validated configuration with a
+documented default. A safety floor, a contract, a test seam or a value with no
+operator effect may stay constant. A violation is a `compliance` finding with
+category `hardcoded-tunable`; arev does not set its severity.
+
+To turn the line off, set `[review] hardcoded_tunable = off` in the root
+`REVIEW.md` at the merge base (the default is `on`). The brief then says the
+check is off, and the packet event in the ledger records
+`review.hardcoded_tunable` as `on` or `off`. The packet id does not depend on it.
+Document, paper, rubric and material briefs never carry the line. arev 0.35.0
+and earlier refuse a `REVIEW.md` that sets this key, so upgrade every arev that
+reads the project before adding it.
+
 #### Optional lean review rule
 
 [`docs/examples/lean-review.md`](https://github.com/STAIxBWLB/agent-review/blob/main/docs/examples/lean-review.md)
@@ -180,12 +201,19 @@ Any other value makes arev refuse the report. Omit it when none fits:
 - `unbounded`: no limit on size, time, memory or retries
 - `encoding`: Unicode, escaping or quoting
 - `compatibility`: a platform, version or schema that stops working
+- `hardcoded-tunable`: an operator-tunable value compiled in as a constant, with no configuration and no stated reason
 
 `arev recurrence` counts each category over distinct PRs as `category:<name>`,
 because reviewers give the same kind of defect a different id in every PR. Every
 finding with the category counts except a `false_positive` one, so a defect
 that is fixed again in each PR shows up. An id counts only while it is open or
 accepted.
+
+arev 0.35.0 and earlier leave a whole ledger out of `arev recurrence` when a
+stored `category` holds a value they do not list. Categories added since,
+`hardcoded-tunable` first, are therefore stored in the finding as
+`addedCategory`, which those versions ignore: a finding reclassified to one keeps
+its earlier category in their count. A report always uses `category`.
 
 A material packet reads the ares candidate array and optional extraction cards.
 It includes screening reasons, verification metadata and abstracts for included
@@ -344,7 +372,7 @@ case `next` is also printed and the command exits 1.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"4.0.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"4.1.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade

@@ -44,7 +44,7 @@ export interface Delegation {
 }
 
 export type LedgerEvent =
-  | { v: 1; type: "packet"; at: string; packet: PacketBlock; review?: { advisory_cap?: number }; copy?: { manifestSha256: string } }
+  | { v: 1; type: "packet"; at: string; packet: PacketBlock; review?: { advisory_cap?: number; hardcoded_tunable?: "on" | "off" }; copy?: { manifestSha256: string } }
   | { v: 1; type: "record"; at: string; id: string; record: ReviewRecordV1; source?: ReviewSource }
   | { v: 1; type: "resolve"; at: string; head: string; finding: string; as: "fixed" | "false_positive" | "accepted" | "deferred"; pr?: number; evidence?: string[]; rationale?: string; issue?: string; actor?: string; by?: "person" | "agent"; delegation?: Delegation }
   | { v: 1; type: "evidence.attached"; at: string; findingId: string; packetId: string; head: string; referenceSha256: string; identifier: string; passageSha256?: string }
@@ -99,8 +99,12 @@ export interface PacketBlock {
 export type FindingDisposition = "open" | "fixed" | "false_positive" | "accepted" | "deferred";
 export type FindingOrigin = "introduced" | "pre_existing" | "indeterminate";
 
-/** Issue #232: the kinds of defect a finding may name, so recurrence can be counted when every PR names its own ids. */
-export const FINDING_CATEGORIES = {
+/**
+ * Issue #232: the kinds of defect a finding may name, so recurrence can be counted when every PR names its own ids.
+ * This list is closed for the stored `category`: arev up to 0.35.0 leaves a whole ledger out of `arev recurrence` when
+ * one finding holds any other value there. A new category goes in ADDED_CATEGORIES (#325).
+ */
+const STORED_CATEGORIES = {
   changelog: "a user-visible change without its changelog entry, or a wrong entry",
   "stale-docs": "documentation, help or a comment that no longer matches the code",
   "unmet-criterion": "an acceptance criterion the change claims but does not meet",
@@ -116,7 +120,21 @@ export const FINDING_CATEGORIES = {
   encoding: "Unicode, escaping or quoting",
   compatibility: "a platform, version or schema that stops working",
 } as const;
+/** Categories added after 0.35.0, stored as `addedCategory`, which every released reader ignores. A report still names them in `category`. */
+const ADDED_CATEGORIES = {
+  "hardcoded-tunable": "an operator-tunable value compiled in as a constant, with no configuration and no stated reason",
+} as const;
+export const FINDING_CATEGORIES = { ...STORED_CATEGORIES, ...ADDED_CATEGORIES } as const;
 export type FindingCategory = keyof typeof FINDING_CATEGORIES;
+
+/** The ledger field that holds `category`: one released readers accept, or the one they ignore. */
+export const storedCategory = (category: FindingCategory): Pick<RecordFinding, "category" | "addedCategory"> =>
+  Object.hasOwn(ADDED_CATEGORIES, category) ? { addedCategory: category as keyof typeof ADDED_CATEGORIES }
+    : { category: category as keyof typeof STORED_CATEGORIES };
+
+/** A stored finding's category. An `addedCategory` this version does not know comes from a newer arev and counts as none. */
+export const findingCategory = (finding: RecordFinding): FindingCategory | undefined =>
+  finding.category ?? (typeof finding.addedCategory === "string" && Object.hasOwn(ADDED_CATEGORIES, finding.addedCategory) ? finding.addedCategory : undefined);
 
 /** One finding of a `ReviewRecordV1`. `blocking`/`advisory` are the hub's `important`/`nit` in this vocabulary. */
 export interface RecordFinding {
@@ -131,7 +149,8 @@ export interface RecordFinding {
   rationale?: string;
   origin: FindingOrigin;
   evidence?: string[];
-  category?: FindingCategory;
+  category?: keyof typeof STORED_CATEGORIES;
+  addedCategory?: keyof typeof ADDED_CATEGORIES;
 }
 
 /**

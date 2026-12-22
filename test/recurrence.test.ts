@@ -423,3 +423,28 @@ test("a screened ledger path is withheld on its own and the recovery step stays 
   expect(stderr).toContain("Next: inspect event 2 of the ledger read-only and report it; recurrence leaves this ledger out while it holds that event (ledger <withheld>).");
   expect(stderr).toMatch(/Next: [^<\n]+ \(ledger <withheld>\)\.\n/);
 });
+
+test("#325: hardcoded-tunable recurs over distinct PRs, and a category from a newer arev leaves the ledger readable", () => {
+  const { write, run } = setup();
+  const added = (event: LedgerEvent, addedCategory: string) => {
+    if (event.type === "record") for (const finding of event.record.findings) Object.assign(finding, { addedCategory });
+    return event;
+  };
+  const events = [added(record(1, ["compliance:a", "compliance:b"]), "hardcoded-tunable"),
+    added(record(2, ["compliance:c"], "fixed"), "hardcoded-tunable"), added(record(3, ["compliance:d"]), "hardcoded-tunable")];
+  const recurring = () => {
+    const result = run("--json");
+    expect(result.stderr.toString()).toBe("");
+    return JSON.parse(result.stdout.toString()).recurring.map((item: { id: string; prs: { pr: number }[] }) => [item.id, item.prs.map(row => row.pr)]);
+  };
+  // A later record that omits the category keeps it, and an unknown one counts as none.
+  write("github.com/o/a", ...events, record(3, ["compliance:d"]), ...[4, 5, 6].map(pr => added(record(pr, [`compliance:n${pr}`]), "from-a-newer-arev")));
+  expect(recurring()).toEqual([["category:hardcoded-tunable", [1, 2, 3]]]);
+  // A later record that names another category replaces it, also when that category is unknown here.
+  const renamed = record(3, ["compliance:d"]);
+  if (renamed.type === "record") renamed.record.findings[0]!.category = "unbounded";
+  for (const later of [renamed, added(record(3, ["compliance:d"]), "from-a-newer-arev")]) {
+    write("github.com/o/a", ...events, later);
+    expect(recurring()).toEqual([]);
+  }
+});

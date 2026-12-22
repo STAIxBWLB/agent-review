@@ -20,7 +20,7 @@ import { sanitize } from "./frame.ts";
 import { decisionCommand, repeatedDecision, roundSignal } from "./review-rounds.ts";
 import {
   FINDING_CATEGORIES, MAX_REPORT_BYTES, RESOLVE_DISPOSITIONS, REVIEW_DECISIONS, Refusal, delegationMatchesRecord, keepDescription,
-  recordIncomplete, appendEvent, appendEventAt, canonicalJson, eventShaped, ledgerPath, lineShaped, readLedger,
+  recordIncomplete, storedCategory, appendEvent, appendEventAt, canonicalJson, eventShaped, ledgerPath, lineShaped, readLedger,
   readLedgerSnapshotAt, recordId, reviewHome, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock,
   withLedgerLockAt, type Delegation, type FindingCategory, type LedgerEvent, type PacketBlock, type RecordFinding,
   type ReviewDecision, type ReviewRecordV1, type RubricScore,
@@ -377,7 +377,7 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
       ...(anchor === undefined ? {} : { anchor }),
       ...(rationale === undefined ? {} : { rationale }),
       ...(evidence === undefined ? {} : { evidence }),
-      ...(finding.category === undefined ? {} : { category: oneOf(finding.category, CATEGORIES, `${at}.category`) }),
+      ...(finding.category === undefined ? {} : storedCategory(oneOf(finding.category, CATEGORIES, `${at}.category`))),
     };
   });
   if (findings.filter(finding => finding.severity === "advisory").length > cap) {

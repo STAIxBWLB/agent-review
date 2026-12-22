@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import * as core from "@staix/agent-review/core";
 import { fixture } from "./packet-fixture.ts";
 
-test("the core runtime exports match contract 4.0.0", () => {
-  expect(core.CORE_CONTRACT).toBe("4.0.0");
+test("the core runtime exports match contract 4.1.0", () => {
+  expect(core.CORE_CONTRACT).toBe("4.1.0");
   expect(Object.keys(core).sort()).toEqual([
     "CORE_CONTRACT", "COVERAGE_PREFIX", "DEFAULT_MAX_NITS", "DEFAULT_STOP_AFTER", "HOST_ORDER", "Refusal", "ReviewAnchorError",
     "anchorStatus", "appendPacketEvent", "applyCarriedFinding", "applyConductorAction", "blocksApproval", "buildPacket", "chooseHost",
@@ -40,7 +40,10 @@ test("core records a blocking finding and gates the head after resolution", () =
     const bundle = core.buildPacket(dir, { kind: "range", base, head });
     const settings = core.packetSettings(dir, bundle);
     expect(settings.stopAfter).toBe(core.DEFAULT_STOP_AFTER);
-    core.appendPacketEvent(dir, bundle, settings);
+    // The settings shapes of contract 4.0.0 still type-check (#325).
+    const { advisoryCap, stopAfter, sameFamily } = settings;
+    const declared: core.ReviewMdSettings = { advisoryCap, stopAfter, sameFamily };
+    core.appendPacketEvent(dir, bundle, { advisoryCap: declared.advisoryCap, sameFamily: declared.sameFamily });
     const finding = "bugs:feature-validation";
     // #196 AC1: the core refuses a verdict that contradicts the blocking findings, as agent-hub's path calls it.
     const mismatch = {

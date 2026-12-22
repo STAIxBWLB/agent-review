@@ -57,6 +57,7 @@ the report before recording. Then run `arev gate` for the reviewed head.
    - `unbounded`: no limit on size, time, memory or retries
    - `encoding`: Unicode, escaping or quoting
    - `compatibility`: a platform, version or schema that stops working
+   - `hardcoded-tunable`: an operator-tunable value compiled in as a constant, with no configuration and no stated reason
 
    Finding format example (do not copy into the report)
 

@@ -87,6 +87,28 @@ test("the packet event keeps REVIEW.md's advisory_cap, so the report is capped b
   expect(refused.stderr).toContain("3 advisory findings exceed the cap of 2");
 });
 
+test("#325: a code brief carries the hardcoded-tunable line unless REVIEW.md turns it off, and the packet event says which", () => {
+  for (const [rules, state] of [["# Review\n", "on"], ["# Review\n\n[review] hardcoded_tunable = off\n", "off"],
+    // Past the 32,000-byte display cut the setting still applies.
+    [`# Review\n${"- Every change is reviewed against its packet.\n".repeat(1_000)}\n[review] hardcoded_tunable = off\n`, "off"]] as const) {
+    const { base, head, home, cli } = reviewedFlow(rules);
+    const built = cli("packet", "--from", base, "--to", head);
+    expect(built.stderr).toBe("");
+    expect(built.stdout.includes("category hardcoded-tunable")).toBe(state === "on");
+    expect(built.stdout.includes("REVIEW.md turns the built-in hardcoded-tunable check off")).toBe(state === "off");
+    const ledger = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: home, absolute: true })].map(file => readFileSync(file, "utf8")).join("");
+    expect(ledger).toContain(`"hardcoded_tunable":"${state}"`);
+  }
+  // Another profile has no such line, so its packet event does not claim one.
+  const { home, dir, cli, write } = reviewedFlow();
+  write("notes.md", "Notes.\n");
+  const document = cli("packet", "--profile", "document", "--files", "notes.md", "--out", join(dir, "packets"));
+  expect(document.stderr).toBe("");
+  const ledger = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: home, absolute: true })].map(file => readFileSync(file, "utf8")).join("");
+  expect(ledger).toContain('"advisory_cap":');
+  expect(ledger).not.toContain("hardcoded_tunable");
+});
+
 test("a REVIEW.md section past the 32,000-byte display cut still sets the advisory cap", () => {
   // 1,000 rule lines are 44,000 bytes, so the file's own tail is past the point the display and the brief are cut at.
   const long = `# Review\n${"- Every change is reviewed against its packet.\n".repeat(1_000)}\n[review] advisory_cap = 2\n`;

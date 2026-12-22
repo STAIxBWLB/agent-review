@@ -2,6 +2,9 @@
 
 ## Unreleased
 - With `ahub` 0.67.0 or later, `arev run` keeps reviewer audit files outside the checkout even in nested hub projects and Git repositories (#299).
+- Findings can use the new category `hardcoded-tunable`: an operator-tunable value compiled in as a constant, with no configuration and no stated reason. `arev recurrence` counts it like the others. It is stored as `addedCategory`, so arev 0.35.0 still reads the ledger: its `recurrence`, `show`, `gate`, `export`, `record` and `resolve` work, and its `recurrence` does not count the new category. arev 0.35.0 refuses a report that names it (#325).
+- Every code brief now asks the reviewer to check that new or changed operator-tunable values are configurable, or that the change states why they stay constant. Set `[review] hardcoded_tunable = off` in `REVIEW.md` to turn the line off. The packet event records `on` or `off`. arev 0.35.0 and earlier refuse a `REVIEW.md` with this key, so upgrade every arev and agent-hub core that reads the project first (#325).
+- `CORE_CONTRACT` moves to 4.1.0 for the new optional fields: `addedCategory` on a stored finding, `review.hardcoded_tunable` on a packet event, and `hardcodedTunable` in the packet bundle and settings (#325).
 
 ## 0.35.0
 

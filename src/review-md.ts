@@ -1,6 +1,7 @@
 /**
  * REVIEW.md's settings sections, read from the whole rule blob at the packet's merge base (spec #1, Decisions
- * 2026-11-26): `[review] advisory_cap = N` and `[gate] same_family = allow|deny`. One parser for both sections, so
+ * 2026-11-26): `[review] advisory_cap = N` and `[gate] same_family = allow|deny`, plus
+ * `[review] hardcoded_tunable = on|off` (#325). One parser for both sections, so
  * `arev packet` and `arev gate` read one spelling of the file and neither can drift from the other. `RuleText.text` is
  * the whole blob, not the 32,000-byte display text, so a section at the end of a long REVIEW.md is still read.
  *
@@ -22,6 +23,8 @@ export interface ReviewMdSettings {
   advisoryCap: number;
   stopAfter: number;
   sameFamily: "allow" | "deny";
+  /** #325: whether a code brief asks that a new or changed operator-tunable value be configurable. */
+  hardcodedTunable: "on" | "off";
 }
 
 type Section = "review" | "gate";
@@ -29,7 +32,7 @@ type Section = "review" | "gate";
 const HEADING = /^\[([A-Za-z_][A-Za-z0-9_-]*)\]\s*(.*)$/;
 const SETTING = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]*)"|(\S+))\s*$/;
 const KEYS: Record<Section, { accepts: readonly string[]; example: string }> = {
-  review: { accepts: ["advisory_cap", "stop_after"], example: "advisory_cap = 3" },
+  review: { accepts: ["advisory_cap", "stop_after", "hardcoded_tunable"], example: "advisory_cap = 3" },
   gate: { accepts: ["same_family"], example: 'same_family = "allow"' },
 };
 
@@ -85,11 +88,13 @@ export function parseReviewMd(rules: readonly RuleText[]): ReviewMdSettings {
     if (open) record(open, line, `a [${open}] line`);
   }
 
-  const cap = settings.get("review.advisory_cap"), stop = settings.get("review.stop_after"), family = settings.get("gate.same_family");
+  const cap = settings.get("review.advisory_cap"), stop = settings.get("review.stop_after"), family = settings.get("gate.same_family"),
+    tunable = settings.get("review.hardcoded_tunable");
   return {
     advisoryCap: cap === undefined ? DEFAULT_ADVISORY_CAP : capValue(cap),
     stopAfter: stop === undefined ? DEFAULT_STOP_AFTER : stopValue(stop),
     sameFamily: family === undefined ? "deny" : familyValue(family),
+    hardcodedTunable: tunable === undefined ? "on" : tunableValue(tunable),
   };
 }
 
@@ -113,6 +118,14 @@ function familyValue(raw: string): "allow" | "deny" {
   if (raw !== "allow" && raw !== "deny") {
     throw new Refusal(`REVIEW.md sets [gate] same_family = "${shown(raw)}", which arev does not read`,
       'set it to "allow" to permit a same-family fallback review, or "deny" to refuse one');
+  }
+  return raw;
+}
+
+function tunableValue(raw: string): "on" | "off" {
+  if (raw !== "on" && raw !== "off") {
+    throw new Refusal(`REVIEW.md sets [review] hardcoded_tunable = "${shown(raw)}", which arev does not read`,
+      'set it to "off" to drop the hardcoded-tunable line from code briefs, or "on" (the default) to keep it');
   }
   return raw;
 }

@@ -390,8 +390,17 @@ test("a finding with a top-level line is refused", () => {
 
 test("issue #232: a finding may name a listed category, and the docs list the same values", () => {
   const recorded = (changes: Record<string, unknown>) => parseReviewRecord(reportFor(HEAD, { findings: [finding(changes)] }), options).findings[0]!;
-  for (const category of Object.keys(FINDING_CATEGORIES)) expect(recorded({ category }).category as string).toBe(category);
-  expect(recorded({})).not.toHaveProperty("category");
+  // #325: the values arev 0.35.0 reads in the stored `category`. It leaves a whole ledger out of recurrence for any other, so never extend this list.
+  const readable = ["changelog", "stale-docs", "unmet-criterion", "missing-test", "unclear-message", "error-handling", "input-validation",
+    "option-interaction", "concurrency", "path-safety", "secret-exposure", "unbounded", "encoding", "compatibility"];
+  for (const category of Object.keys(FINDING_CATEGORIES)) {
+    const { category: stored, addedCategory } = recorded({ category });
+    expect({ stored, addedCategory }, category).toEqual(readable.includes(category)
+      ? { stored: category, addedCategory: undefined } as never : { stored: undefined, addedCategory: category } as never);
+  }
+  expect(Object.keys(FINDING_CATEGORIES)).toContain("hardcoded-tunable");
+  for (const name of ["category", "addedCategory"]) expect(recorded({})).not.toHaveProperty(name);
+  expect(() => recorded({ addedCategory: "hardcoded-tunable" })).toThrow("findings[0] has an unknown field (addedCategory)");
   for (const category of ["typo", "toString", "", 1, null]) expect(() => recorded({ category })).toThrow('findings[0].category must be "changelog" or "stale-docs" or');
   const listed = Object.entries(FINDING_CATEGORIES).map(([name, meaning]) => `- \`${name}\`: ${meaning}`);
   for (const file of ["../README.md", "../skills/arev-review/SKILL.md"]) {

@@ -212,7 +212,8 @@ accepted.
 arev 0.35.0 and earlier leave a whole ledger out of `arev recurrence` when a
 stored `category` holds a value they do not list. Categories added since,
 `hardcoded-tunable` first, are therefore stored in the finding as
-`addedCategory`, which those versions ignore. A report always uses `category`.
+`addedCategory`, which those versions ignore: a finding reclassified to one keeps
+its earlier category in their count. A report always uses `category`.
 
 A material packet reads the ares candidate array and optional extraction cards.
 It includes screening reasons, verification metadata and abstracts for included

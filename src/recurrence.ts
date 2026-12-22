@@ -60,7 +60,9 @@ export function recurrences(ledgers: { project: string; events: LedgerEvent[] }[
         if (positionalFindingId(finding.id)) continue;
         const key = `${pr}\0${finding.id}`;
         const { text } = keepDescription(described.get(key)?.finding, finding);
-        const category = findingCategory(finding) ?? described.get(key)?.category;
+        // Only a finding that names no category keeps the earlier one; one this version does not know replaces it with none.
+        const category = finding.category === undefined && finding.addedCategory === undefined
+          ? described.get(key)?.category : findingCategory(finding);
         described.set(key, { finding: { ...finding, text }, category });
         if (!inWindow) continue;
         const state = states.get(key) ?? { id: finding.id, pass: finding.term, pr, disposition: "", heads: [], text, at: "" };

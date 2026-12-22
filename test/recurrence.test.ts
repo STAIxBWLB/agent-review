@@ -440,9 +440,11 @@ test("#325: hardcoded-tunable recurs over distinct PRs, and a category from a ne
   // A later record that omits the category keeps it, and an unknown one counts as none.
   write("github.com/o/a", ...events, record(3, ["compliance:d"]), ...[4, 5, 6].map(pr => added(record(pr, [`compliance:n${pr}`]), "from-a-newer-arev")));
   expect(recurring()).toEqual([["category:hardcoded-tunable", [1, 2, 3]]]);
-  // A later record that names another category replaces it.
+  // A later record that names another category replaces it, also when that category is unknown here.
   const renamed = record(3, ["compliance:d"]);
   if (renamed.type === "record") renamed.record.findings[0]!.category = "unbounded";
-  write("github.com/o/a", ...events, renamed);
-  expect(recurring()).toEqual([]);
+  for (const later of [renamed, added(record(3, ["compliance:d"]), "from-a-newer-arev")]) {
+    write("github.com/o/a", ...events, later);
+    expect(recurring()).toEqual([]);
+  }
 });

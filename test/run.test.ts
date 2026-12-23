@@ -519,6 +519,74 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     envFile, hostHomesFile, probeHomesFile, argvFile, probeCwdFile, runCwdFile, kimiLinksFile, promptFile };
 }
 
+test("#328 only the interrupted Git initialization lock permits timeout cleanup", () => {
+  const f = reviewer("json");
+  inReviewSession({ cwd: f.dir, env: { ...process.env, AGENTHUB_HOME: f.home } }, () => {
+    using parent = createReviewerParent(realpathSync(f.dir));
+    const checkout = join(parent.path, "checkout");
+    f.git("worktree", "add", "-q", "--detach", checkout);
+    f.git("worktree", "lock", "--reason", "keep", checkout);
+    expect(parent.cleanupTimedOutCheckout()).toBe(false);
+    expect(existsSync(checkout)).toBe(true);
+    f.git("worktree", "unlock", checkout);
+    f.git("worktree", "lock", "--reason", "initializing", checkout);
+    expect(parent.cleanupTimedOutCheckout()).toBe(true);
+    expect(f.git("worktree", "list", "--porcelain")).not.toContain(checkout);
+  });
+});
+
+for (const mode of ["slow", "registered", "partial", "failure", "signal"] as const) {
+  test(`#328 detached checkout budget and cleanup: ${mode}`, () => {
+    const { dir, home, git, sandbox, bin, userHome, out, starts } = reviewer("json");
+    const other = join(sandbox, "other");
+    git("worktree", "add", "--detach", other, "HEAD");
+    writeFileSync(join(other, "keep"), "untouched");
+    const before = git("worktree", "list", "--porcelain");
+    const trace = join(sandbox, "checkout-path");
+    const preload = join(sandbox, "slow-git.js");
+    // Simulate elapsed time at the spawn boundary in this CLI process only. Use real
+    // registrations so a leaked admin entry or an overbroad cleanup is observable.
+    writeFileSync(preload, `
+      const cp = require("node:child_process"), fs = require("node:fs");
+      const spawn = cp.spawnSync, mode = "${mode}";
+      cp.spawnSync = (file, args, opts) => {
+        if (file !== "git") return spawn(file, args, opts);
+        if (args.includes("rev-parse") && opts.timeout !== 15000) throw Error("unexpected read budget");
+        if (!args.includes("worktree") || !args.includes("add")) return spawn(file, args, opts);
+        const checkout = args.at(-2);
+        fs.writeFileSync(${JSON.stringify(trace)}, checkout);
+        const stderr = "fatal: /private/hidden: No space left on device " + "x".repeat(5000);
+        if (mode === "failure") return { status: 128, stderr };
+        if (mode === "signal") return { status: null, signal: "SIGTERM", stderr: "" };
+        if (opts.timeout !== 60000) throw Error("unexpected checkout budget");
+        if (mode === "partial") fs.mkdirSync(checkout);
+        else {
+          const added = spawn(file, args, opts);
+          if (added.status !== 0 || opts.timeout > (mode === "slow" ? 25000 : 61000)) return added;
+        }
+        fs.writeFileSync(checkout + "/partial", "incomplete");
+        return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stderr };
+      };
+    `);
+    const result = spawnSync(process.execPath, ["--preload", preload, join(import.meta.dir, "../bin/arev.js"),
+      "run", "--pr", "7", "--implementer", "qwen", "--out", out], { cwd: dir, encoding: "utf8",
+      env: { ...process.env, HOME: userHome, AGENTHUB_HOME: home, PATH: `${bin}:/usr/bin:/bin`,
+        GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: dir,
+        CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "" } });
+    if (mode === "slow") expect(result.status, result.stderr).toBe(0);
+    else {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(mode === "failure" ? "no space left on device" :
+        mode === "signal" ? "Git received SIGTERM" : "timed out after 60 seconds");
+      expect(result.stderr).not.toMatch(/hidden|xxxxx|worktree permissions|cleanup incomplete/);
+    }
+    expect(starts()).toBe(mode === "slow" ? 1 : 0);
+    expect(existsSync(dirname(readFileSync(trace, "utf8")))).toBe(false);
+    expect(git("worktree", "list", "--porcelain")).toBe(before);
+    expect(readFileSync(join(other, "keep"), "utf8")).toBe("untouched");
+  });
+}
+
 test("run records the exact PR packet, attests the host, and gates", () => {
   const { cli, dir, home, out, head, git } = reviewer("json");
   const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);

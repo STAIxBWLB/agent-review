@@ -41,6 +41,7 @@ const gitOptions = () => ({
 export function reviewGit(cwd: string, args: string[], options: {
   input?: string;
   maxBuffer?: number;
+  timeout?: number;
   indexFile?: string;
   literalPathspecs?: boolean;
 } = {}) {

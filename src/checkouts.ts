@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, generateKeyPairSync, type KeyObject, randomBytes, sign, verify } from "node:crypto";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
@@ -172,7 +172,29 @@ export function createReviewerParent(cwd: string) {
         writeRetentionReceipt(parent, original, marker, der.toString("hex"), privateKey);
       } catch { /* Missing or ambiguous proof is always unknown. */ }
     }
-    return { path: parent, markRetained, [Symbol.dispose]: lock[Symbol.dispose] };
+    // Only before reviewer launch, while this run still holds the original private parent.
+    function cleanupTimedOutCheckout(): boolean {
+      try {
+        if (retainedDirectory(cwd, "check") !== directory) return false;
+        const current = parentIdentity(parent);
+        if (current.device !== original.device || current.inode !== original.inode) return false;
+        const checkout = join(parent, "checkout");
+        if (present(checkout) && !ownedDirectory(checkout)) return false;
+        const admin = registration(gitDir, checkout, true);
+        if (admin) {
+          // Git can be interrupted while it still holds its initialization lock.
+          const force = present(join(admin, "locked")) ? ["--force", "--force"] : ["--force"];
+          if (reviewGit(cwd, ["worktree", "remove", ...force, "--", checkout]).status !== 0) return false;
+          if (present(admin) || registration(gitDir, checkout)) return false;
+        } else {
+          // Git may already have removed the registration but left a partial tree.
+          rmSync(checkout, { recursive: true, force: true });
+        }
+        rmdirSync(parent);
+        return true;
+      } catch { return false; }
+    }
+    return { path: parent, markRetained, cleanupTimedOutCheckout, [Symbol.dispose]: lock[Symbol.dispose] };
   } catch (error) {
     if (error instanceof Refusal) throw error;
     throw storageRefusal(true);
@@ -366,7 +388,7 @@ function listedWorktrees(cwd: string): string[] {
 
 // Only a completed scan and Git's matching view can establish absence. Relative gitdir
 // pointers start in their own worktree registration, never in the caller's directory.
-function registration(gitDir: string, checkout: string): string | undefined {
+function registration(gitDir: string, checkout: string, initializing = false): string | undefined {
   const worktrees = join(gitDir, "worktrees");
   const file = join(checkout, ".git");
   let match: string | undefined;
@@ -384,7 +406,8 @@ function registration(gitDir: string, checkout: string): string | undefined {
       if (match || (pointer !== file && pointer !== relative(admin, file))) keep("ambiguous worktree registration");
       const common = readControlFile(join(admin, "commondir"));
       if (common !== gitDir && common !== relative(admin, gitDir)) keep("inconsistent worktree registration");
-      if (present(join(admin, "locked"))) keep("worktree registration is locked");
+      const lock = join(admin, "locked");
+      if (present(lock) && !(initializing && readControlFile(lock) === "initializing")) keep("worktree registration is locked");
       match = admin;
     }
   }

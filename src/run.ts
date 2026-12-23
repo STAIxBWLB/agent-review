@@ -601,6 +601,23 @@ function screenReviewerFiles(out: string): Screening {
   return screening;
 }
 
+// Materializing the full tree can exceed the short Git query budget on a busy disk (#328).
+const CHECKOUT_TIMEOUT_MS = 60_000;
+
+function checkoutFailure(stderr: string, status: number | null, signal: string | null): Refusal {
+  const failure = (cause: string, next: string) => new Refusal(`Cannot create the detached reviewer worktree: ${cause}`, next);
+  // Git diagnostics may contain paths, file contents or credentials. Only emit fixed causes.
+  if (/no space left on device/i.test(stderr)) return failure("no space left on device", "check df and free disk space before retrying");
+  if (/disk quota exceeded/i.test(stderr)) return failure("disk quota exceeded", "free space within your quota and retry");
+  if (/permission denied|operation not permitted/i.test(stderr)) return failure("access denied", "check write permissions for the repository and AGENTHUB_HOME");
+  if (/read-only file system/i.test(stderr)) return failure("read-only file system", "use writable storage for the repository and AGENTHUB_HOME");
+  if (/already exists/i.test(stderr)) return failure("destination already exists", "inspect git worktree list and arev checkouts list before retrying");
+  if (/invalid reference|not a valid object name/i.test(stderr)) return failure("invalid Git reference", "fetch the review head and retry");
+  const cause = /unable to checkout working tree|unable to create file/i.test(stderr) ? "Git could not write checkout files" :
+    status !== null ? `Git exited with status ${status}` : signal ? `Git received ${signal}` : "Git could not start";
+  return failure(cause, "inspect git worktree list and check available disk space with df, then retry");
+}
+
 function cleanCheckout(checkout: string, head: string, gitFile: string, filters: string[]): boolean {
   try {
     if (readFileSync(join(checkout, ".git"), "utf8") !== gitFile) return false;
@@ -927,10 +944,17 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const checkout = join(temp, "checkout");
   const hubState = join(temp, "hub-state");
   const kimiHome = host === "kimi" ? join(temp, "kimi-home") : undefined;
-  const add = reviewGit(root, [...filters, "-c", "submodule.recurse=false", "worktree", "add", "--detach", checkout, head]);
+  const add = reviewGit(root, [...filters, "-c", "submodule.recurse=false", "worktree", "add", "--detach", checkout, head],
+    { timeout: CHECKOUT_TIMEOUT_MS });
   if (add.status !== 0) {
-    if (!existsSync(checkout)) rmSync(temp, { recursive: true, force: true });
-    throw new Refusal("Cannot create the detached reviewer worktree", "check Git worktree permissions and retry");
+    if ((add.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+      const cleaned = parent.cleanupTimedOutCheckout();
+      throw new Refusal(`Detached reviewer checkout timed out after ${CHECKOUT_TIMEOUT_MS / 1000} seconds`,
+        cleaned ? "retry when disk load is lower" :
+          "cleanup incomplete, inspect arev checkouts list and git worktree list before retrying");
+    }
+    try { rmdirSync(temp); } catch { /* Preserve any partial checkout for inspection. */ }
+    throw checkoutFailure(add.stderr ?? "", add.status, add.signal);
   }
 
   let removalRefusal: Refusal | undefined;

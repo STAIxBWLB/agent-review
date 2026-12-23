@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `arev run` allows 60 seconds for the detached reviewer checkout, reports timeouts separately from other Git failures and cleans up the interrupted checkout when it can verify ownership (#328).
+
 ## 0.36.0
 
 Every code brief now asks the reviewer about operator-tunable values compiled

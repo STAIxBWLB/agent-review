@@ -17,7 +17,7 @@ import { gateReport } from "./gate.ts";
 import { MAX_REPORT_BYTES, Refusal, readLedger } from "./ledger.ts";
 import { buildPacket, packetBrief, packetResult, type PacketRequest, type ReviewPacket } from "./packet.ts";
 import { appendPacketEvent, packetSettings, PacketUsageError, rulesForPaths } from "./packet-cli.ts";
-import { COVERAGE_PREFIX, assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, resolveFindingFromCommand, resolveHead, type ThreadSelector } from "./record.ts";
+import { COVERAGE_PREFIX, assertReviewReportSafe, ledgerEventsView, parseReviewRecord, recordReview, refuseUnanswered, resolveFindingFromCommand, resolveHead, unansweredBlockers, type ThreadSelector } from "./record.ts";
 
 import { inReviewSession, MCP_ENV_KEYS } from "./review-git.ts";
 export { MCP_ENV_KEYS } from "./review-git.ts";
@@ -321,11 +321,14 @@ function runJson(dir: string, name: string): unknown {
 }
 
 function runHandlers(dir: string): Record<typeof RUN_TOOL_NAMES[number], Handler> {
-  const state = runJson(dir, RUN_STATE_FILE) as { packetId?: string; advisoryCap?: number } | null;
+  const state = runJson(dir, RUN_STATE_FILE) as { packetId?: string; advisoryCap?: number; openBlocking?: unknown } | null;
   const packet = runJson(dir, "packet.json") as ReviewPacket | null;
   const cap = state?.advisoryCap;
+  // Absent when the arev that started the run predates #345: the recording check still applies.
+  const held = state?.openBlocking === undefined ? [] : state.openBlocking;
   if (!packet?.subject || !state || !/^[a-f0-9]{64}$/.test(state.packetId ?? "") ||
-      packet.id !== state.packetId || typeof cap !== "number" || !Number.isInteger(cap) || cap < 0 || cap > 64) {
+      packet.id !== state.packetId || typeof cap !== "number" || !Number.isInteger(cap) || cap < 0 || cap > 64 ||
+      !Array.isArray(held) || !held.every((id): id is string => typeof id === "string" && FINDING_ID.test(id))) {
     return fail("The run metadata does not match a packet", "restart arev run with a fresh output directory");
   }
   const contract = packet.contract === undefined ? undefined : runArtifact(dir, "contract.md", 128 * 1024);
@@ -353,8 +356,10 @@ function runHandlers(dir: string): Record<typeof RUN_TOOL_NAMES[number], Handler
       const staged = { ...report, reviewer: {} };
       // Validate the report against the active packet, with no reviewer claim supplied by the caller.
       // The outer runner alone attests and records it after checking the checkout.
-      parseReviewRecord(staged, { packet, maxAdvisories: cap,
+      const record = parseReviewRecord(staged, { packet, maxAdvisories: cap,
         run: { packetId: packet.id, host: "pending", model: "unknown", implementer: "pending", sameFamilyFallback: false } });
+      // Before the exclusive write, so the reviewer can correct the report and stage it (#345).
+      if (record.verdict === "approved") refuseUnanswered(unansweredBlockers(held, record.findings));
       try {
         writeFileSync(reportPath, JSON.stringify(staged) + "\n", { flag: "wx", mode: 0o600 });
       } catch (error) {

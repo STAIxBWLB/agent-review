@@ -6,7 +6,7 @@ import * as core from "@staix/agent-review/core";
 import { agenthubAnchorPath } from "../src/anchor.ts";
 import { inReviewSession } from "../src/review-git.ts";
 import { approvalGuidance, previousRounds } from "../src/review-rounds.ts";
-import { approvalObligations, assertApprovalObligations, decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
+import { approvalObligations, openThreadBlockers, assertApprovalObligations, decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
 import { buildPacket } from "../src/packet.ts";
 import { FINDING_CATEGORIES, Refusal, appendEvent, ledgerPath, readLedger, readLedgerSnapshotAt, recordId, secretShaped, withLedgerLock, type LedgerEvent, type PacketBlock } from "../src/ledger.ts";
 
@@ -1817,6 +1817,12 @@ test("#303 AC5: only this thread's disposition settles the blocker, and debt, ad
   ];
   expect(ledgerEventsView(noPr, HEAD, "none").openBlocking).toEqual(["bugs:missing-frame"]);
   expect(approvalObligations(noPr, recordAt(HEAD, [], "approved", { ok: true }, null))).toEqual([]);
+
+  // Issue #345: what a run tells its reviewer is what an approval with no findings would be refused for.
+  for (const events of [seed, settled, delegated, quiet]) {
+    expect(openThreadBlockers(events, { head: HEAD, pr: PR })).toEqual(approvalObligations(events, omitted));
+  }
+  expect(openThreadBlockers(noPr, { head: HEAD })).toEqual([]);
 });
 
 test("#303 AC1: arev record refuses the abandoning approval and appends nothing", () => {

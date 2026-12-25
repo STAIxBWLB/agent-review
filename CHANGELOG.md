@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `arev run` now names the PR's open blocking findings in the reviewer's prompt, on every host. A reviewer that has the arev tools gets the refusal from its own `arev_record` and can correct the report in the same run. Before, a missed finding was refused only at recording and the whole review was lost (#345).
+
 ## 0.37.1
 
 A finding anchored to a reviewed file under `.agenthub/` no longer discards the

@@ -402,11 +402,12 @@ case `next` is also printed and the command exits 1.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"4.3.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"4.4.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade
-note. `test/core-contract.test.ts` records the output of `recordReview`,
+note. A new optional option, such as `onAnchorDropped` from 4.4.0, is a minor
+bump too. `test/core-contract.test.ts` records the output of `recordReview`,
 `resolveFinding`, `gateReport` and `roundSignal` on a fixed ledger and fails
 when that output changes while the major stays.
 
@@ -438,7 +439,10 @@ consumer moving from 0.20.x compares against those values.
 - Ledger and records: `recordReview`, `parseReviewRecord`, `resolveFinding`, `coverageState`,
   `readLedger`, `ledgerPath`, `reviewHome`, `reviewProjectId`, `recordId`,
   `Refusal`, `COVERAGE_PREFIX`. Types: `ReviewRecordV1`, `RecordFinding`, `FindingDisposition`,
-  `FindingOrigin`, `LedgerEvent`.
+  `FindingOrigin`, `LedgerEvent`. An anchor cannot name a path under `.agenthub`. From contract
+  4.4.0, `recordReview` and `parseReviewRecord` drop such an anchor when its path is a unit of the
+  packet and it is valid otherwise, and keep the finding with its `path`. The optional
+  `onAnchorDropped(finding)` option receives the finding's ID.
 - Gate: `gateReport`, `gateInspection`. Types: `GateResult`, `GateInspection`.
 - Rounds: `roundSignal`, `DEFAULT_STOP_AFTER`. Types: `RoundSignal`, `ReviewMdSettings`.
 - Hosts: `chooseHost`, `HOST_ORDER` and type `HostChoice`.

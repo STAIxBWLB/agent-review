@@ -37,7 +37,7 @@ const seedParts = ["AREV-KEY", "0123456789abcdefghijklmn"];
 
 type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary" | "interrupted";
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hub-tree" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hub-tree" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "hub-anchor" | "hub-anchor-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -98,11 +98,19 @@ function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "
     write(".hooks/post-index-change", `#!/bin/sh\nprintf 'ran\\n' > ${JSON.stringify(hookMarker)}\n`);
     chmodSync(join(repo.dir, ".hooks/post-index-change"), 0o755);
   }
+  // Issue #339: the head changes only the hub's own settings file.
+  const hubAnchor = mode === "hub-anchor" || mode === "hub-anchor-brief";
+  if (hubAnchor) {
+    write("bunfig.toml", "# Reviewed configuration stays in the checkout.\n");
+    write(".agenthub/sdlc.toml", 'mode = "advise"\n');
+  }
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD").trim();
   git("update-ref", "refs/remotes/origin/main", base);
-  if (!leanFixture || leanFixture === "no-source") {
+  if (hubAnchor) {
+    write(".agenthub/sdlc.toml", 'mode = "advise"\n\n[lean]\nmode = "advise"\n');
+  } else if (!leanFixture || leanFixture === "no-source") {
     write("file.txt", "after\n");
     write("bunfig.toml", "# Reviewed configuration stays in the checkout.\n");
     write(".env", ["AREV_FIXTURE_CHECKOUT_ENV=loaded", ...dotenv].join("\n") + "\n");
@@ -486,6 +494,19 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
           disposition: "open", origin: "introduced", path: "c.ts", text: "A new defect." }] }, null, 2));
       process.exit(0);
     }
+    if (mode === "hub-anchor" || mode === "hub-anchor-brief") {
+      const path = ".agenthub/sdlc.toml", anchor = { path, side: "head", selectors: [{ kind: "lineRange", startLine: 3, endLine: 4 }] };
+      const found = { id: "bugs:hub-setting", origin: "introduced", disposition: "open", text: "A settings note.", path, anchor };
+      if (mode === "hub-anchor") {
+        writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call, verdict: "approved",
+          findings: [{ ...found, term: "bugs", severity: "advisory" }] }, null, 2));
+      } else {
+        console.log(fence + "json\\n" + JSON.stringify({ head: packet.subject.head, base: packet.subject.base, packet_id: packet.id,
+          reviewer, coverage, call }) + "\\n" + fence + "\\n## Findings\\nP2: A settings note.\\nid: bugs:hub-setting\\ncategory: bug\\n" +
+          "origin: introduced\\nlocation: " + path + ":3-4");
+      }
+      process.exit(0);
+    }
     if (mode === "blocking") {
       writeFileSync(out + "/report.json", JSON.stringify({ v: 1, packet, reviewer, coverage, call,
         verdict: "changes_requested", findings: [{ id: "bugs:run-new", term: "bugs", severity: "blocking",
@@ -626,6 +647,24 @@ test("run records the exact PR packet, attests the host, and gates", () => {
   expect(cli("gate", "--head", head, "--pr", "7").status).toBe(0);
   expect(git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
 });
+
+for (const mode of ["hub-anchor", "hub-anchor-brief"] as const) {
+  test(`#339 AC5: a ${mode === "hub-anchor" ? "JSON" : "brief"} finding anchored to the only changed file, under .agenthub, is recorded and the gate passes`, () => {
+    const { cli, dir, home, out, head } = reviewer(mode);
+    const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr.match(/^arev: note: .*$/gm)).toEqual([
+      "arev: note: finding bugs:hub-setting is recorded without its anchor, because an anchor cannot name a path under .agenthub; its path is kept"]);
+    const event = readLedger(dir, { home }).find(item => item.type === "record");
+    if (event?.type !== "record") throw new Error("missing record");
+    expect(event.record.packet.units?.map(unit => unit.path)).toEqual([".agenthub/sdlc.toml"]);
+    expect(event.record.findings).toEqual([{ id: "bugs:hub-setting", term: "bugs", severity: "advisory", disposition: "open",
+      // A brief keeps its whole row as the text.
+      origin: "introduced", text: mode === "hub-anchor" ? "A settings note." : expect.stringContaining("A settings note."), path: ".agenthub/sdlc.toml" }]);
+    const gate = cli("gate", "--head", head, "--pr", "7");
+    expect(gate.status, gate.stdout + gate.stderr).toBe(0);
+  });
+}
 
 test("a run record stores the observed call, so a reviewer's own call.ok false does not fail the gate (#136)", () => {
   const { cli, dir, home, out, head } = reviewer("call-false");

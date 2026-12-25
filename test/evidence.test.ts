@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ledgerPath, readLedger, withLedgerLock } from "../src/ledger.ts";
+import { MAX_REPORT_BYTES, ledgerPath, readLedger, withLedgerLock } from "../src/ledger.ts";
 import type { ReviewPacket } from "../src/packet.ts";
 import { fixture } from "./packet-fixture.ts";
 
@@ -128,6 +128,24 @@ test("attachment requires verified candidate metadata and screens credential val
   expect(f.cli("evidence", "attach", findingId, "--reference", "reference.json").status).toBe(0);
   const event = readLedger(f.dir, { home: f.home }).at(-1);
   expect(event).toMatchObject({ type: "evidence.attached", identifier: "arxiv:2601.12345" });
+});
+
+test("an evidence input over its limit or not a regular file is refused without naming its path (#343)", () => {
+  const f = reviewFixture();
+  const reference = JSON.stringify({ id: "doi:10.1234/fixture", doi: "10.1234/fixture", verify: verified });
+  const attach = (path: string) => f.cli("evidence", "attach", findingId, "--reference", path);
+  f.write("oversized.json", reference.padEnd(MAX_REPORT_BYTES + 1));
+  mkdirSync(join(f.dir, "folder.json"));
+  for (const path of ["oversized.json", "folder.json"]) {
+    const result = attach(path);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`The evidence reference is denied, unreadable, or over ${MAX_REPORT_BYTES} bytes`);
+    expect(result.stderr).not.toContain(path);
+  }
+  expect(readLedger(f.dir, { home: f.home }).some(event => event.type === "evidence.attached")).toBe(false);
+  f.write("largest.json", reference.padEnd(MAX_REPORT_BYTES));
+  const largest = attach("largest.json");
+  expect(largest.status, largest.stderr).toBe(0);
 });
 
 test("an evidence attachment refuses while another writer holds the review ledger", () => {

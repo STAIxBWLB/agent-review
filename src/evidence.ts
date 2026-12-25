@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { deniedReportPath } from "./deny.ts";
 import { frame } from "./frame.ts";
 import { assertSafeExchange } from "./import.ts";
-import { MAX_REPORT_BYTES, Refusal, appendEvent, ledgerPath, readLedger, secretShaped, withLedgerLock } from "./ledger.ts";
+import { MAX_REPORT_BYTES, Refusal, appendEvent, ledgerPath, readLedger, readUpTo, secretShaped, withLedgerLock } from "./ledger.ts";
 import { PacketUsageError } from "./packet-cli.ts";
 import { ledgerEventsView, resolveHead } from "./record.ts";
 
@@ -23,13 +23,8 @@ function evidenceInput(cwd: string, path: string, limit: number, label: "referen
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.size > limit) throw new Error();
-      const bytes = Buffer.alloc(limit + 1);
-      let length = 0;
-      while (length < bytes.length) {
-        const count = readSync(fd, bytes, length, bytes.length - length, null);
-        if (count === 0) return bytes.subarray(0, length);
-        length += count;
-      }
+      const bytes = readUpTo(fd, limit + 1);
+      if (bytes.length <= limit) return bytes;
     } finally {
       closeSync(fd);
     }

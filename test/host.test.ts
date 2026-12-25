@@ -780,6 +780,33 @@ test("a link or a pipe at the cooldown path reads as no cooldown, without blocki
   }
 });
 
+test("a cooldown file over its limit reads as no cooldown, also when it grows after the check (#343)", () => {
+  const hub = temp("arev-cooldown-size-"), saved = process.env.AGENTHUB_HOME;
+  process.env.AGENTHUB_HOME = hub;
+  const realFstat = fs.fstatSync;
+  try {
+    const file = join(hub, "review", "host-cooldown.json"), limit = 64 * 1024;
+    mkdirSync(dirname(file), { recursive: true });
+    const text = JSON.stringify([{ host: "kimi", since: new Date().toISOString(), until: new Date(Date.now() + 3_600_000).toISOString(), source: "manual" }]);
+    writeFileSync(file, text.padEnd(limit));
+    expect([...activeCooldowns().keys()]).toEqual(["kimi"]);
+    writeFileSync(file, text.padEnd(limit + 1));
+    expect(activeCooldowns().size).toBe(0);
+    writeFileSync(file, text);
+    let grown = 0;
+    const spy = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => {
+      const stat = realFstat(fd);
+      if (grown === 0) { writeFileSync(file, text.padEnd(limit + 1)); grown += 1; }
+      return stat;
+    }) as typeof fs.fstatSync);
+    try { expect(activeCooldowns().size).toBe(0); } finally { spy.mockRestore(); }
+    expect(grown).toBe(1);
+  } finally {
+    if (saved === undefined) delete process.env.AGENTHUB_HOME; else process.env.AGENTHUB_HOME = saved;
+    rmSync(hub, { recursive: true, force: true });
+  }
+});
+
 test("a cooldown file swapped after its descriptor is checked is read as it was (#290)", () => {
   const hub = temp("arev-cooldown-swap-"), saved = process.env.AGENTHUB_HOME;
   process.env.AGENTHUB_HOME = hub;

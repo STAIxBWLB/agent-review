@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ReviewMaterial } from "./anchor.ts";
 import { deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
-import { ledgerPath, Refusal, reviewHome, secretShaped, shown, type PacketBlock } from "./ledger.ts";
+import { ledgerPath, readUpTo, Refusal, reviewHome, secretShaped, shown, type PacketBlock } from "./ledger.ts";
 
 export type CopyInput = NonNullable<PacketBlock["subjectHashes"]>[number] & { bytes: Buffer };
 
@@ -45,14 +45,7 @@ function matchesFile(path: string, expected: Buffer): boolean {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size !== expected.length) return false;
-    const actual = Buffer.alloc(expected.length + 1);
-    let size = 0;
-    while (size < actual.length) {
-      const count = readSync(fd, actual, size, actual.length - size, null);
-      if (count === 0) break;
-      size += count;
-    }
-    return actual.subarray(0, size).equals(expected);
+    return readUpTo(fd, expected.length + 1).equals(expected);
   } finally {
     closeSync(fd);
   }
@@ -164,14 +157,8 @@ function boundedCopyRead(directory: string, name: string, limit: number): Buffer
     const named = lstatSync(path);
     if (!info.isFile() || !named.isFile() || info.dev !== named.dev || info.ino !== named.ino ||
         info.size > limit || realpathSync(directory) !== directory) return undefined;
-    const bytes = Buffer.alloc(info.size + 1);
-    let length = 0;
-    while (length < bytes.length) {
-      const count = readSync(fd, bytes, length, bytes.length - length, null);
-      if (count === 0) break;
-      length += count;
-    }
-    return length === info.size ? bytes.subarray(0, length) : undefined;
+    const bytes = readUpTo(fd, info.size + 1);
+    return bytes.length === info.size ? bytes : undefined;
   } finally {
     closeSync(fd);
   }

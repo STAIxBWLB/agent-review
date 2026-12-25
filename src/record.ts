@@ -567,7 +567,7 @@ export function assertApprovalObligations(events: readonly LedgerEvent[], record
 }
 
 const interactive = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
-const stderrTty = (): boolean => Boolean(process.stderr.isTTY);
+export const stderrTty = (): boolean => Boolean(process.stderr.isTTY);
 
 /**
  * A malformed invocation, thrown rather than printed: `src/cli.ts` answers a `PacketUsageError` with `EXIT.usage` and
@@ -577,7 +577,8 @@ const usageError = (message: string): never => {
   throw new PacketUsageError(message);
 };
 
-function failure(error: unknown): number {
+/** Print a refusal with its next step and return the failing exit code; anything else is thrown on. */
+export function failure(error: unknown): number {
   if (!(error instanceof Refusal)) throw error;
   for (const line of errorLine("arev", error.message, "", { tty: stderrTty(), next: error.next })) console.error(line);
   return EXIT.fail;

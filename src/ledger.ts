@@ -22,6 +22,21 @@ export class Refusal extends Error {
   }
 }
 
+/**
+ * The bytes from `fd`'s current position to the end of the file, at most `length`. Pass one byte more than you accept:
+ * a file that grew after `fstat` then comes back over the limit instead of cut to it.
+ */
+export function readUpTo(fd: number, length: number): Buffer {
+  const buffer = Buffer.alloc(length);
+  let size = 0;
+  while (size < length) {
+    const count = readSync(fd, buffer, size, length - size, null);
+    if (count === 0) break;
+    size += count;
+  }
+  return buffer.subarray(0, size);
+}
+
 /** Events a review writes. `gate` and `post` are the merge-time gate of `arev gate` (V1 T4); they share the file. */
 export interface ReviewSource {
   format: "ocr" | "brief" | "hub";

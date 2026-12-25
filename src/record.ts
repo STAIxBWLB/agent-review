@@ -17,12 +17,12 @@ import { blocksApproval, findingTally, ledgerFindingsForHead, positionalFindingI
 import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
 import { sanitize } from "./frame.ts";
-import { decisionCommand, repeatedDecision, roundSignal } from "./review-rounds.ts";
+import { CONDUCTOR_ROUTE, decisionCommand, repeatedDecision, roundSignal } from "./review-rounds.ts";
 import {
-  FINDING_CATEGORIES, MAX_REPORT_BYTES, RESOLVE_DISPOSITIONS, REVIEW_DECISIONS, Refusal, delegationMatchesRecord, keepDescription,
+  DELEGATION_BASES, FINDING_CATEGORIES, MAX_REPORT_BYTES, RESOLVE_DISPOSITIONS, REVIEW_DECISIONS, Refusal, delegationMatchesRecord, keepDescription,
   recordIncomplete, storedCategory, appendEvent, appendEventAt, canonicalJson, eventShaped, ledgerPath, lineShaped, readLedger,
   readLedgerSnapshotAt, recordId, reviewHome, reviewProjectId, secretShaped, shown, stringsIn, withLedgerLock,
-  withLedgerLockAt, type Delegation, type FindingCategory, type LedgerEvent, type PacketBlock, type RecordFinding,
+  withLedgerLockAt, type Delegation, type DelegationBasis, type FindingCategory, type LedgerEvent, type PacketBlock, type RecordFinding,
   type ReviewDecision, type ReviewRecordV1, type RubricScore,
 } from "./ledger.ts";
 import { bindPacketContract, buildPacket, PacketUsageError, type PacketRequest } from "./packet.ts";
@@ -31,7 +31,7 @@ import { DEFAULT_ADVISORY_CAP, MAX_ADVISORY_CAP, parseReviewMd } from "./review-
 import { readRules } from "./rules.ts";
 import {
   COVERAGE_PREFIX, FULL_OID, PACKET_ID, coverageState, inThread, isDecision, ledgerEventsView, receiptActor, instructionRef,
-  replayWithoutDelegations, threadAtHead, threadOf, type ActionEvent, type Attribution, type ThreadSelector,
+  basisWords, replayWithoutDelegations, threadAtHead, threadOf, type ActionEvent, type Attribution, type ThreadSelector,
 } from "./view.ts";
 // The ledger replay is read from here by everything that used to import it from this module; `view.ts` sits below
 // `packet.ts` so the packet brief can read the same replay an approval is judged by.
@@ -359,7 +359,7 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
       // decision, and `arev gate` reads the disposition this writes. Only `arev resolve --as accepted` states it, and that
       // command needs a report of the id first, so the next step starts by recording the finding as open.
       refuse(`${at} states accepted; accepted is the person's decision and is not a report's to make`,
-        `record the finding as open, then run arev resolve ${shown(id)} --as accepted --rationale "<what was accepted>" from your own terminal`);
+        `record the finding as open, then run arev resolve ${shown(id)} --as accepted --rationale "<what was accepted>" from your own terminal${CONDUCTOR_ROUTE}`);
     }
     if (disposition === "false_positive" && !evidence?.length) {
       refuse(`${at} is a false_positive without evidence`, "add evidence (path:line or a command's output) that settles it, or record it as open");
@@ -761,9 +761,9 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
   if (as === "accepted" && !options.person && source !== "conductor") {
     if (coveragePath !== undefined) {
       throw new Refusal("Accepting skipped coverage needs a person's interactive terminal",
-        'get the coverage id from arev show and run arev resolve "<coverage-id>" --as accepted --rationale "<reason>" at your terminal');
+        'get the coverage id from arev show and run arev resolve "<coverage-id>" --as accepted --rationale "<reason>" at your terminal' + CONDUCTOR_ROUTE);
     }
-    throw new Refusal("accepted is the person's decision and is refused outside an interactive terminal", `run arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" from your own terminal`);
+    throw new Refusal("accepted is the person's decision and is refused outside an interactive terminal", `run arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" from your own terminal${CONDUCTOR_ROUTE}`);
   }
   if (as === "accepted" && rationale === undefined) throw new Refusal("--as accepted needs --rationale", `pass --rationale "<what was accepted>"`);
   let issue: string | undefined;
@@ -912,7 +912,9 @@ export type ConductorAction = Readonly<ConductorTarget & (
   | { kind: "resolve"; pr: ThreadSelector; record: string; finding: string; as: ResolveOptions["as"];
       rationale?: string; evidence?: readonly string[]; issue?: string }
 )>;
-export interface ConductorConfirmation { actor: string; instruction: string; digest: string }
+/** `matched` (the default): the host matched every operand against the person's instruction. `reported`: the host
+ * authenticated the session and checked the target, and the conductor reported the choice from the person's words (#332). */
+export interface ConductorConfirmation { actor: string; instruction: string; digest: string; basis?: DelegationBasis }
 type DelegatedEvent = ActionEvent & { by: "agent"; actor: string; head: string; delegation: Delegation };
 export interface ConductorResult { status: "applied" | "already_applied"; event: DelegatedEvent }
 
@@ -999,7 +1001,7 @@ function checkTarget(cwd: string, events: LedgerEvent[], action: ConductorAction
 }
 
 /** Trusted host boundary. The host authenticates the peer and verifies the direct instruction against this exact
- * request, including the live PR pins. No CLI, MCP handler or ledger field provides that authority. */
+ * request, including the live PR pins, or states the weaker `reported` basis. No CLI, MCP handler or ledger field provides that authority. */
 export function applyConductorAction(cwd: string, raw: ConductorAction,
   confirm: (action: ConductorAction, digest: string) => ConductorConfirmation | undefined,
   options: { home?: string } = {},
@@ -1009,11 +1011,13 @@ export function applyConductorAction(cwd: string, raw: ConductorAction,
   if (action.project !== reviewProjectId(cwd)) actionRefusal("The action belongs to another repository.");
   const digest = createHash("sha256").update(canonicalJson(action)).digest("hex");
   const receipt = closed(typeof confirm === "function" ? confirm(action, digest) : undefined,
-    ["actor", "instruction", "digest"], "conductor confirmation");
+    ["actor", "instruction", "digest", "basis"], "conductor confirmation");
   const actor = receipt?.actor, instruction = receipt?.instruction;
   if (receipt?.digest !== digest || typeof actor !== "string" || !receiptActor.test(actor) ||
       /^(person|user|agent)$/i.test(actor) || typeof instruction !== "string" || !instructionRef.test(instruction) ||
       eventShaped(receipt)) return actionRefusal("No valid host confirmation for this action.");
+  const basis = receipt.basis === undefined ? "matched" : DELEGATION_BASES.find(known => known === receipt.basis);
+  if (basis === undefined) return actionRefusal("The confirmation basis must be matched or reported.");
   return withLedgerLockAt(file, { home }, () => {
     if (action.project !== reviewProjectId(cwd) || ledgerPath(cwd, { home }) !== file) {
       return actionRefusal("The review repository changed during confirmation.");
@@ -1024,7 +1028,8 @@ export function applyConductorAction(cwd: string, raw: ConductorAction,
     if (prior.length) {
       const applied = prior[0]!;
       if (prior.length !== 1 || applied.actor !== actor || applied.by !== "agent" ||
-          applied.delegation?.digest !== digest || applied.delegation.record !== action.record ||
+          applied.delegation?.digest !== digest || (applied.delegation.basis ?? "matched") !== basis ||
+          applied.delegation.record !== action.record ||
           applied.delegation.project !== action.project || applied.delegation.revision !== action.revision ||
           applied.head !== action.head || applied.pr !== (action.pr === "none" ? undefined : action.pr) ||
           applied.as !== action.as || (action.kind === "decide" ? applied.type !== "decision" :
@@ -1036,7 +1041,9 @@ export function applyConductorAction(cwd: string, raw: ConductorAction,
     if (revision !== action.revision) return actionRefusal("The ledger changed after confirmation.");
     checkTarget(cwd, events, action);
     const delegation: Delegation = { instruction, digest, revision, project: action.project, record: action.record,
-      ...(action.record === null ? { base: action.base } : {}) };
+      ...(action.record === null ? { base: action.base } : {}),
+      // A matched action is written as it always was; only the weaker basis needs a mark.
+      ...(basis === "reported" ? { basis } : {}) };
     const append = (event: ActionEvent): ConductorResult => {
       const attributed = { ...event, by: "agent" as const, actor, head: action.head, delegation };
       appendEventAt(file, attributed, { home, revision });
@@ -1067,7 +1074,7 @@ export function decideCommand(cwd: string, args: readonly string[]): number {
   try {
     if (!interactive()) {
       throw new Refusal("Only the person can record a review decision in an interactive terminal",
-        `from your own terminal, run ${decisionCommand(pr)}`);
+        `from your own terminal, run ${decisionCommand(pr)}${CONDUCTOR_ROUTE}`);
     }
     const event = decisionEvent(pr, as, rationale);
     const repeated = withLedgerLock(ledgerPath(cwd), () => {
@@ -1118,7 +1125,8 @@ export function showCommand(cwd: string, args: readonly string[]): number {
       console.log(`  ${finding.severity === "important" ? "!" : "-"} ${finding.id} ${finding.disposition}${finding.issue ? ` (${finding.issue})` : ""}${finding.path ? ` ${finding.path}` : ""}${oneLine ? `: ${oneLine.replace(/\s+/g, " ").slice(0, 160)}` : ""}`);
     }
     const who = (entry: Attribution) => `${entry.by}${entry.actor ? " " + entry.actor : ""}` +
-      (entry.instruction ? ` (instruction ${entry.instruction}, record ${entry.record ?? "none"})` : "");
+      (entry.instruction ? ` (instruction ${entry.instruction}, record ${entry.record ?? "none"})` : "") +
+      (entry.basis === undefined ? "" : `, ${basisWords(entry.basis)}`);
     for (const decision of view.decisions ?? []) {
       console.log(`  decision ${decision.as} for PR ${decision.pr} by ${who(decision)}${decision.head ? " at " + decision.head : ""}`);
     }

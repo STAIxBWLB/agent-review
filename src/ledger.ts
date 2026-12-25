@@ -41,7 +41,12 @@ export interface Delegation {
   base?: string;
   /** The earlier report is evidence only. The selected record above still scopes replay. */
   source?: { record: string; head: string };
+  /** #332: the conductor reported the choice from the person's words. Absent means the host matched every operand. */
+  basis?: DelegationBasis;
 }
+
+export const DELEGATION_BASES = ["matched", "reported"] as const;
+export type DelegationBasis = typeof DELEGATION_BASES[number];
 
 export type LedgerEvent =
   | { v: 1; type: "packet"; at: string; packet: PacketBlock; review?: { advisory_cap?: number; hardcoded_tunable?: "on" | "off" }; copy?: { manifestSha256: string } }

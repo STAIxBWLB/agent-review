@@ -154,10 +154,13 @@ export function decisionCommand(pr: number): string {
   return `arev decide --pr ${pr} --as redesign|narrow|split|continue --rationale "..."`;
 }
 
+/** Follows a terminal command in a refusal: the one other route by which the person's decision is recorded (#332). */
+export const CONDUCTOR_ROUTE = ", or a host with an authorized conductor can record the person's decision";
+
 export function reviewStopItem(events: readonly LedgerEvent[], pr: number, stopAfter: number): string | undefined {
   const { stoppedAfter } = replayRounds(events, pr, stopAfter);
   if (stoppedAfter === undefined) return undefined;
-  return `review stopped for PR ${pr} after ${stoppedAfter} heads with open blocking findings; a person records the choice with ${decisionCommand(pr)}`;
+  return `review stopped for PR ${pr} after ${stoppedAfter} heads with open blocking findings; a person records the choice with ${decisionCommand(pr)}${CONDUCTOR_ROUTE}`;
 }
 
 /** #197: a record that reviewed no path is not a review of the PR. */

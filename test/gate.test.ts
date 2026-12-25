@@ -1280,7 +1280,7 @@ test("AC1, AC3, AC5: a later approval gates only after the person records the PR
   const stopped = gate();
   expect(stopped.code).toBe(1);
   expect(JSON.parse(stopped.stdout).open).toEqual([
-    'review stopped for PR 7 after 5 heads with open blocking findings; a person records the choice with arev decide --pr 7 --as redesign|narrow|split|continue --rationale "..."',
+    'review stopped for PR 7 after 5 heads with open blocking findings; a person records the choice with arev decide --pr 7 --as redesign|narrow|split|continue --rationale "...", or a host with an authorized conductor can record the person\'s decision',
   ]);
 
   const other = { ...subject, pr: 8 };
@@ -1571,7 +1571,7 @@ test("#283 a PR-only decision requires a latched stop and local head/base histor
   expect(gateReport(repo, { home, head, pr: 7 }).ok).toBe(false);
 });
 
-test("AC3: a conductor decision does not pass a gate, and accepted results stay in the selected PR record", () => {
+for (const basis of ["matched", "reported"] as const) test(`AC3, #332 AC5 (${basis}): a conductor decision does not pass a gate, and accepted results stay in the selected PR record`, () => {
   const { repo, base, head, home } = fixture();
   const recordPr = (pr: 7 | 8, findingId: string): string => {
     const subject: Subject = { kind: "range", base, head, mergeBase: base, pr };
@@ -1601,7 +1601,7 @@ test("AC3: a conductor decision does not pass a gate, and accepted results stay 
   const decision = conductorSnapshot(repo, { home });
   applyConductorAction(repo, { kind: "decide", pr: 7, head, record: pr7Record, project: decision.project,
     revision: decision.revision, as: "split", rationale: "Narrow the change before continuing." },
-  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-1", digest }), { home });
+  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-1", digest, basis }), { home });
 
   const afterDecision = [7, 8].map(pr => gateReport(repo, { head, pr, home }));
   expect(afterDecision.every(result => !result.ok)).toBe(true);
@@ -1612,7 +1612,7 @@ test("AC3: a conductor decision does not pass a gate, and accepted results stay 
   applyConductorAction(repo, { kind: "resolve", pr: 7, head, record: pr7Record, project: coverageSnapshot.project,
     revision: coverageSnapshot.revision, as: "accepted", finding: "coverage:src/b.ts",
     rationale: "The skipped file is outside the narrowed change." },
-  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-2", digest }), { home });
+  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-2", digest, basis }), { home });
 
   const coverage7 = gateReport(repo, { head, pr: 7, home });
   const coverage8 = gateReport(repo, { head, pr: 8, home });
@@ -1627,7 +1627,7 @@ test("AC3: a conductor decision does not pass a gate, and accepted results stay 
   applyConductorAction(repo, { kind: "resolve", pr: 7, head, record: pr7Record, project: findingSnapshot.project,
     revision: findingSnapshot.revision, as: "accepted", finding: "bugs:pr-seven",
     rationale: "The risk was accepted in the conductor session." },
-  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-3", digest }), { home });
+  (_action, digest) => ({ actor: "pilot", instruction: "fixture-decision-3", digest, basis }), { home });
 
   expect(gateReport(repo, { head, pr: 7, home })).toMatchObject({ ok: true, coverage: { accepted: 1 }, open: [] });
   expect(gateReport(repo, { head, pr: 8, home })).toMatchObject({ ok: false, coverage: { accepted: 0 } });

@@ -2,8 +2,22 @@
 
 ## Unreleased
 
+## 0.37.2
+
+A finished `arev run` review is no longer lost to an open blocker the reviewer
+was not told about, to Cargo's target artifacts or to Bun's default automatic
+install.
+
 - `arev run` now names the PR's open blocking findings in the reviewer's prompt, on every host. A reviewer that has the arev tools gets the refusal from its own `arev_record` and can correct the report in the same run. Before, a missed finding was refused only at recording and the whole review was lost (#345).
 - Cargo's target artifacts and Bun's default automatic install no longer void a review. `arev run` sends the artifacts to a private directory beside the checkout and stops the install. A new or updated `Cargo.lock`, or Bun with `install.auto` set to `fallback` or `force`, still writes in the checkout and voids the review. When something else changes the checkout, the refusal now names up to five changed paths. `arev checkouts remove --changed` also removes the two new directories after an interrupted run (#346).
+- A path that contains a literal backslash is now checked against the deny list by its own spelling too, in every command that screens paths (#346).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.37.2`.
+`CORE_CONTRACT` stays 4.4.0. Ledgers written by 0.37.1 or earlier replay
+unchanged. Inside a review, `bun file.ts` with a missing dependency now fails
+instead of installing it.
 
 ## 0.37.1
 

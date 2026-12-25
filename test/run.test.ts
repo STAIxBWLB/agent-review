@@ -535,7 +535,9 @@ test("#328 only the interrupted Git initialization lock permits timeout cleanup"
   });
 });
 
-for (const mode of ["slow", "registered", "partial", "failure", "signal"] as const) {
+for (const mode of ["slow", "registered", "partial", "failure", "signal", "late", "late-custom", "custom"] as const) {
+  const seconds = mode === "late-custom" ? 7 : mode === "custom" ? 3600 : 60;
+  const completes = mode === "slow" || mode === "custom";
   test(`#328 detached checkout budget and cleanup: ${mode}`, () => {
     const { dir, home, git, sandbox, bin, userHome, out, starts } = reviewer("json");
     const other = join(sandbox, "other");
@@ -558,34 +560,57 @@ for (const mode of ["slow", "registered", "partial", "failure", "signal"] as con
         const stderr = "fatal: /private/hidden: No space left on device " + "x".repeat(5000);
         if (mode === "failure") return { status: 128, stderr };
         if (mode === "signal") return { status: null, signal: "SIGTERM", stderr: "" };
-        if (opts.timeout !== 60000) throw Error("unexpected checkout budget");
+        if (opts.timeout !== ${seconds * 1000}) throw Error("unexpected checkout budget");
         if (mode === "partial") fs.mkdirSync(checkout);
         else {
           const added = spawn(file, args, opts);
-          if (added.status !== 0 || opts.timeout > (mode === "slow" ? 25000 : 61000)) return added;
+          // A child that defers SIGTERM finishes and exits 0 after the timeout was reported (#330).
+          if (mode.startsWith("late")) return { ...added, error: { code: "ETIMEDOUT" } };
+          if (added.status !== 0 || ${completes}) return added;
         }
         fs.writeFileSync(checkout + "/partial", "incomplete");
         return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stderr };
       };
     `);
     const result = spawnSync(process.execPath, ["--preload", preload, join(import.meta.dir, "../bin/arev.js"),
-      "run", "--pr", "7", "--implementer", "qwen", "--out", out], { cwd: dir, encoding: "utf8",
+      "run", "--pr", "7", "--implementer", "qwen", "--out", out,
+      ...(seconds === 60 ? [] : ["--checkout-timeout", String(seconds)])], { cwd: dir, encoding: "utf8",
       env: { ...process.env, HOME: userHome, AGENTHUB_HOME: home, PATH: `${bin}:/usr/bin:/bin`,
         GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: dir,
         CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "" } });
-    if (mode === "slow") expect(result.status, result.stderr).toBe(0);
+    if (completes) expect(result.status, result.stderr).toBe(0);
     else {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain(mode === "failure" ? "no space left on device" :
-        mode === "signal" ? "Git received SIGTERM" : "timed out after 60 seconds");
+        mode === "signal" ? "Git received SIGTERM" : `timed out after ${seconds} seconds`);
+      if (mode !== "failure" && mode !== "signal") expect(result.stderr).toContain("--checkout-timeout");
       expect(result.stderr).not.toMatch(/hidden|xxxxx|worktree permissions|cleanup incomplete/);
     }
-    expect(starts()).toBe(mode === "slow" ? 1 : 0);
+    expect(starts()).toBe(completes ? 1 : 0);
     expect(existsSync(dirname(readFileSync(trace, "utf8")))).toBe(false);
     expect(git("worktree", "list", "--porcelain")).toBe(before);
     expect(readFileSync(join(other, "keep"), "utf8")).toBe("untouched");
   });
 }
+
+test("#330 an invalid --checkout-timeout is refused with the accepted range", () => {
+  const { cli, out, starts } = reviewer("json");
+  for (const value of ["", "0", "-5", "1.5", "1e2", "0x10", " 60", "60s", "abc", "3601", "99999999999999999999"]) {
+    for (const args of [[`--checkout-timeout=${value}`], ["--checkout-timeout", value]]) {
+      const result = cli("run", "--pr", "7", "--implementer", "qwen", "--out", out, ...args);
+      expect(result.status, args.join(" ")).toBe(2);
+      expect(result.stderr, args.join(" ")).toContain("whole number of seconds from 1 to 3600 to --checkout-timeout");
+    }
+  }
+  expect(starts()).toBe(0);
+});
+
+test("#330 a printed retry keeps --checkout-timeout", () => {
+  const { cli, out } = reviewer("malformed-raw-json");
+  const result = cli("run", "--pr", "7", "--implementer", "qwen", "--checkout-timeout", "300", "--out", out);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/arev run --pr 7 .*--checkout-timeout 300/);
+});
 
 test("run records the exact PR packet, attests the host, and gates", () => {
   const { cli, dir, home, out, head, git } = reviewer("json");

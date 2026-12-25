@@ -525,51 +525,48 @@ test("a self-review needs both the fallback and [gate] same_family = allow; a de
   expect(gated(allowing.repo, allowing.base, allowing.head, fallback).ok).toBe(true);
 });
 
+/** The gate report for a fixture head whose only record is by `reviewer`. */
+function gatedBy(f: { repo: string; base: string; head: string }, reviewer: Record<string, unknown>) {
+  const home = temp("arev-hub-"), subject: Subject = { kind: "range", base: f.base, head: f.head, mergeBase: f.base };
+  seed({ repo: f.repo, home, subject, record: recordFor(subject, { reviewer }) });
+  return gateReport(f.repo, { head: f.head, home });
+}
+
 test("issue #190: a suffixed peer id of the implementer's family is a same-family review; unknown and cross families pass", () => {
   const denying = fixture();
   const allowing = fixture('# Review\n[gate]\nsame_family = "allow"\n');
-  const gated = (f: { repo: string; base: string; head: string }, reviewer: Record<string, unknown>) => {
-    const home = temp("arev-hub-"), subject: Subject = { kind: "range", base: f.base, head: f.head, mergeBase: f.base };
-    seed({ repo: f.repo, home, subject, record: recordFor(subject, { reviewer }) });
-    return gateReport(f.repo, { head: f.head, home });
-  };
   // AC2
   const runner = { id: "claude-arev-runner", modelFamily: "anthropic", started: "self", implementer: "claude", sameFamilyFallback: false };
-  const refused = gated(denying, runner);
+  const refused = gatedBy(denying, runner);
   expect(refused.ok).toBe(false);
   expect(refused.open).toEqual(["the reviewer claude-arev-runner is the implementer's family (anthropic); a same-family review passes only with sameFamilyFallback and [gate] same_family = \"allow\""]);
-  expect(gated(allowing, { ...runner, sameFamilyFallback: true }).ok).toBe(true);
-  expect(gated(denying, { ...runner, sameFamilyFallback: true }).ok).toBe(false);
+  expect(gatedBy(allowing, { ...runner, sameFamilyFallback: true }).ok).toBe(true);
+  expect(gatedBy(denying, { ...runner, sameFamilyFallback: true }).ok).toBe(false);
   // AC3: jcode's family is unknown.
-  expect(gated(denying, { id: "codex", modelFamily: "openai", started: "self", implementer: "jcode", sameFamilyFallback: false }).ok).toBe(true);
+  expect(gatedBy(denying, { id: "codex", modelFamily: "openai", started: "self", implementer: "jcode", sameFamilyFallback: false }).ok).toBe(true);
   // AC4: legacy cross reviews in either direction, with free-text families as old ledgers hold them.
-  expect(gated(denying, { id: "codex", modelFamily: "gpt", started: "self", implementer: "claude", sameFamilyFallback: false }).ok).toBe(true);
-  expect(gated(denying, { id: "claude", modelFamily: "claude", started: "self", implementer: "codex", sameFamilyFallback: false }).ok).toBe(true);
+  expect(gatedBy(denying, { id: "codex", modelFamily: "gpt", started: "self", implementer: "claude", sameFamilyFallback: false }).ok).toBe(true);
+  expect(gatedBy(denying, { id: "claude", modelFamily: "claude", started: "self", implementer: "codex", sameFamilyFallback: false }).ok).toBe(true);
 });
 
 test("issue #209: an unknown reviewer family fails the gate unless [gate] same_family = allow", () => {
   const denying = fixture();
   const allowing = fixture('# Review\n[gate]\nsame_family = "allow"\n');
-  const gated = (f: { repo: string; base: string; head: string }, reviewer: Record<string, unknown>) => {
-    const home = temp("arev-hub-"), subject: Subject = { kind: "range", base: f.base, head: f.head, mergeBase: f.base };
-    seed({ repo: f.repo, home, subject, record: recordFor(subject, { reviewer }) });
-    return gateReport(f.repo, { head: f.head, home });
-  };
   // AC1: a Pi run on a local model, as an old record replays it too.
   const pi = { id: "pi", modelFamily: "local-model", started: "self", implementer: "codex", sameFamilyFallback: false };
-  const refused = gated(denying, pi);
+  const refused = gatedBy(denying, pi);
   expect(refused.ok).toBe(false);
   expect(refused.open).toEqual(["the reviewer pi's model family (local-model) is unknown, so independence cannot be checked; it passes only with [gate] same_family = \"allow\""]);
-  expect(gated(allowing, pi).ok).toBe(true);
+  expect(gatedBy(allowing, pi).ok).toBe(true);
   // AC2: a known family different from the implementer's still passes, a Pi record with an observed family included.
-  expect(gated(denying, { ...pi, modelFamily: "anthropic" }).ok).toBe(true);
+  expect(gatedBy(denying, { ...pi, modelFamily: "anthropic" }).ok).toBe(true);
   // Same-id and same-family keep their messages.
-  expect(gated(denying, { ...pi, id: "codex", modelFamily: "local-model" }).open)
+  expect(gatedBy(denying, { ...pi, id: "codex", modelFamily: "local-model" }).open)
     .toEqual(['the reviewer codex is the implementer; a self-review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
-  expect(gated(denying, { ...pi, modelFamily: "openai" }).open)
+  expect(gatedBy(denying, { ...pi, modelFamily: "openai" }).open)
     .toEqual(['the reviewer pi is the implementer\'s family (openai); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
   // A versioned id naming another family does not hide a recorded family that matches the implementer's.
-  expect(gated(denying, { ...pi, id: "qwen3-coder", modelFamily: "openai" }).open)
+  expect(gatedBy(denying, { ...pi, id: "qwen3-coder", modelFamily: "openai" }).open)
     .toEqual(['the reviewer qwen3-coder is the implementer\'s family (openai); a same-family review passes only with sameFamilyFallback and [gate] same_family = "allow"']);
 });
 

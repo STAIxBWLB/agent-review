@@ -15,7 +15,7 @@ import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { ApprovalObligationRefusal, assertReviewReportSafe, inThread, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { anchorDroppedNote, ApprovalObligationRefusal, assertReviewReportSafe, inThread, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, CONDUCTOR_ROUTE, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
@@ -1211,7 +1211,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     try {
       id = raw === undefined
         ? importReviewFile(root, file, "brief", run).id
-        : recordReview(root, raw, { label: file, run }).id;
+        : recordReview(root, raw, { label: file, run, onAnchorDropped: finding => console.error(anchorDroppedNote(finding)) }).id;
     } catch (error) {
       observed.cause = error instanceof ApprovalObligationRefusal ? "invalid-report"
         : raw === undefined ? "unknown" : "recording-error";

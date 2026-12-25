@@ -42,10 +42,10 @@ export type ReviewMaterial =
  * spelling deny-listed. Projected-diff selectors stay deferred. Upstream calls this with no extra deny list, so the
  * `@staix/agent-mem/platform` list is the whole rule.
  */
-function insideRepo(path: string): boolean {
+function insideRepo(path: string, refused: readonly string[] = [".git", ".agenthub"]): boolean {
   const parts = path.split("/");
   return !!path && !path.startsWith("/")
-    && parts.every(part => !!part && part !== "." && part !== ".." && ![".git", ".agenthub"].includes(foldPathSegment(part)))
+    && parts.every(part => !!part && part !== "." && part !== ".." && !refused.includes(foldPathSegment(part)))
     && !deniedReportPath(path);
 }
 
@@ -176,10 +176,33 @@ function writeText(value: string, maxBytes: number, field: string): string {
 }
 /** The hub write boundary. Quote selector text stays byte-bounded and exact; other stored text is sanitized here. */
 export function parseReviewAnchor(value: unknown): ReviewAnchor {
+  return parseAnchor(value);
+}
+
+/**
+ * The path of an anchor that `parseReviewAnchor` refuses only for its `.agenthub` segment, else `undefined` (#339).
+ * Every other rule, selector bounds included, still has to hold, so the caller may drop the anchor and keep the finding.
+ */
+export function agenthubAnchorPath(value: unknown): string | undefined {
+  try {
+    parseAnchor(value);
+    return undefined;
+  } catch {
+    // Refused. The second parse says whether the segment is the only cause.
+  }
+  try {
+    parseAnchor(value, [".git"]);
+    return (value as ReviewAnchor).path;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseAnchor(value: unknown, refused?: readonly string[]): ReviewAnchor {
   const problems = reviewAnchorContractProblems(value);
   if (problems.length) return failShape(problems);
   const row = value as ReviewAnchor, path = writeText(row.path, 4096, "path");
-  if (/[\p{Cc}\p{Cf}\\]/u.test(path) || /^[a-z]:/i.test(path) || !insideRepo(path)) return fail("path");
+  if (/[\p{Cc}\p{Cf}\\]/u.test(path) || /^[a-z]:/i.test(path) || !insideRepo(path, refused)) return fail("path");
   const selectors = row.selectors.map((selector, index): ReviewSelector => {
     switch (selector.kind) {
       case "lineRange":

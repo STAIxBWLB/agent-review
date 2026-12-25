@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as core from "@staix/agent-review/core";
+import { agenthubAnchorPath } from "../src/anchor.ts";
 import { inReviewSession } from "../src/review-git.ts";
 import { approvalGuidance, previousRounds } from "../src/review-rounds.ts";
 import { approvalObligations, assertApprovalObligations, decideCommand, ledgerEventsView, parseReviewRecord, recordCommand, resolveCommand, resolveFindingAt } from "../src/record.ts";
@@ -512,6 +513,101 @@ test("the review skill's finding example matches the record format", () => {
     path: "src/a.ts",
     anchor: { path: "src/a.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] },
   });
+});
+
+const HUB_FILE = ".agenthub/sdlc.toml";
+const hubAnchor = (changes: Record<string, unknown> = {}): Record<string, unknown> =>
+  ({ path: HUB_FILE, side: "head", selectors: [{ kind: "lineRange", startLine: 1, endLine: 2 }], ...changes });
+/** Parse one finding against a packet whose units include the hub file and any other path a case names. */
+function parseHub(change: Record<string, unknown>, extra: string[] = []) {
+  const packet = packetFor(HEAD), units = [...UNITS, HUB_FILE, ...extra], dropped: string[] = [];
+  const report = reportFor(HEAD, { coverage: { reviewed: units, skipped: [] }, findings: [finding(change)] });
+  const parse = () => parseReviewRecord(report, {
+    packet: { ...packet, units: units.map(path => ({ path, status: "M", insertions: 1, deletions: 0 })) },
+    onAnchorDropped: id => dropped.push(id),
+  }).findings[0]!;
+  return { parse, dropped };
+}
+
+test("#339 AC1, AC2: an anchor on a reviewed .agenthub file is dropped and the finding keeps its path", () => {
+  for (const change of [{ path: HUB_FILE, anchor: hubAnchor() }, { anchor: hubAnchor() }]) {
+    const { parse, dropped } = parseHub(change);
+    expect(parse()).toEqual({ ...finding({ path: HUB_FILE }) } as ReturnType<typeof parse>);
+    expect(dropped).toEqual(["bugs:missing-frame"]);
+  }
+  // The callback is optional, and an anchor that can be stored is still stored.
+  const kept = parseHub({ anchor: hubAnchor({ path: "src/a.ts" }) });
+  expect(kept.parse().anchor).toMatchObject({ path: "src/a.ts" });
+  expect(kept.dropped).toEqual([]);
+});
+
+test("#339 AC3: every other refused anchor path still refuses the report", () => {
+  const refused = [".git/config", ".agenthub/.git/config", ".agenthub/../src/a.ts", "/.agenthub/sdlc.toml", ".agenthub/a\u0007.toml", ".agenthub/.env"];
+  for (const path of refused) {
+    const { parse, dropped } = parseHub({ anchor: hubAnchor({ path }) });
+    expect(parse, path).toThrow("findings[0].anchor is invalid: review anchor path is invalid");
+    // The packet does not list these, so check on its own that the anchor rule never offers them as droppable.
+    expect(agenthubAnchorPath(hubAnchor({ path })), path).toBeUndefined();
+    expect(dropped).toEqual([]);
+  }
+  expect(agenthubAnchorPath(hubAnchor())).toBe(HUB_FILE);
+  const outside = parseHub({ anchor: hubAnchor({ path: ".agenthub/config.json" }) });
+  expect(outside.parse).toThrow("findings[0].anchor is invalid: review anchor path is invalid");
+  expect(outside.dropped).toEqual([]);
+  const differs = parseHub({ path: "src/a.ts", anchor: hubAnchor() });
+  expect(differs.parse).toThrow("path and findings[0].anchor.path differ");
+  expect(differs.dropped).toEqual([]);
+});
+
+test("#339 AC4: a malformed anchor on an .agenthub path still refuses the report", () => {
+  for (const change of [{ selectors: [] }, { selectors: [{ kind: "lineRange", startLine: 3, endLine: 1 }] }, { contentHash: "x" },
+    { extra: true }, { selectors: [{ kind: "structural", scheme: "s".repeat(129), ref: "r" }] }]) {
+    const { parse, dropped } = parseHub({ path: HUB_FILE, anchor: hubAnchor(change) });
+    expect(parse, JSON.stringify(change).slice(0, 60)).toThrow("findings[0].anchor is invalid");
+    expect(dropped).toEqual([]);
+  }
+});
+
+test("#339 no note is given for a report that is refused for another reason", () => {
+  const { parse, dropped } = parseHub({ anchor: hubAnchor(), text: "" });
+  expect(parse).toThrow("findings[0].text must be");
+  expect(dropped).toEqual([]);
+});
+
+test("#339 parseReviewAnchor itself still refuses an .agenthub path", () => {
+  expect(() => core.parseReviewAnchor(hubAnchor())).toThrow("review anchor path is invalid");
+});
+
+test("#339 arev record and arev import keep the finding and print one note on stderr", () => {
+  for (const command of ["record", "import"] as const) {
+    const { root, repo, home } = fixture();
+    const commit = (body: string) => {
+      mkdirSync(join(repo, ".agenthub"), { recursive: true });
+      writeFileSync(join(repo, HUB_FILE), body);
+      git(repo, ["add", "."]);
+      git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"]);
+      return gitOut(repo, ["rev-parse", "HEAD"]);
+    };
+    const base = commit("a = 1\n"), head = commit("a = 2\n");
+    const built = run(repo, home, "packet", "--from", base, "--to", head, "--json");
+    expect(built.code, built.stderr).toBe(0);
+    const packet = JSON.parse(built.stdout);
+    const coverage = { reviewed: [HUB_FILE], skipped: [] };
+    const reviewer = { id: "claude", modelFamily: "anthropic" };
+    const report = join(root, "report.json");
+    writeFileSync(report, JSON.stringify(command === "record"
+      ? reportFor(head, { packet: { id: packet.id, subject: packet.subject }, coverage, findings: [finding({ anchor: hubAnchor() })] })
+      : { head, base, packet_id: packet.id, reviewer, coverage, call: { ok: true },
+        findings: [{ id: "bugs:missing-frame", pass: "bugs", severity: "P1", text: "imported", path: HUB_FILE, line: 1 }] }));
+    const result = command === "record" ? run(repo, home, "record", report, "--json") : run(repo, home, "import", "--from", "brief", report);
+    expect(result.code, result.stderr).toBe(0);
+    if (command === "record") expect(Object.keys(JSON.parse(result.stdout))).toEqual(["id", "head", "verdict", "call", "findings", "blockingOpen"]);
+    expect(result.stderr).toBe("arev: note: finding bugs:missing-frame is recorded without its anchor, because an anchor cannot name a path under .agenthub; its path is kept\n");
+    const event = readLedger(repo, { home }).at(-1);
+    if (event?.type !== "record") throw new Error("missing record");
+    expect(event.record.findings[0]).toMatchObject({ id: "bugs:missing-frame", path: HUB_FILE });
+    expect(event.record.findings[0]).not.toHaveProperty("anchor");
+  }
 });
 
 test("an anchor must be valid and name the same path as its finding", () => {

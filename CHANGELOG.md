@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `arev run`, `arev record` and `arev import` no longer refuse a whole report because a finding is anchored to a reviewed file under `.agenthub/`. The finding is recorded with its path and without the anchor, and a note on stderr names it. The MCP `arev_record` tool records it the same way without a note. Every other invalid anchor is still refused (#339).
+- `CORE_CONTRACT` moves to 4.4.0 for the optional `onAnchorDropped` option of `parseReviewRecord` and `recordReview`. Return values and ledger events keep their shape (#339).
+
 ## 0.37.0
 
 `arev gate --inspect` explains missing or outdated review evidence in one JSON

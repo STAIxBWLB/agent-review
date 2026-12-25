@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { types } from "node:util";
 import { EXIT, errorLine } from "@staix/cli-output";
-import { parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "./anchor.ts";
+import { agenthubAnchorPath, parseReviewAnchor, reviewAnchorErrorMessage, type ReviewAnchor } from "./anchor.ts";
 import { blocksApproval, findingTally, ledgerFindingsForHead, positionalFindingId, type ReviewFinding, type ReviewFindingSet, type ReviewFindingTally } from "./findings.ts";
 import { deniedReportPath } from "./deny.ts";
 import { storedFamily } from "./family.ts";
@@ -190,6 +190,16 @@ export interface RecordOptions {
   implementer?: string;
   /** `--light`: the review was made without a REVIEW.md. Only the flag states it; the report may not carry it. */
   light?: boolean;
+  /**
+   * Called once for each finding kept without its anchor, with the finding's id, after the whole report is accepted
+   * (#339). The return value does not say it, so a caller that prints for a person passes this.
+   */
+  onAnchorDropped?: (finding: string) => void;
+}
+
+/** The note `arev run`, `arev record` and `arev import` print for a finding kept without its anchor (#339). */
+export function anchorDroppedNote(finding: string): string {
+  return `arev: note: finding ${echoName(finding)} is recorded without its anchor, because an anchor cannot name a path under .agenthub; its path is kept`;
 }
 
 /**
@@ -202,14 +212,18 @@ export interface RecordOptions {
  */
 export function parseReviewRecord(raw: unknown, options: RecordOptions): ReviewRecordV1 {
   const { retryCommand } = options;
+  const dropped: string[] = [];
+  let record: ReviewRecordV1;
   try {
-    return validateReviewRecord(raw, options);
+    record = validateReviewRecord(raw, options, dropped);
   } catch (error) {
     if (retryCommand && error instanceof Refusal && error.next.includes("arev record")) {
       throw new Refusal(error.message, error.next.replaceAll("arev record", () => retryCommand));
     }
     throw error;
   }
+  for (const finding of dropped) options.onAnchorDropped?.(finding);
+  return record;
 }
 
 function validateRubricScores(row: Record<string, unknown>, packet: PacketBlock): RubricScore[] | undefined {
@@ -254,7 +268,7 @@ function findingKind(value: unknown, packet: PacketBlock, field: string): string
     `use a kind defined for this packet, or omit ${field}`);
 }
 
-function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecordV1 {
+function validateReviewRecord(raw: unknown, options: RecordOptions, dropped: string[]): ReviewRecordV1 {
   const cap = options.maxAdvisories ?? DEFAULT_ADVISORY_CAP;
   if (!Number.isSafeInteger(cap) || cap < 0 || cap > MAX_FINDINGS) refuse(`the advisory cap ${cap} is not an integer in 0-${MAX_FINDINGS}`, `fix review.advisory_cap in the packet, or omit it for the default ${DEFAULT_ADVISORY_CAP}`);
   const row = closed(raw, RECORD_FIELDS, "the report");
@@ -339,16 +353,26 @@ function validateReviewRecord(raw: unknown, options: RecordOptions): ReviewRecor
       refuse(`${at}.id ${echoName(id)} is a positional label, which names a different finding on every review`,
         "rename it to a semantic id (the defect, not its number), such as security:denied-path-in-brief");
     }
-    const path = optionalText(finding, "path", MAX_PATH, `${at}.path`, "path");
+    const differ = (): never => refuse(`${at}.path and ${at}.anchor.path differ`, "use the same repository-relative path in both");
+    let path = optionalText(finding, "path", MAX_PATH, `${at}.path`, "path");
     let anchor: ReviewAnchor | undefined;
     if (finding.anchor !== undefined) {
       try {
         anchor = parseReviewAnchor(finding.anchor);
       } catch (error) {
-        refuse(`${at}.anchor is invalid: ${reviewAnchorErrorMessage(error)}`, `correct ${at}.anchor and run arev record again`);
+        // #339: the packet lists a tracked file under `.agenthub`, but no anchor may name one. That location cannot be
+        // stored, and it is no reason to lose the report: the finding keeps its path.
+        const reviewed = agenthubAnchorPath(finding.anchor);
+        if (reviewed === undefined || !options.packet.units?.some(unit => unit.path === reviewed)) {
+          refuse(`${at}.anchor is invalid: ${reviewAnchorErrorMessage(error)}`, `correct ${at}.anchor and run arev record again`);
+        }
+        const anchored = text(reviewed, MAX_PATH, `${at}.anchor.path`, "path");
+        if (path !== undefined && path !== anchored) differ();
+        path = anchored;
+        dropped.push(id);
       }
     }
-    if (path !== undefined && anchor && path !== anchor.path) refuse(`${at}.path and ${at}.anchor.path differ`, "use the same repository-relative path in both");
+    if (path !== undefined && anchor && path !== anchor.path) differ();
     const rationale = optionalText(finding, "rationale", MAX_TEXT, `${at}.rationale`);
     const disposition = oneOf(finding.disposition, DISPOSITIONS, `${at}.disposition`);
     const evidenceRows = finding.evidence === undefined ? undefined : rows(finding.evidence, MAX_EVIDENCE);
@@ -596,7 +620,7 @@ export function assertReviewReportSafe(raw: unknown, label: string): void {
 
 /** Validate and append one report for callers that already have its decoded value. */
 export function recordReview(
-  cwd: string, raw: unknown, options: { label: string; implementer?: string; light?: boolean; run?: RunAttestation },
+  cwd: string, raw: unknown, options: { label: string; implementer?: string; light?: boolean; run?: RunAttestation; onAnchorDropped?: RecordOptions["onAnchorDropped"] },
 ) {
   const { implementer, light, run } = options;
   const label = shown(options.label);
@@ -616,7 +640,8 @@ export function recordReview(
   }
   const packetEvent = requireCurrentPacket(cwd, head, packetId);
   const cap = packetEvent.review?.advisory_cap ?? DEFAULT_ADVISORY_CAP;
-  const record = parseReviewRecord(raw, { packet: packetEvent.packet, maxAdvisories: cap, run,
+  const dropped: string[] = [];
+  const record = parseReviewRecord(raw, { packet: packetEvent.packet, maxAdvisories: cap, run, onAnchorDropped: finding => dropped.push(finding),
     ...(implementer === undefined ? {} : { implementer }), ...(light ? { light: true } : {}) });
   const id = recordId(record);
   withLedgerLock(ledgerPath(cwd), () => {
@@ -625,6 +650,7 @@ export function recordReview(
     assertApprovalObligations(current, record);
     appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record });
   });
+  for (const finding of dropped) options.onAnchorDropped?.(finding);
   const blockingOpen = record.findings.filter(finding => finding.severity === "blocking" && finding.disposition === "open").length;
   return { id, head: record.packet.subject.head, verdict: record.verdict, call: record.call, findings: record.findings.length, blockingOpen };
 }
@@ -660,6 +686,7 @@ export function recordCommand(cwd: string, args: readonly string[]): number {
     const { id, head, verdict, call, findings, blockingOpen } = recordReview(cwd, raw, {
       label: file, ...(implementer === undefined ? {} : { implementer }),
       ...(parsed.flags["--light"] === undefined ? {} : { light: true }),
+      onAnchorDropped: finding => console.error(anchorDroppedNote(finding)),
     });
     if (parsed.flags["--json"] !== undefined) {
       console.log(JSON.stringify({ id, head, verdict, call, findings, blockingOpen }, null, 2));

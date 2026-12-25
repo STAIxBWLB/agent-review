@@ -6,7 +6,7 @@ import { assertSafeExchange, deniedReportPath } from "./deny.ts";
 import { appendEvent, ledgerPath, readLedger, recordId, Refusal, secretShaped, shown, withLedgerLock, type LedgerEvent, type ReviewSource } from "./ledger.ts";
 import { MAX_MATERIAL_CARDS } from "./packet.ts";
 import { PacketUsageError, runPacket } from "./packet-cli.ts";
-import { assertApprovalObligations, assertPacketStillCurrent, parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
+import { anchorDroppedNote, assertApprovalObligations, assertPacketStillCurrent, parseReviewRecord, requireCurrentPacket, type RunAttestation } from "./record.ts";
 
 export { assertSafeExchange } from "./deny.ts";
 
@@ -283,6 +283,7 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
   const reviewer = typeof report.reviewer === "string"
     ? { id: report.reviewer, modelFamily: report.modelFamily, ...(report.model === undefined ? {} : { model: report.model }) }
     : requireRow(report.reviewer, "reviewer");
+  const dropped: string[] = [];
   const record = parseReviewRecord({
     v: 1, packet: event.packet, findings, verdict, call,
     coverage: coverageOf(input),
@@ -294,7 +295,7 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
       ...reviewer,
     },
   }, {
-    packet: event.packet, maxAdvisories: event.review?.advisory_cap, run,
+    packet: event.packet, maxAdvisories: event.review?.advisory_cap, run, onAnchorDropped: finding => dropped.push(finding),
     retryCommand: `arev import --from ${from} '${shown(file).replaceAll("'", "'\\''")}'`,
   });
   const id = recordId(record);
@@ -306,5 +307,6 @@ export function importReviewFile(cwd: string, file: string, from: "ocr" | "brief
     appendEvent(cwd, { v: 1, type: "record", at: new Date().toISOString(), id, record,
       source: { format, report } });
   });
+  for (const finding of dropped) console.error(anchorDroppedNote(finding));
   return { id, head };
 }

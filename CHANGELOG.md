@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+## 0.37.1
+
+A finding anchored to a reviewed file under `.agenthub/` no longer discards the
+whole review report.
+
 - `arev run`, `arev record` and `arev import` no longer refuse a whole report because a finding is anchored to a reviewed file under `.agenthub/`. The finding is recorded with its path and without the anchor, and a note on stderr names it. The MCP `arev_record` tool records it the same way without a note. Every other invalid anchor is still refused (#339).
 - `CORE_CONTRACT` moves to 4.4.0 for the optional `onAnchorDropped` option of `parseReviewRecord` and `recordReview`. Return values and ledger events keep their shape (#339).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.37.1`.
+`CORE_CONTRACT` is 4.4.0 and adds one optional option only, so a host that
+accepts major 4 needs no change. Ledgers written by 0.37.0 or earlier replay
+unchanged.
 
 ## 0.37.0
 

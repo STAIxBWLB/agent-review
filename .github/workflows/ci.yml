@@ -16,7 +16,8 @@ concurrency:
 jobs:
   check:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # macOS runs take 8 to 10 minutes.
+    timeout-minutes: 20
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]

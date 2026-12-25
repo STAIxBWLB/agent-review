@@ -849,10 +849,12 @@ After an interrupted run, wait for the reviewer to stop and inspect the
 parent. Use `arev checkouts remove --changed PATH` with the listed parent
 path to clear an empty, unregistered `unknown` parent or discard the
 interrupted checkout. Only this explicit request can also remove the
-runner's private `launch`, `hub-state` and `kimi-home` directories after
-the registration checks.
+runner's private `launch`, `hub-state`, `kimi-home`, `node_modules` and
+`build` directories after the registration checks.
 
-These directories must be empty except for the runner's Kimi links. Use
+`build` holds only build output and is deleted with its contents. Symbolic
+links in it are removed, never followed. The other directories must be empty
+except for the runner's Kimi links. Use
 the same `KIMI_CODE_HOME` (default `~/.kimi-code`) as the interrupted run.
 Removal unlinks only `config.toml`, `credentials`, `oauth` and `device_id`
 in `kimi-home` that point to their matching paths in that home. It never
@@ -1069,9 +1071,18 @@ to the checkout and `AGENTHUB_STATE_DIR` to the private directory. With
 `ahub` 0.66.0 this protects commands that resolve to the checkout root.
 Nested roots and explicit project selection can still write inside the
 checkout on that version. Upgrade `ahub` before using them during a review.
-Any checkout change, including an ignored file, still voids the review.
-The runner attempts to remove its private state even on failure or a void
-review. If removal fails, check the reported path before cleaning it up.
+The runner also keeps build output out of the checkout. `CARGO_TARGET_DIR`
+points to a private `build` directory beside it. An empty `node_modules`
+beside it stops Bun from installing a missing dependency by itself, so
+`bun file.ts` then fails with a missing package error. `bun install`, another
+build tool's output or Cargo started with a replaced environment can still
+write in the checkout.
+
+Any checkout change, including an ignored file, still voids the review. The
+refusal names up to five changed paths and counts the rest, and it withholds
+deny-listed and secret-shaped names.
+The runner attempts to remove its private directories even on failure or a
+void review. If removal fails, check the reported path before cleaning it up.
 
 The reviewer timeout is 30 minutes by default. Set it with `--timeout MIN`.
 Creating the detached reviewer checkout has its own limit, 60 seconds by

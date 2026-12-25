@@ -104,7 +104,10 @@ export function applyCarriedFinding(cwd: string, raw: CarriedFindingAction,
   if (project !== reviewProjectId(cwd)) refuse("The action belongs to another repository.");
   const digest = createHash("sha256").update(canonicalJson(action)).digest("hex");
   const receipt = typeof confirm === "function" ? confirm(action, digest) : undefined;
-  if (!receipt || !exactFields(receipt, ["actor", "instruction", "digest"]) || receipt.digest !== digest ||
+  // #332: a carried fix always needs an instruction the host matched operand by operand.
+  const matched = exactFields(receipt, ["actor", "instruction", "digest"]) ||
+    exactFields(receipt, ["actor", "instruction", "digest", "basis"]) && (receipt?.basis === undefined || receipt.basis === "matched");
+  if (!receipt || !matched || receipt.digest !== digest ||
       typeof receipt.actor !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(receipt.actor) ||
       /^(person|user|agent)$/i.test(receipt.actor) || typeof receipt.instruction !== "string" ||
       !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(receipt.instruction) || eventShaped(receipt)) {

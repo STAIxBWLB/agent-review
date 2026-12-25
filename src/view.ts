@@ -168,7 +168,12 @@ export interface Attribution {
   actor?: string;
   instruction?: string;
   record?: string | null;
+  /** Present only when the action was not matched operand by operand (#332). */
+  basis?: "reported" | "<withheld>";
 }
+
+export const basisWords = (basis: NonNullable<Attribution["basis"]>): string =>
+  basis === "reported" ? "reported by the conductor from the person's words" : "with a basis this arev does not know";
 
 function attribution(event: ActionEvent, by: Attribution["by"]): Attribution {
   const { actor, delegation } = event;
@@ -179,6 +184,7 @@ function attribution(event: ActionEvent, by: Attribution["by"]): Attribution {
         ? shown(delegation.instruction) : "<withheld>",
       record: delegation.record === null ? null : typeof delegation.record === "string" && PACKET_ID.test(delegation.record)
         ? delegation.record : "<withheld>",
+      ...((delegation.basis ?? "matched") === "matched" ? {} : { basis: delegation.basis === "reported" ? "reported" as const : "<withheld>" as const }),
     } : {}),
   };
 }

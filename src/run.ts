@@ -16,7 +16,7 @@ import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
 import { ApprovalObligationRefusal, assertReviewReportSafe, inThread, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
-import { advisoryCapGuidance, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
+import { advisoryCapGuidance, CONDUCTOR_ROUTE, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -836,7 +836,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const events = readLedger(root);
   if (pr !== undefined && roundSignal(events, pr, settings.stopAfter).latched) {
     for (const line of renderRoundSignal(events, pr, settings.stopAfter)) console.log(line);
-    throw new Refusal(`Review is stopped for PR ${pr}`, `from your own terminal, run ${decisionCommand(pr)}`);
+    throw new Refusal(`Review is stopped for PR ${pr}`, `from your own terminal, run ${decisionCommand(pr)}${CONDUCTOR_ROUTE}`);
   }
   // Resolve relative PATH entries before changing cwd; the checkout cannot change which binary runs.
   const { pathEnv, executables } = runnerExecutables(cwd, root, process.env.PATH ?? "");

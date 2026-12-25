@@ -97,8 +97,8 @@ function conductorFixture() {
     const { project, revision } = snapshot();
     return { project, revision, head: HEAD, pr: PR, record };
   };
-  const apply = (action: core.ConductorAction, instruction: string, actor = "pilot") =>
-    core.applyConductorAction(repo, action, (_, digest) => ({ actor, instruction, digest }), { home });
+  const apply = (action: core.ConductorAction, instruction: string, actor = "pilot", basis?: "matched" | "reported") =>
+    core.applyConductorAction(repo, action, (_, digest) => ({ actor, instruction, digest, ...(basis && { basis }) }), { home });
   return { repo, home, seed, snapshot, target, apply };
 }
 
@@ -218,6 +218,99 @@ test("#283 show distinguishes host, terminal and ordinary agent events and scope
   expect(plain).toContain("accepted by agent pilot");
   seed(HEAD, PR, [finding({ text: "replacement" })]);
   expect(ledgerEventsView(snapshot().events, HEAD, PR, { includeCoverage: true }).openBlocking).toContain("coverage:src/b.ts");
+});
+
+test("#332 AC1: a reported decision and acceptance are stored, shown and exported as reported", () => {
+  const { repo, home, target, apply } = conductorFixture();
+  const id = "bugs:missing-frame";
+  const decided = apply({ ...target(), kind: "decide", as: "narrow", rationale: "Keep the parser only" }, "d1", "pilot", "reported");
+  expect(decided.event.delegation).toMatchObject({ instruction: "d1", basis: "reported" });
+  const accepted = apply({ ...target(), kind: "resolve", as: "accepted", finding: id, rationale: "Known risk" }, "r1", "pilot", "reported");
+  expect(accepted.event.delegation).toMatchObject({ instruction: "r1", basis: "reported" });
+  const show = (...args: string[]) => run(repo, home, "show", "--pr", String(PR), "--head", HEAD, ...args).stdout;
+  const view = JSON.parse(show("--json"));
+  expect(view.decisions).toMatchObject([{ by: "agent", actor: "pilot", instruction: "d1", basis: "reported" }]);
+  expect(view.resolutions).toMatchObject([{ by: "agent", actor: "pilot", instruction: "r1", basis: "reported" }]);
+  const words = "reported by the conductor from the person's words";
+  expect(show().split("\n").filter(line => line.includes(words))).toHaveLength(2);
+  for (const args of [[], ["--record", target().record]]) {
+    const markdown = run(repo, home, "export", "--to", "markdown", "--pr", String(PR), "--head", HEAD, ...args);
+    expect(markdown.code, markdown.stderr).toBe(0);
+    expect(markdown.stdout).toContain(`> Decision narrow for PR ${PR} at ${HEAD} by pilot (instruction d1, record ${target().record}), ${words}`);
+    expect(markdown.stdout).toContain(`> ${id} accepted at ${HEAD} by pilot (instruction r1, record ${target().record}), ${words}`);
+  }
+});
+
+test("#332 a reported decision made on a later head keeps its own head and record in an older export", () => {
+  const { repo, home, target, seed, apply, snapshot } = conductorFixture();
+  const older = target().record, later = seed(NEXT);
+  apply({ ...target(), head: NEXT, record: later, kind: "decide", as: "split", rationale: "Separate" }, "d1", "pilot", "reported");
+  // A decision on a stopped head has no record; that path needs real commits, so its event is appended directly.
+  const { event } = apply({ ...target(), head: NEXT, record: later, kind: "decide", as: "narrow", rationale: "Smaller" }, "d2", "pilot", "reported");
+  appendEvent(repo, { ...event, head: BASE, delegation: { ...event.delegation, instruction: "d3", record: null, base: BASE } }, { home });
+  expect(snapshot().events.at(-1)).toMatchObject({ head: BASE });
+  const { stdout } = run(repo, home, "export", "--to", "markdown", "--record", older);
+  expect(stdout).toContain(`Head: ${HEAD}`);
+  expect(stdout).toContain(`Decision split for PR ${PR} at ${NEXT} by pilot (instruction d1, record ${later})`);
+  expect(stdout).toContain(`Decision narrow for PR ${PR} at ${BASE} by pilot (instruction d3, record none)`);
+});
+
+test("#332 AC2: a confirmation without a basis, or with matched, writes and shows what it does today", () => {
+  const { repo, home, target, apply, snapshot } = conductorFixture();
+  const action = { ...target(), kind: "decide", as: "split", rationale: "Separate the work" } as const;
+  const result = apply(action, "d1");
+  expect(result.event.delegation).not.toHaveProperty("basis");
+  // An event without a basis reads as matched, so naming it on the retry is the same use.
+  expect(apply(action, "d1", "pilot", "matched")).toEqual({ ...result, status: "already_applied" });
+  const named = apply({ ...target(), kind: "resolve", as: "accepted", finding: "bugs:missing-frame", rationale: "Known" }, "r1", "pilot", "matched");
+  expect(named.event.delegation).not.toHaveProperty("basis");
+  const view = ledgerEventsView(snapshot().events, HEAD, PR);
+  for (const entry of [...view.decisions!, ...view.resolutions!]) expect(entry).not.toHaveProperty("basis");
+  for (const args of [["show", "--pr", "7"], ["export", "--to", "markdown", "--pr", "7"]]) {
+    expect(run(repo, home, ...args).stdout).not.toMatch(/reported by the conductor|Reported conductor actions/);
+  }
+});
+
+test("#332 AC3: an unknown basis and a retry with another basis refuse without a write", () => {
+  const { repo, home, target, apply, snapshot } = conductorFixture();
+  const action = { ...target(), kind: "decide", as: "split", rationale: "Separate the work" } as const;
+  const before = snapshot();
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  for (const basis of ["", "Reported", "guessed", null, 1, 1n, cyclic, ["reported"]]) {
+    expect(() => core.applyConductorAction(repo, action,
+      (_, digest) => ({ actor: "pilot", instruction: "d1", digest, basis }) as unknown as core.ConductorConfirmation, { home })).toThrow(Refusal);
+  }
+  expect(snapshot()).toEqual(before);
+  apply(action, "d1", "pilot", "reported");
+  const reported = snapshot();
+  expect(apply(action, "d1", "pilot", "reported").status).toBe("already_applied");
+  for (const basis of [undefined, "matched"] as const) expect(() => apply(action, "d1", "pilot", basis)).toThrow(/Conflicting/);
+  expect(snapshot()).toEqual(reported);
+  const next = { ...target(), kind: "resolve", as: "accepted", finding: "bugs:missing-frame", rationale: "Known" } as const;
+  apply(next, "r1");
+  const matched = snapshot();
+  expect(() => apply(next, "r1", "pilot", "reported")).toThrow(/Conflicting/);
+  expect(snapshot()).toEqual(matched);
+});
+
+test("#332 terminal-only refusals also name the authorized conductor", () => {
+  const { repo, home, seed } = conductorFixture();
+  seed(HEAD, null);
+  for (const [pr, command] of [["7", "arev decide --pr 7 --as narrow"], ["none", "arev resolve bugs:missing-frame --as accepted"]] as const) {
+    const { code, stderr } = run(repo, home, "resolve", "bugs:missing-frame", "--as", "deferred", "--issue", "#12", "--pr", pr, "--head", HEAD);
+    expect(code).toBe(1);
+    expect(stderr).toContain("so an agent cannot defer it");
+    expect(stderr).toContain(command);
+    expect(stderr).toContain("at their terminal, or a host with an authorized conductor can record the person's decision");
+  }
+  for (const args of [["decide", "--as", "narrow"], ["resolve", "bugs:missing-frame", "--as", "accepted"],
+    ["resolve", "coverage:src/b.ts", "--as", "accepted"]]) {
+    const { code, stderr } = run(repo, home, ...args, "--pr", "7", "--rationale", "Separate work");
+    expect(code).not.toBe(0);
+    expect(stderr).toMatch(/terminal/);
+    expect(stderr).toContain("a host with an authorized conductor can record the person's decision");
+  }
 });
 
 test("#283 a delegated action targets the selected record, including an explicit no-PR thread", () => {
@@ -376,7 +469,7 @@ test("a report that states accepted is refused from any caller, and false_positi
   }
   // The refusal names the finding and the one command that states the disposition, which needs a report of the id first.
   expect(nextOf(accepted({ rationale: "owner decision" })))
-    .toBe(`record the finding as open, then run arev resolve bugs:owner-risk --as accepted --rationale "<what was accepted>" from your own terminal`);
+    .toBe(`record the finding as open, then run arev resolve bugs:owner-risk --as accepted --rationale "<what was accepted>" from your own terminal, or a host with an authorized conductor can record the person's decision`);
   expect(() => parseReviewRecord(reportFor(HEAD, { findings: [finding({ disposition: "false_positive" })] }), options))
     .toThrow("false_positive without evidence");
   expect(parseReviewRecord(reportFor(HEAD, { findings: [finding({ disposition: "false_positive", evidence: ["src/a.ts:12"] })] }), options)

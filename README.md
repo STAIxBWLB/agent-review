@@ -65,7 +65,7 @@ can still remove an existing registration with `arev setup console --undo`.
 - `arev show`: Show the recorded review for a head
 - `arev recurrence`: List semantic finding ids and categories that recur across pull requests in the local ledgers
 - `arev evidence`: Request, attach or list evidence for unsupported claims
-- `arev gate`: Answer whether this exact head is reviewed, and post the status with --post
+- `arev gate`: Answer whether this exact head is reviewed, post the status with --post, or print why evidence is missing or stale with --inspect
 - `arev manifest`: Show the package version, MCP tools and command names
 - `arev mcp`: Serve the review tools over MCP on stdio or a Unix socket
 - `arev setup`: Set up a coding host or register the agent-console plugin
@@ -276,6 +276,36 @@ are judged by the same rule. A known reviewer family against an implementer
 whose family arev cannot name still passes. A version number on a model name is
 ignored when naming its family, so `qwen3-coder` is Alibaba's.
 
+#### Inspect the evidence without recording
+
+`arev gate --inspect [--head SHA] [--pr N|none]` prints one JSON object that
+says why a head has or lacks current review evidence. It makes the same
+decision as the plain gate, but writes no ledger event, makes no network call
+and posts nothing. It cannot be combined with `--post`. The core export is
+`gateInspection(cwd, options)`, from contract 4.3.0.
+
+| `reason` | Meaning |
+| --- | --- |
+| `absent` | The selected thread has no record for this head, and the numbered PR has none at another head. |
+| `stale` | The numbered PR has a record only at another head, or the selected record was made against another merge base. |
+| `unresolved` | A record for this head and merge base exists, and a gate condition is open. |
+| `refused` | The gate refused to evaluate, for example for an invalid head or a head shared by several threads. Run the plain gate for the message. |
+| `current` | The gate passes. |
+
+The first matching reason applies, in the order `absent`, `stale`,
+`unresolved`, `current`. These fields are always present, and `null` when
+unknown: `reason`, `ok`, `repository` (the GitHub slug of `origin`), `prMode`
+(`number`, `none` or `unspecified`), `pr`, `head`, `base` and `mergeBase` (the
+recorded base and the current merge base, as in `arev gate --json`), `record`
+and `openBlockingFindings` (a count). The output holds no finding text, finding
+ID, open condition, refusal message or local path.
+
+`ok` is true only for `current`. The exit status is 0 for `current`, 1 for
+any other reason and 2 for a usage error. An unexpected Git or file error
+prints no JSON and also exits nonzero. Before accepting a pass, compare every
+field with the values you expect: `ok` alone does not name the repository, PR
+or record it speaks for.
+
 ### Evidence for unsupported claims
 
 ```sh
@@ -372,7 +402,7 @@ case `next` is also printed and the command exits 1.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"4.2.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"4.3.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade
@@ -409,7 +439,7 @@ consumer moving from 0.20.x compares against those values.
   `readLedger`, `ledgerPath`, `reviewHome`, `reviewProjectId`, `recordId`,
   `Refusal`, `COVERAGE_PREFIX`. Types: `ReviewRecordV1`, `RecordFinding`, `FindingDisposition`,
   `FindingOrigin`, `LedgerEvent`.
-- Gate: `gateReport` and type `GateResult`.
+- Gate: `gateReport`, `gateInspection`. Types: `GateResult`, `GateInspection`.
 - Rounds: `roundSignal`, `DEFAULT_STOP_AFTER`. Types: `RoundSignal`, `ReviewMdSettings`.
 - Hosts: `chooseHost`, `HOST_ORDER` and type `HostChoice`.
 

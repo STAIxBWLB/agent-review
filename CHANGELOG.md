@@ -6,6 +6,8 @@
 - `ConductorConfirmation` takes an optional `basis`. A host returns `"reported"` when the conductor reports the choice from the person's own words and the host cannot match every operand by itself. `arev show`, `show --json` and the Markdown export mark such actions. Without `basis` nothing changes, the gate treats both the same, and `applyCarriedFinding` still requires `matched` (#332).
 - Refusals and the printed gate that send the person to a terminal also say that a host with an authorized conductor can record the person's decision (#332).
 - `CORE_CONTRACT` moves to 4.2.0 for the optional `basis` on a confirmation and a stored `delegation`. Upgrade every reader of the shared ledger before a host writes `reported`: an older reader shows it as an ordinary matched action (#332).
+- `arev gate --inspect` prints one JSON object that says why review evidence is `absent`, `stale`, `unresolved`, `refused` or `current`, with the repository, PR, head, base, merge base, record and open blocking count. It writes no ledger event, makes no network call and prints no finding text or local path. The default gate is unchanged (#331).
+- `CORE_CONTRACT` moves to 4.3.0 for the new export `gateInspection` and its type `GateInspection` (#331).
 
 ## 0.36.0
 

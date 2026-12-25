@@ -5,16 +5,16 @@ import { Refusal, secretShaped, shown } from "./ledger.ts";
 export const foldPathSegment = (segment: string): string =>
   segment.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase().toUpperCase().toLowerCase();
 
-/** Check both the supplied spelling and its equivalent folded repository path. */
+/** Check the supplied spelling, its repository path and the folded form of each. A backslash can be part of a name. */
 export function deniedReportPath(value: string): boolean {
   const path = value.trim().replaceAll("\\", "/");
-  const folded = path.split("/").map(foldPathSegment).join("/");
-  return [path, folded].some(spelling => isDenied(spelling) || isDenied(posix.normalize(spelling)));
+  return [value, path].flatMap(name => [name, name.split("/").map(foldPathSegment).join("/")])
+    .some(spelling => isDenied(spelling) || isDenied(posix.normalize(spelling)));
 }
 
-/** A repository path for output: a deny-listed, secret-shaped or unprintable name is withheld. */
+/** A repository path for output: a deny-listed, secret-shaped or unprintable name is withheld, also one that did not decode. */
 export const shownPath = (path: string): string =>
-  deniedReportPath(path) || /[\p{Cc}\p{Cf}]/u.test(path) ? "<withheld>" : shown(path);
+  deniedReportPath(path) || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}�]/u.test(path) ? "<withheld>" : shown(path);
 
 const SENSITIVE_KEY = /secret|password|passwd|token|apikey|privatekey|credential|authorization|oauth|^auth$/;
 const credentialKey = (key: string) => SENSITIVE_KEY.test(foldPathSegment(key).replace(/[^a-z0-9]/g, ""));

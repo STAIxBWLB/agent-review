@@ -1071,16 +1071,18 @@ to the checkout and `AGENTHUB_STATE_DIR` to the private directory. With
 `ahub` 0.66.0 this protects commands that resolve to the checkout root.
 Nested roots and explicit project selection can still write inside the
 checkout on that version. Upgrade `ahub` before using them during a review.
-The runner also keeps build output out of the checkout. `CARGO_TARGET_DIR`
-points to a private `build` directory beside it. An empty `node_modules`
-beside it stops Bun from installing a missing dependency by itself, so
-`bun file.ts` then fails with a missing package error. `bun install`, another
-build tool's output or Cargo started with a replaced environment can still
-write in the checkout.
+The runner also keeps common build output out of the checkout.
+`CARGO_TARGET_DIR` points Cargo's target artifacts to a private `build`
+directory beside it. An empty `node_modules` beside it stops Bun, in its
+default `install.auto` mode, from installing a missing dependency by itself,
+so `bun file.ts` then fails with a missing package error. These can still
+write in the checkout: a new or updated `Cargo.lock`, Cargo started with a
+replaced environment, Bun with `install.auto` set to `fallback` or `force`,
+`bun install` and other build tools.
 
 Any checkout change, including an ignored file, still voids the review. The
 refusal names up to five changed paths and counts the rest, and it withholds
-deny-listed and secret-shaped names.
+deny-listed, secret-shaped and unprintable names.
 The runner attempts to remove its private directories even on failure or a
 void review. If removal fails, check the reported path before cleaning it up.
 

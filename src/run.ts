@@ -1058,8 +1058,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       env.AGENTHUB_STATE_BASE = hubState;
       env.AGENTHUB_PROJECT_DIR = checkout;
       env.AGENTHUB_STATE_DIR = hubState;
-      // Bun installs a missing dependency by itself, with a cache in the project, when no node_modules exists above the
-      // file. An empty one beside the checkout stops that in every child, also one started with a replaced environment.
+      // In its default install.auto mode Bun installs a missing dependency by itself, with a cache in the project, when no
+      // node_modules exists above the file. An empty one beside the checkout stops that in every child, also one started
+      // with a replaced environment.
       mkdirSync(moduleGuard, { mode: 0o700 });
       mkdirSync(buildDirectory, { mode: 0o700 });
       env.CARGO_TARGET_DIR = buildDirectory;

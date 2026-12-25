@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `arev run` now names the PR's open blocking findings in the reviewer's prompt, on every host. A reviewer that has the arev tools gets the refusal from its own `arev_record` and can correct the report in the same run. Before, a missed finding was refused only at recording and the whole review was lost (#345).
-- A reviewer that runs Cargo or starts Bun on a file with a missing dependency no longer voids its review. `arev run` sends Cargo's output to a private directory and stops Bun's automatic install, so neither writes in the checkout. When something else changes the checkout, the refusal now names up to five changed paths. `arev checkouts remove --changed` also removes the two new directories after an interrupted run (#346).
+- Cargo's target artifacts and Bun's default automatic install no longer void a review. `arev run` sends the artifacts to a private directory beside the checkout and stops the install. A new or updated `Cargo.lock`, or Bun with `install.auto` set to `fallback` or `force`, still writes in the checkout and voids the review. When something else changes the checkout, the refusal now names up to five changed paths. `arev checkouts remove --changed` also removes the two new directories after an interrupted run (#346).
 
 ## 0.37.1
 

@@ -760,12 +760,12 @@ test("#346 a void review names at most five changed paths, withholds sensitive o
   const f = actingRun(`
     writeFileSync(process.env.CARGO_TARGET_DIR + "/out", "build");
     appendFileSync(checkout + "/file.txt", "edit");
-    for (const name of ["a1", "a2", "a3", "a4", "a5", ".env.local", "line\\nbreak", ${JSON.stringify(secret)}]) writeFileSync(checkout + "/" + name, "x");`);
+    for (const name of ["a1", "a2", "a3", "a4", "a5", ".env.local", ".env\\\\raw", "line\\nbreak", "para\u2029graph", ${JSON.stringify(secret)}]) writeFileSync(checkout + "/" + name, "x");`);
   expect(f.result.status).toBe(1);
   expect(f.records).toBe(0);
   expect(f.result.stderr).toContain("failure cause: changed-checkout");
-  expect(f.result.stderr).toContain("this review is void. Changed paths: file.txt, a1, a2, a3, a4, 4 more (3 withheld)");
-  for (const name of [secret, ".env.local", "break"]) expect(f.result.stderr).not.toContain(name);
+  expect(f.result.stderr).toContain("this review is void. Changed paths: file.txt, a1, a2, a3, a4, 6 more (5 withheld)");
+  for (const name of [secret, ".env", "break", "graph"]) expect(f.result.stderr).not.toContain(name);
   expect(readdirSync(f.parent).sort()).toEqual(["arev-retained.json", "checkout"]);
   expect(readFileSync(join(f.parent, "checkout", "a5"), "utf8")).toBe("x");
 });

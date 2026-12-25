@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.37.0
+
+`arev gate --inspect` explains missing or outdated review evidence in one JSON
+object. A host can record a decision that the conductor reports in the person's
+own words, marked as such. `arev run` gives the detached reviewer checkout its
+own time limit, which `--checkout-timeout` can raise.
+
 - `arev run` allows 60 seconds for the detached reviewer checkout, reports timeouts separately from other Git failures and cleans up the interrupted checkout when it can verify ownership (#328).
 - `arev run --checkout-timeout SEC` sets the limit for the detached reviewer checkout, from 1 to 3600 whole seconds (default 60). A checkout that exceeds the limit is refused even when Git finishes it late and exits 0. The timeout refusal names the limit in effect and the option (#330).
 - `ConductorConfirmation` takes an optional `basis`. A host returns `"reported"` when the conductor reports the choice from the person's own words and the host cannot match every operand by itself. `arev show`, `show --json` and the Markdown export mark such actions. Without `basis` nothing changes, the gate treats both the same, and `applyCarriedFinding` still requires `matched` (#332).
@@ -9,6 +16,17 @@
 - `CORE_CONTRACT` moves to 4.2.0 for the optional `basis` on a confirmation and a stored `delegation`. Upgrade every reader of the shared ledger before a host writes `reported`: an older reader shows it as an ordinary matched action (#332).
 - `arev gate --inspect` prints one JSON object that says why review evidence is `absent`, `stale`, `unresolved`, `refused` or `current`, with the repository, PR, head, base, merge base, record and open blocking count. It writes no ledger event, makes no network call and prints no finding text or local path. The default gate is unchanged (#331).
 - `CORE_CONTRACT` moves to 4.3.0 for the new export `gateInspection` and its type `GateInspection` (#331).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.37.0`.
+`CORE_CONTRACT` is 4.3.0 and adds optional fields and exports only, so a host
+that accepts major 4 needs no change. Ledgers written by 0.36.0 or earlier
+replay unchanged.
+
+Upgrade every arev and agent-hub core that reads the shared ledger before a
+host writes `basis: "reported"`: 0.36.0 and earlier show such an action as an
+ordinary matched one.
 
 ## 0.36.0
 

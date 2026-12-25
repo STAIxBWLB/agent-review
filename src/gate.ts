@@ -10,7 +10,7 @@ import { Refusal, appendEvent, recordIncomplete, githubRepository, readLedger, s
 import { modelFamily, reviewerFamilyKnown, sameFamilyRule } from "./family.ts";
 import { validPrBaseRef } from "./packet.ts";
 import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
-import { reviewStopItem } from "./review-rounds.ts";
+import { CONDUCTOR_ROUTE, reviewStopItem } from "./review-rounds.ts";
 import { parseReviewMd } from "./review-md.ts";
 import { commitOid, mergeBaseOid, reviewGit } from "./review-git.ts";
 import { readRules } from "./rules.ts";
@@ -199,7 +199,11 @@ function evaluateGate(cwd: string, options: GateOptions) {
   const settings = parseReviewMd(rules);
   if (pr !== undefined) {
     const stopped = reviewStopItem(events, pr, settings.stopAfter);
-    if (stopped !== undefined) open.push(stopped);
+    if (stopped !== undefined) {
+      // The core condition keeps its text within this contract major; only the printed line names the conductor (#332).
+      textConditions.set(open.length, stopped + CONDUCTOR_ROUTE);
+      open.push(stopped);
+    }
   }
   const coverage = recordEvent && coverageState(recordEvent.record, events);
 

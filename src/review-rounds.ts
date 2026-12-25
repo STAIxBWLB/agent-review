@@ -154,6 +154,9 @@ export function decisionCommand(pr: number): string {
   return `arev decide --pr ${pr} --as redesign|narrow|split|continue --rationale "..."`;
 }
 
+/** Follows a terminal command in a refusal: the one other route by which the person's decision is recorded (#332). */
+export const CONDUCTOR_ROUTE = ", or a host with an authorized conductor can record the person's decision";
+
 export function reviewStopItem(events: readonly LedgerEvent[], pr: number, stopAfter: number): string | undefined {
   const { stoppedAfter } = replayRounds(events, pr, stopAfter);
   if (stoppedAfter === undefined) return undefined;

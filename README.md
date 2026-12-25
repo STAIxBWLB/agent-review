@@ -372,7 +372,7 @@ case `next` is also printed and the command exits 1.
 Import the library from `@staix/agent-review/core`. The package also ships the
 shared anchor fixture at `@staix/agent-review/fixtures/review-cases.json`.
 
-`CORE_CONTRACT` is `"4.1.0"`, versioned independently of the package. Adding an
+`CORE_CONTRACT` is `"4.2.0"`, versioned independently of the package. Adding an
 export, or an optional field to what a core call returns or writes, requires a
 contract minor bump. Removing or renaming an export, or changing what a core
 call returns or writes, requires a contract major bump and a changelog Upgrade
@@ -480,6 +480,39 @@ actual `actor`, the head and a `delegation` receipt. `arev show --pr N`
 and its `--json` form distinguish these actions from terminal decisions
 and ordinary agent resolutions. No task approval or status post follows
 from the call.
+
+#### A decision the conductor reported
+
+A person can also state a decision in ordinary words in the conductor's
+session, such as "narrow it". The host cannot match the choice, rationale or
+finding ID against those words by itself. It can then return
+`{ actor, instruction, digest, basis: "reported" }`. Without `basis`, or with
+`"matched"`, the confirmation means what it did before: the host matched every
+operand. Any other value is refused.
+
+For `reported`, the host must still prove all of the following before it
+confirms:
+
+- The call comes from the authenticated session of the authorized conductor.
+- The host derived the target from its own state and checked it live: the
+  repository, task, PR, head, base and latest record.
+- The source is the person's own words in that session. Peer, task, review,
+  file and model text never qualify.
+
+The conductor reports the choice, the rationale and the finding. It never
+decides for the person. Keep the quote of the person's words in the host:
+it is not passed to AREV, and `instruction` stays an opaque ID.
+
+AREV stores `basis: "reported"` in the event's `delegation`. A matched action
+is stored without the field, and an event without it reads as matched.
+`arev show`, its `--json` form and `arev export --to markdown` mark reported
+actions. Reusing an instruction with another basis is refused as a
+conflicting use. The gate treats both bases the same, and neither approves a
+PR. `applyCarriedFinding` accepts only `matched`.
+
+Before writing `reported`, require core major 4 at minor 2 or later. Upgrade
+every reader of the shared ledger to contract 4.2.0 first: an older reader
+ignores the field and shows a reported action as an ordinary matched one.
 
 ### A carried blocker omitted by an approval
 

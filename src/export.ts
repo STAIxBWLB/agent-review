@@ -8,6 +8,7 @@ import { assertSafeExchange } from "./import.ts";
 import { delegationMatchesRecord, keepDescription, readLedger, shown, type LedgerEvent, type RecordFinding, type ReviewRecordV1 } from "./ledger.ts";
 import { PR_NUMBER, RECORD_SELECTOR, inThread, ledgerEventsView, matchingReviewRecords, resolveHead, type ReviewView, type ThreadSelector } from "./record.ts";
 import { commitOid } from "./review-git.ts";
+import { basisWords } from "./view.ts";
 
 type RecordEvent = Extract<LedgerEvent, { type: "record" }>;
 type EffectiveFinding = ReviewView["findings"][number];
@@ -218,7 +219,19 @@ function renderFinding(finding: EffectiveFinding): string {
   ].filter(Boolean).join("\n"));
 }
 
-function renderMarkdown(record: ReviewRecordV1, view: Pick<ReviewView, "record" | "findings">, source?: RecordEvent["source"]): string {
+/** #332: decisions and settlements the host did not match operand by operand, scoped to the exported record's thread. */
+function reportedActions(events: readonly LedgerEvent[], selected: RecordEvent): string[] {
+  const { head, pr } = selected.record.packet.subject;
+  const view = ledgerEventsView(events.filter(event => event.type !== "record" || event === selected), head, pr ?? "none");
+  return [
+    ...(view.decisions ?? []).map(entry => ({ entry, what: `Decision ${entry.as} for PR ${entry.pr}`, head: entry.head })),
+    ...(view.resolutions ?? []).map(entry => ({ entry, what: `${entry.findingId} ${entry.as}`, head: entry.head })),
+  ].flatMap(({ entry, what, head: at }) => entry.basis === undefined ? []
+    // A decision covers the whole PR, so each line pins the head and record it was made on, not the exported ones.
+    : [`${what} at ${at ?? "an unknown head"} by ${entry.actor ?? "unknown"} (instruction ${entry.instruction}, record ${entry.record ?? "none"}), ${basisWords(entry.basis)}`]);
+}
+
+function renderMarkdown(record: ReviewRecordV1, view: Pick<ReviewView, "record" | "findings">, reported: string[], source?: RecordEvent["source"]): string {
   const subject = record.packet.subject;
   return [
     "# Review record",
@@ -242,6 +255,7 @@ function renderMarkdown(record: ReviewRecordV1, view: Pick<ReviewView, "record" 
     ].join("\n") || "No paths recorded."),
     "## Findings",
     ...(view.findings.length ? view.findings.map(renderFinding) : ["> No findings recorded."]),
+    ...(reported.length ? ["## Reported conductor actions", frame(reported.join("\n"))] : []),
   ].join("\n\n");
 }
 
@@ -308,8 +322,9 @@ export function exportCommand(cwd: string, args: readonly string[]): void {
     assertSafeExchange(output);
     console.log(JSON.stringify(output, null, 2));
   } else {
+    const reported = reportedActions(events, event);
     assertSafeExchange({ reviewer: event.record.reviewer, call: event.record.call,
-      coverage: event.record.coverage, findings: view.findings });
-    console.log(renderMarkdown(event.record, view, event.source));
+      coverage: event.record.coverage, findings: view.findings, reported });
+    console.log(renderMarkdown(event.record, view, reported, event.source));
   }
 }

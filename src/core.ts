@@ -1,4 +1,4 @@
-export const CORE_CONTRACT = "4.1.0";
+export const CORE_CONTRACT = "4.2.0";
 
 export {
   parseReviewFindings, blocksApproval, findingsForHead, findingTally, findingFollowUps,
@@ -19,7 +19,7 @@ export {
 export {
   readLedger, ledgerPath, reviewHome, reviewProjectId, recordId, Refusal,
   type ReviewRecordV1, type RecordFinding, type FindingDisposition, type FindingOrigin, type LedgerEvent,
-  type Delegation, type ReviewDecision,
+  type Delegation, type DelegationBasis, type ReviewDecision,
 } from "./ledger.ts";
 export {
   recordReview, parseReviewRecord, resolveFinding, coverageState, COVERAGE_PREFIX,

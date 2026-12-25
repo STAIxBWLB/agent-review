@@ -167,6 +167,20 @@ test("#304 malformed, out-of-scope and incorrectly pinned actions have no fallba
   expect(snapshot()).toEqual(before);
 });
 
+test("#332 AC3: a carried fix keeps requiring a matched instruction", () => {
+  const { dir, home, pair, snapshot } = historical();
+  const action = pair(), before = snapshot();
+  const confirm = (basis: unknown) => (_: core.CarriedFindingAction, digest: string) =>
+    ({ actor, instruction: "direct-1", digest, basis }) as core.ConductorConfirmation;
+  for (const basis of ["reported", "guessed", null, 1n]) {
+    expect(() => core.applyCarriedFinding(dir, action, confirm(basis), { home })).toThrow(core.Refusal);
+  }
+  expect(snapshot()).toEqual(before);
+  const result = core.applyCarriedFinding(dir, action, confirm("matched"), { home });
+  expect(result.event.delegation).not.toHaveProperty("basis");
+  expect(core.applyCarriedFinding(dir, action, verify(action), { home }).status).toBe("already_applied");
+});
+
 test("#304 a used instruction cannot name another actor, subject, operation, rationale or evidence", () => {
   const { dir, home, pair, snapshot, sourceHead } = historical();
   const action = pair(), instruction = "direct-1";

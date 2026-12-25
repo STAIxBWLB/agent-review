@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { readLedger } from "../src/ledger.ts";
 import type { ReviewPacket } from "../src/packet.ts";
@@ -116,6 +116,17 @@ test("paper import identifies oversized manuscripts without exposing the input p
   const invalidEvidence = importPaper();
   expect(invalidEvidence.status).not.toBe(0);
   expect(invalidEvidence.stderr).toContain("must contain valid JSON. Regenerate it with ares paper build.");
+});
+
+test("a material input that is not a regular file is refused without naming its path (#343)", () => {
+  const f = studyFixture();
+  rmSync(join(f.study, cards[0]!));
+  mkdirSync(join(f.study, cards[0]!));
+  const result = f.inStudy("packet", ...material, candidates, cards[0]!, "--out", "../bad");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("A selected profile input is unreadable or is not a regular file.");
+  expect(result.stderr).not.toContain(cards[0]!);
+  expect(existsSync(join(f.dir, "bad"))).toBe(false);
 });
 
 test("material refuses malformed or unsupported files without writing a packet", () => {

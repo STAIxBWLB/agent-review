@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
+import { closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDenied } from "@staix/agent-mem/platform";
 import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
-import { appendEvent, eventShaped, githubRepository, lineShaped, Refusal, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
+import { appendEvent, eventShaped, githubRepository, lineShaped, readUpTo, Refusal, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
 import { advisoryCapGuidance, previousRounds } from "./review-rounds.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
@@ -477,14 +477,8 @@ function readProfileFile(file: string, limit: number, role: string, nextStep: st
       const stat = fstatSync(fd);
       if (!stat.isFile()) throw new Error();
       if (stat.size <= limit) {
-        const bytes = Buffer.alloc(limit + 1);
-        let length = 0;
-        while (length < bytes.length) {
-          const count = readSync(fd, bytes, length, bytes.length - length, null);
-          if (count === 0) break;
-          length += count;
-        }
-        if (length <= limit) return bytes.subarray(0, length);
+        const bytes = readUpTo(fd, limit + 1);
+        if (bytes.length <= limit) return bytes;
       }
     } finally {
       closeSync(fd);

@@ -1,8 +1,30 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { appendFileSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { canonicalJson, comparablePath, flockResult, ledgerPath, lineShaped, loadLedgerFlock, readLedger, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, withLedgerLock, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
+import { canonicalJson, comparablePath, flockResult, ledgerPath, lineShaped, loadLedgerFlock, readLedger, readUpTo, recordId, Refusal, reviewProjectId, secretShaped, appendEvent, appendEventAt, withLedgerLock, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
+
+test("readUpTo reads to the end of the file or to its length, whichever comes first (#343)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "arev-read-up-to-")), file = join(dir, "file");
+  const read = (length: number) => {
+    const fd = fs.openSync(file, "r");
+    try { return readUpTo(fd, length).toString(); } finally { fs.closeSync(fd); }
+  };
+  try {
+    writeFileSync(file, "abcdef");
+    expect([read(10), read(6), read(4)]).toEqual(["abcdef", "abcdef", "abcd"]);
+    const readSync = fs.readSync;
+    const spy = spyOn(fs, "readSync").mockImplementation(((fd: number, buffer: Buffer, offset: number, _length: number, position: null) =>
+      readSync(fd, buffer, offset, 1, position)) as typeof fs.readSync);
+    try {
+      expect([read(10), read(4)]).toEqual(["abcdef", "abcd"]);
+      expect(spy.mock.calls.length).toBe(7 + 4);
+    } finally { spy.mockRestore(); }
+    writeFileSync(file, "");
+    expect(read(4)).toBe("");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("keyword screening exempts only a whole lowercase word with one closing mark", () => {
   for (const mark of ".,;:)") {

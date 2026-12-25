@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -11,7 +11,7 @@ import { createReviewerParent, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
-import { FINDING_CATEGORIES, readLedger, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
+import { FINDING_CATEGORIES, readLedger, readUpTo, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
@@ -543,14 +543,8 @@ function readSessionFile(path: string) {
     const stat = fstatSync(fd);
     if (!stat.isFile()) return;
     if (stat.size > MAX_OUTPUT) return screenOutput("", true);
-    const buffer = Buffer.alloc(MAX_OUTPUT + 1);
-    let size = 0;
-    while (size < buffer.length) {
-      const read = readSync(fd, buffer, size, buffer.length - size, null);
-      if (read === 0) break;
-      size += read;
-    }
-    return screenOutput(buffer.toString("utf8", 0, size), size > MAX_OUTPUT);
+    const bytes = readUpTo(fd, MAX_OUTPUT + 1);
+    return screenOutput(bytes.toString("utf8"), bytes.length > MAX_OUTPUT);
   } finally { closeSync(fd); }
 }
 

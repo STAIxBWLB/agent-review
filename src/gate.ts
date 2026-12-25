@@ -9,7 +9,7 @@ import { EXIT, errorLine } from "@staix/cli-output";
 import { Refusal, appendEvent, recordIncomplete, githubRepository, readLedger, secretShaped, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
 import { modelFamily, reviewerFamilyKnown, sameFamilyRule } from "./family.ts";
 import { validPrBaseRef } from "./packet.ts";
-import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
+import { COVERAGE_PREFIX, PR_NUMBER, coverageState, failure, ledgerEventsView, stderrTty, threadsAtHead } from "./record.ts";
 import { CONDUCTOR_ROUTE, reviewStopItem } from "./review-rounds.ts";
 import { parseReviewMd } from "./review-md.ts";
 import { commitOid, mergeBaseOid, reviewGit } from "./review-git.ts";
@@ -487,17 +487,9 @@ export function postStatus(head: string, record: string, repository: string, cwd
   }
 }
 
-const stderrTty = (): boolean => Boolean(process.stderr.isTTY);
-
 function usageError(message: string): number {
   for (const line of errorLine("arev", message, "", { tty: stderrTty(), next: "arev gate --help" })) console.error(line);
   return EXIT.usage;
-}
-
-function failure(error: unknown): number {
-  if (!(error instanceof Refusal)) throw error;
-  for (const line of errorLine("arev", error.message, "", { tty: stderrTty(), next: error.next })) console.error(line);
-  return EXIT.fail;
 }
 
 interface Parsed {

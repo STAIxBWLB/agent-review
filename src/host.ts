@@ -18,7 +18,7 @@ import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { EXIT } from "@staix/cli-output";
-import { comparablePath, Refusal, refuseInsideWorktree, reviewHome, secretShaped, shown } from "./ledger.ts";
+import { comparablePath, readUpTo, Refusal, refuseInsideWorktree, reviewHome, secretShaped, shown } from "./ledger.ts";
 import { PacketUsageError } from "./packet.ts";
 import { PR_NUMBER } from "./record.ts";
 import { repositoryRoot } from "./review-git.ts";
@@ -217,14 +217,8 @@ function readSmallFile(path: string, max: number): Buffer | undefined {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > max) return undefined;
     // Reads at most one byte past the cap, so a file that grew after fstat is caught and discarded whole.
-    const buffer = Buffer.alloc(max + 1);
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
-      if (count === 0) break;
-      bytes += count;
-    }
-    return bytes > max ? undefined : buffer.subarray(0, bytes);
+    const bytes = readUpTo(fd, max + 1);
+    return bytes.length > max ? undefined : bytes;
   } finally {
     closeSync(fd);
   }

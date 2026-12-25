@@ -25,6 +25,14 @@ function gitOut(cwd: string, args: string[]): string {
   return result.stdout.toString().trim();
 }
 
+/** Write `a.ts`, commit it and return the new head. */
+function commitFile(repo: string, body: string, message: string): string {
+  writeFileSync(join(repo, "a.ts"), body);
+  git(repo, ["add", "a.ts"]);
+  git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
+  return gitOut(repo, ["rev-parse", "HEAD"]);
+}
+
 function fixture(objectFormat?: "sha256"): { root: string; repo: string; home: string } {
   const root = mkdtempSync(join(tmpdir(), "arev-record-"));
   roots.push(root);
@@ -848,14 +856,8 @@ test("the view shows a finding's path, anchor and text from the records it repla
 
 test("arev record, resolve and show read and append the same ledger", () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
 
   // The packet event has to be one arev built for this head: `record` rebuilds it and refuses a packet it cannot match.
   const built = run(repo, home, "packet", "--from", base, "--to", head, "--json");
@@ -933,14 +935,8 @@ test("arev record, resolve and show read and append the same ledger", () => {
 
 test("arev record refuses a report that states accepted at a terminal too, naming arev resolve", () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   const built = run(repo, home, "packet", "--from", base, "--to", head, "--json");
   expect(built.code).toBe(0);
   const packet = JSON.parse(built.stdout);
@@ -1009,14 +1005,8 @@ test("light comes only from the --light flag, and a report that carries it is re
 
 test("an abbreviated --head selects the full recorded head, and one that names no commit is refused", () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   const built = JSON.parse(run(repo, home, "packet", "--from", base, "--to", head, "--json").stdout);
   const report = join(root, "report.json");
   writeFileSync(report, JSON.stringify(reportFor(head, {
@@ -1047,14 +1037,8 @@ test("an abbreviated --head selects the full recorded head, and one that names n
 
 test("in a SHA-256 repository a 40-character --head is a prefix, so it resolves and one naming no commit is refused", () => {
   const { root, repo, home } = fixture("sha256");
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   // 40 characters is a prefix of this repository's OID, not one: a length test alone would compare it with the ledger's
   // full head and answer the ledger's silence for a head arev never looked up.
   expect(head).toHaveLength(64);
@@ -1262,14 +1246,8 @@ test("record rejects an authored finding using the coverage id prefix", () => {
 
 test("record stores a report's texts through sanitize, so the event holds more bytes than the file it read", () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   const built = JSON.parse(run(repo, home, "packet", "--from", base, "--to", head, "--json").stdout);
   // Every line looks like an untrusted header, so `sanitize` prefixes each one: what the ledger stores is larger than
   // the file `arev record` read, which is why the record is bounded on its inputs and not on the line it is stored as.
@@ -1361,14 +1339,8 @@ test("a packet and a report that each fit their bounds are appended, however muc
 
 test("arev record --light keeps the flag on the record it appends, and show --json echoes it", () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   const built = run(repo, home, "packet", "--from", base, "--to", head, "--json");
   expect(built.code).toBe(0);
   const packet = JSON.parse(built.stdout);
@@ -1413,14 +1385,8 @@ test("arev record --light keeps the flag on the record it appends, and show --js
 
 test("arev record writes findings with prose at a JSON string boundary", () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   const built = run(repo, home, "packet", "--from", base, "--to", head, "--json");
   expect(built.code, built.stderr).toBe(0);
   const packet = JSON.parse(built.stdout);
@@ -1490,14 +1456,8 @@ test("a secret-shaped report is refused before it is parsed, and its value reach
   expect(v.stderr).toContain("matches a secret pattern");
 
   // A refused report writes nothing: after the packet build below there is a packet event and still no record event.
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const packetHead = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const packetHead = commitFile(repo, "export const a = 2;\n", "head");
   const built = run(repo, home, "packet", "--from", base, "--to", packetHead, "--json");
   expect(built.code).toBe(0);
   const packet = JSON.parse(built.stdout);
@@ -1861,14 +1821,8 @@ test("#303 AC5: only this thread's disposition settles the blocker, and debt, ad
 
 test("#303 AC1: arev record refuses the abandoning approval and appends nothing", () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   // `arev packet --pr N` reads that PR from GitHub and a test never reaches the network, so the range request carries
   // the number itself: the event names the thread the guard scopes to, exactly as `--pr` would.
   // A packet carrying the PR number reads that PR's previous rounds from the ledger, and that read resolves
@@ -2010,14 +1964,8 @@ test("#303 AC2/AC3: an omission at an intermediate head and a later reopen both 
 // a record appended between the report's own validation and that append decides the approval.
 test("#303 AC3: a record appended while the approval waits for the ledger lock still decides the approval", async () => {
   const { root, repo, home } = fixture();
-  const commit = (body: string, message: string) => {
-    writeFileSync(join(repo, "a.ts"), body);
-    git(repo, ["add", "a.ts"]);
-    git(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
-    return gitOut(repo, ["rev-parse", "HEAD"]);
-  };
-  const base = commit("export const a = 1;\n", "base");
-  const head = commit("export const a = 2;\n", "head");
+  const base = commitFile(repo, "export const a = 1;\n", "base");
+  const head = commitFile(repo, "export const a = 2;\n", "head");
   // A packet carrying the PR number reads that PR's previous rounds from the ledger, and that read resolves
   // AGENTHUB_HOME from the environment, so the build runs in the fixture's home.
   const { packet } = inReviewSession({ cwd: repo, env: { ...process.env, AGENTHUB_HOME: home } }, () =>

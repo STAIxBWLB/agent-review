@@ -7,11 +7,12 @@ import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { FINDING_CATEGORIES, appendEvent, ledgerPath, readLedger, recordId, type RecordFinding, type ReviewRecordV1 } from "../src/ledger.ts";
-import { RUN_TOOL_NAMES } from "../src/mcp.ts";
+import { RUN_STATE_FILE, RUN_TOOL_NAMES } from "../src/mcp.ts";
 import { packetSettings } from "../src/packet-cli.ts";
 import { parseReviewRecord } from "../src/record.ts";
 import { inReviewSession, mainCheckout, repositoryRoot } from "../src/review-git.ts";
 import { RUN_FAILURE_CAUSES, countAttempts, diagnosticResult, reviewerPrompt, type DiagnosticObservation } from "../src/run.ts";
+import { approvalGuidance } from "../src/review-rounds.ts";
 import { coverageState, gateReport } from "../src/core.ts";
 import { fixture, isolatedPacket } from "./packet-fixture.ts";
 
@@ -37,7 +38,7 @@ const seedParts = ["AREV-KEY", "0123456789abcdefghijklmn"];
 
 type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary" | "interrupted";
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hub-tree" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "hub-anchor" | "hub-anchor-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hub-tree" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "late-blocker" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "hub-anchor" | "hub-anchor-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -233,8 +234,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
         answer(said.join("\\n"), model, requested === "fixture-provider" ? "openai" : "fixture");
       });
     }
-    const prompt = host === "pi" || ${!!leanFixture} ? readFileSync(0, "utf8") : "";
-    if (${!!leanFixture}) writeFileSync(${JSON.stringify(promptFile)}, prompt);
+    const prompt = host === "pi" || host === "codex" || ${!!leanFixture} ? readFileSync(0, "utf8") : "";
+    if (host === "codex" || ${!!leanFixture}) writeFileSync(${JSON.stringify(promptFile)}, prompt);
     const checkout = host === "pi"
       ? JSON.parse(/^Read the detached checkout at ("(?:[^"\\\\]|\\\\.)*")/m.exec(prompt)?.[1] ?? '""')
       : process.argv[process.argv.indexOf("--add-dir") + 1];
@@ -469,6 +470,14 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       const find = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
         ? find(dir + "/" + entry.name) : entry.name === "ledger.jsonl" ? [dir + "/" + entry.name] : []);
       for (const ledger of find(${JSON.stringify(repo.home)} + "/review")) chmodSync(ledger, 0o200);
+    }
+    if (mode === "late-blocker") {
+      // Issue #345: another review of this PR records a blocker while this one runs.
+      const { appendFileSync } = await import("node:fs");
+      const find = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
+        ? find(dir + "/" + entry.name) : entry.name === "ledger.jsonl" ? [dir + "/" + entry.name] : []);
+      const line = ${JSON.stringify(JSON.stringify(recordEvent(earlierRecord("b".repeat(40), [earlierFinding("bugs:late", "file.txt")]))))};
+      for (const ledger of find(${JSON.stringify(repo.home)} + "/review")) appendFileSync(ledger, line + "\\n");
     }
     if (mode === "bad-packet-head") {
       // Issue #247: the right packet id, with a packet subject head naming another commit.
@@ -2665,6 +2674,72 @@ test("only the Claude prompt says why arev_record is allowed in plan mode", () =
   expect(prompt("claude", false)).toBe(prompt(undefined, false));
 });
 
+test("the reviewer prompt names the blockers an approval must answer, bounded and screened (#345)", () => {
+  const { dir, git, write } = fixture();
+  write("file.txt", "base\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("file.txt", "change\n");
+  git("commit", "-qam", "head");
+  const { packet } = isolatedPacket(dir, { kind: "commit", commit: "HEAD" });
+  const prompt = (held?: string[], hasMcp = false) =>
+    reviewerPrompt("/out", "/checkout", packet, hasMcp, dir, 5, undefined, undefined, "kimi", undefined, held);
+  // Nothing held adds nothing.
+  expect(prompt([])).toBe(prompt());
+  // What is added is exactly these lines, whether or not the host has the arev tools.
+  for (const hasMcp of [false, true]) {
+    const plain = prompt(undefined, hasMcp).split("\n");
+    const lines = prompt(["bugs:one", "security:two"], hasMcp).split("\n");
+    const at = lines.findIndex(line => line.startsWith("Blocking findings this PR still has open"));
+    expect(lines.splice(at, 4)).toEqual([
+      "Blocking findings this PR still has open from earlier reviews: 2. Check each one on this head and answer it in findings under its exact id, whatever your verdict.",
+      "- bugs:one",
+      "- security:two",
+      approvalGuidance,
+    ]);
+    expect(lines).toEqual(plain);
+  }
+  // An id is earlier report text: a secret-shaped one is counted, never printed.
+  const secret = "ghp_" + "a".repeat(36);
+  const screened = prompt(["bugs:one", secret]);
+  expect(screened).toContain("still has open from earlier reviews: 2.");
+  expect(screened).toContain('1 more not listed here: see "Previous rounds" in brief.md.');
+  expect(screened).not.toContain(secret);
+  // One report holds at most 64 findings, so the list stops there and says how many are left.
+  const many = prompt(Array.from({ length: 70 }, (_, index) => `bugs:held-${index}`));
+  expect(many).toContain("still has open from earlier reviews: 70.");
+  expect(many.split("\n").filter(line => line.startsWith("- bugs:held-"))).toHaveLength(64);
+  expect(many).toContain('6 more not listed here: see "Previous rounds" in brief.md.');
+});
+
+test("arev run tells the reviewer this PR's open blockers, with and without its tools (#345)", () => {
+  for (const host of ["codex", "kimi"] as const) {
+    const { cli, dir, home, out, argvFile, promptFile } = reviewer("json", "# Review\n", host);
+    appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:carried", "file.txt")])), { home });
+    appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:elsewhere", "file.txt")], 8)), { home });
+    const result = cli("run", "--pr", "7", "--host", host, "--implementer", "qwen", "--out", out);
+    expect(result.stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:carried");
+    // Codex reads its prompt from stdin, Kimi from an argument.
+    const prompt = (host === "codex" ? readFileSync(promptFile, "utf8")
+      : (JSON.parse(readFileSync(argvFile, "utf8")) as string[]).join("\n")).split("\n");
+    expect(prompt).toContain("- bugs:carried");
+    expect(prompt).not.toContain("- bugs:elsewhere");
+    expect(prompt).toContain(approvalGuidance);
+    const state = join(out, RUN_STATE_FILE);
+    expect(existsSync(state)).toBe(host === "codex");
+    if (host === "codex") expect(JSON.parse(readFileSync(state, "utf8"))).toMatchObject({ openBlocking: ["bugs:carried"] });
+  }
+});
+
+test("a blocker recorded while the review runs still refuses the approval (#345)", () => {
+  const { cli, dir, home, out } = reviewer("late-blocker");
+  const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
+  expect(result.status).toBe(1);
+  expect(JSON.parse(readFileSync(join(out, RUN_STATE_FILE), "utf8"))).toMatchObject({ openBlocking: [] });
+  expect(result.stderr).toContain("the approval abandons a blocking finding this PR still has open: bugs:late");
+  expect(readLedger(dir, { home }).filter(event => event.type === "record")).toHaveLength(1);
+});
+
 test("an unsuccessful reviewer with a staged report must rerun", () => {
   const { cli, dir, home, out } = reviewer("mcp-failed");
   const result = cli("run", "--pr", "7", "--host", "codex", "--implementer", "qwen", "--out", out);
@@ -3715,7 +3790,7 @@ test("without --diagnostic arev run writes no diagnostic file anywhere (#242 AC5
   const walk = (path: string): string[] => lstatSync(path).isDirectory() ? readdirSync(path).flatMap(name => walk(join(path, name))) : [path];
   expect(walk(sandbox).filter(path => /\.(start|launch|result)\.json$/.test(path))).toEqual([]);
   expect(readdirSync(sandbox).filter(name => !before.includes(name)).sort()).toEqual(
-    ["out", "reviewer-argv.json", "reviewer-cwd", "reviewer-env.json", "reviewer-homes.json", "reviewer-pid", "reviewer-starts"]);
+    ["out", "reviewer-argv.json", "reviewer-cwd", "reviewer-env.json", "reviewer-homes.json", "reviewer-pid", "reviewer-prompt", "reviewer-starts"]);
   expect(existsSync(join(sandbox, "reviewer-pid.tmp"))).toBe(false);
 });
 

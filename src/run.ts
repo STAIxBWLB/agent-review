@@ -15,8 +15,8 @@ import { FINDING_CATEGORIES, readLedger, readUpTo, Refusal, secretShaped, shown,
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { anchorDroppedNote, ApprovalObligationRefusal, assertReviewReportSafe, inThread, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
-import { advisoryCapGuidance, CONDUCTOR_ROUTE, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
+import { anchorDroppedNote, ApprovalObligationRefusal, assertReviewReportSafe, echoName, inThread, MAX_FINDINGS, openThreadBlockers, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { advisoryCapGuidance, approvalGuidance, CONDUCTOR_ROUTE, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -142,9 +142,27 @@ function reviewerCiLine(head: string, ci: PrCiSnapshot): string {
   return `${prefix}: ${checks.length === 0 ? "none reported" : checks.join(", ")}.`;
 }
 
+/** The held ids arev may print (#303): an id is earlier report text, so one a refusal would not echo is only counted. */
+const nameable = (held: readonly string[]): string[] => held.filter(id => echoName(id) === id);
+
+/**
+ * Issue #345: what an approval of this PR must answer. The brief says it too, but after the diff and the earlier rounds,
+ * and a reviewer that never reached those lines lost its whole review to the refusal at recording.
+ */
+function heldLines(held: readonly string[]): string[] {
+  if (held.length === 0) return [];
+  const named = nameable(held).slice(0, MAX_FINDINGS), rest = held.length - named.length;
+  return [
+    `Blocking findings this PR still has open from earlier reviews: ${held.length}. Check each one on this head and answer it in findings under its exact id, whatever your verdict.`,
+    ...named.map(id => `- ${id}`),
+    ...(rest === 0 ? [] : [`${rest} more not listed here: see "Previous rounds" in brief.md.`]),
+    approvalGuidance,
+  ];
+}
+
 export function reviewerPrompt(out: string, checkout: string, packet: ReviewPacket, hasMcp: boolean,
   source: string, advisoryCap: number, instructions?: { sha256: string; text: string }, ci?: PrCiSnapshot,
-  host?: string, lean?: string): string {
+  host?: string, lean?: string, held: readonly string[] = []): string {
   return [
     "Perform a read-only code review. Read the packet brief, rules and their referenced contract in this bundle:",
     // Issues #103 and #106: the merge-base root AGENTS.md is the one repository file the reviewer takes as instructions.
@@ -165,6 +183,7 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
     "Check the acceptance criteria the change claims, then look for defects they do not name. For each changed branch, option and early return, check how it combines with the other options and states (two options together, a value above or below the expected one, every item filtered out), and whether the output shape and exit status stay the same across those paths.",
     ...(ci === undefined ? [] : [reviewerCiLine(packet.subject.head, ci)]),
     ...(lean === undefined ? [] : [lean]),
+    ...heldLines(held),
     "Do not quote a secret-shaped value (a token, key, password or credential pattern), even from a fixture or a test; describe it and name its file and line.",
     // Issue #219: in plan mode the Claude reviewer skips arev_record unless told why the call is allowed. Other hosts
     // keep their prompt unchanged.
@@ -941,8 +960,13 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const sourceRoot = mainCheckout(root);
   using parent = createReviewerParent(root);
   const { path: temp, markRetained } = parent;
-  try { writePacketBundle(root, bundle, settings, out); }
-  catch (error) {
+  let held: string[];
+  try {
+    writePacketBundle(root, bundle, settings, out);
+    // The bundle appended this head's packet event, so the replay is the one the approval is judged by. It is a
+    // snapshot: the check under the ledger lock still decides (#345).
+    held = openThreadBlockers(readLedger(root), bundle.packet.subject);
+  } catch (error) {
     // No reviewer has started. Remove only the empty parent and preserve the packet refusal.
     try { rmdirSync(temp); } catch { /* An unfinished parent lists as unknown. */ }
     throw error;
@@ -996,11 +1020,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       if (hints) console.error(`arev run: alean ${hints.status}`);
       if (arev !== undefined) {
         writeFileSync(join(out, RUN_STATE_FILE), JSON.stringify({
-          packetId: bundle.packet.id, advisoryCap: settings.advisoryCap,
+          packetId: bundle.packet.id, advisoryCap: settings.advisoryCap, openBlocking: nameable(held),
         }) + "\n", { flag: "wx", mode: 0o600 });
       }
       const prompt = reviewerPrompt(out, checkout, bundle.packet, attachMcp, sourceRoot, settings.advisoryCap,
-        bundle.instructions, ci, host, hints?.section);
+        bundle.instructions, ci, host, hints?.section, held);
       const mcp = arev === undefined ? [] : mcpArgs(host, arev, out, launch, kimiFlag);
       if (kimiHome !== undefined) createKimiHome(kimiHome, homes.KIMI_CODE_HOME ?? resolve(cwd, callerHome, KIMI_CONFIG_DIRECTORY));
       const env = reviewerEnv(pathEnv, kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome });

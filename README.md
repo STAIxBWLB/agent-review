@@ -735,7 +735,11 @@ the finding, while one recorded against a single review does not, and
 advisory, `pre_existing` or other-PR findings impose nothing. Reading is
 unchanged, so an older approval that omitted an ID still shows and exports as
 the approval it is, and coverage or a latched round stop still stops the gate
-on its own. `CORE_CONTRACT` 4.0.0 covers this: a core `recordReview` call now
+on its own. `arev run` names these finding IDs in the reviewer's prompt (up to
+64, then a count), and the reviewer's own `arev_record` refuses an approval
+that leaves one unanswered while the report can still be corrected. That list
+is read when the run starts. The check before the ledger write still decides.
+`CORE_CONTRACT` 4.0.0 covers this: a core `recordReview` call now
 refuses an approval the gate would still report open, where before the ledger
 took it, so a host that records through the core must settle a blocker its
 rejection drops before it records and attach evidence to a `fixed` it maps.

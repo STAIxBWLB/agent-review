@@ -396,6 +396,55 @@ test.each([
   });
 });
 
+test("a run's arev_record refuses an approval that leaves a held blocker unanswered, then takes the corrected report (#345)", () => {
+  const { dir, base, home } = repo();
+  const { packet } = buildPacket(dir, { kind: "range", base, head: "HEAD" });
+  const held = { id: "bugs:carried", term: "bugs", severity: "blocking", path: "src/a.ts", text: "Fixture finding",
+    disposition: "open", origin: "introduced" };
+  const report = (verdict: string, findings: unknown[]) => ({ v: 1, packet, reviewer: {},
+    coverage: { reviewed: packet.units.map(unit => unit.path), skipped: [] }, findings, verdict, call: { ok: true } });
+  const fixed = { ...held, disposition: "fixed", evidence: ["src/a.ts:1"] };
+  let runs = 0;
+  const stage = (state: Record<string, unknown>, ...reports: unknown[]) => {
+    const out = join(home, `run-${runs++}`);
+    mkdirSync(out);
+    writeFileSync(join(out, RUN_STATE_FILE), JSON.stringify({ packetId: packet.id, advisoryCap: 5, ...state }));
+    writeFileSync(join(out, "packet.json"), JSON.stringify(packet));
+    const input = reports.map((value, index) => JSON.stringify({ jsonrpc: "2.0", id: index + 1, method: "tools/call",
+      params: { name: "arev_record", arguments: { report: value } } }));
+    const run = spawnSync(process.execPath, [join(import.meta.dir, "../bin/arev.js"), "mcp", "--run", out], { cwd: dir,
+      input: [JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25",
+        capabilities: {}, clientInfo: { name: "fixture", version: "1" } } }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), ...input].join("\n") + "\n",
+      env: { ...process.env, AGENTHUB_HOME: home }, encoding: "utf8", timeout: 15_000 });
+    expect(run.status, run.stderr).toBe(0);
+    const results = run.stdout.trim().split("\n").map(line => JSON.parse(line)).filter(reply => reply.id > 0)
+      .map(reply => reply.result as { isError?: boolean; content: { text: string }[] });
+    const file = join(out, "report.json");
+    return { refused: results.map(result => result.isError ? result.content[0]!.text : ""),
+      staged: existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined };
+  };
+  const openBlocking = ["bugs:carried"];
+  const omitted = stage({ openBlocking }, report("approved", []));
+  expect(omitted.refused[0]).toContain("the approval abandons a blocking finding this PR still has open: bugs:carried");
+  expect(omitted.refused[0]).toContain("report it fixed or false_positive with the evidence that settles it");
+  expect(omitted.staged).toBeUndefined();
+  // The refusal stages nothing, so the same session can correct its report.
+  const corrected = stage({ openBlocking }, report("approved", [{ ...fixed, evidence: undefined }]), report("approved", [fixed]));
+  expect(corrected.refused).toEqual([expect.stringContaining("bugs:carried"), ""]);
+  expect(corrected.staged.findings).toEqual([fixed]);
+  // A rejection abandons nothing, even one that never names the id.
+  const other = { ...held, id: "bugs:other" };
+  expect(stage({ openBlocking }, report("changes_requested", [other]))).toMatchObject({ refused: [""], staged: { findings: [other] } });
+  // A run started by an older arev has no list, and the recording check still decides.
+  expect(stage({}, report("approved", [])).refused).toEqual([""]);
+  for (const bad of [null, "bugs:carried", [7], ["not an id"]]) {
+    const malformed = stage({ openBlocking: bad }, report("approved", []));
+    expect(malformed.refused[0]).toContain("The run metadata does not match a packet");
+    expect(malformed.staged).toBeUndefined();
+  }
+}, 30_000);
+
 test("stdio packet, record and gate complete over actual JSON-RPC", () => {
   const { dir, base } = repo();
   const { packet } = buildPacket(dir, { kind: "range", base, head: "HEAD" });

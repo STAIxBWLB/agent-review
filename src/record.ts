@@ -40,7 +40,8 @@ export {
   type EvidenceState, type ReviewView, type ThreadSelector,
 } from "./view.ts";
 
-const MAX_FINDINGS = MAX_ADVISORY_CAP, MAX_FINDING_BYTES = 64 * 1024;
+export const MAX_FINDINGS = MAX_ADVISORY_CAP;
+const MAX_FINDING_BYTES = 64 * 1024;
 const MAX_ID = 96, MAX_PATH = 512, MAX_TEXT = 2048, MAX_REF = 512, MAX_NAME = 128, MAX_FAMILY = 64, MAX_EVIDENCE = 16;
 const TERMS = ["bugs", "security", "compliance"] as const, SEVERITIES = ["blocking", "advisory"] as const;
 const DISPOSITIONS = ["open", "fixed", "false_positive", "accepted"] as const, ORIGINS = ["introduced", "pre_existing", "indeterminate"] as const;
@@ -94,7 +95,7 @@ const jsonType = (value: unknown): string =>
  * report is untrusted data and stderr is output, so any other value is named by its type instead (AGENTS.md: never
  * write a secret value to output).
  */
-const echoName = (value: unknown): string =>
+export const echoName = (value: unknown): string =>
   typeof value === "string" && /^[A-Za-z0-9._:-]{1,96}$/.test(value) && !secretShaped(value) ? value : jsonType(value);
 
 /** A plain own-data object with only the named fields: accessors, proxies, hidden fields and inherited keys are refused. */
@@ -531,12 +532,23 @@ export function requireCurrentPacket(cwd: string, head: string, packetId: string
  * can be `needs_validation`.
  */
 export function approvalObligations(events: readonly LedgerEvent[], record: ReviewRecordV1): string[] {
-  const { head, pr } = record.packet.subject;
-  // A record without a PR reviews one head and has no branch for a blocker to carry along: its thread is exactly that
-  // head, so a later head is a different review and carries nothing. A record that is not an approval abandons nothing.
-  if (pr === undefined || record.verdict !== "approved") return [];
-  const settled = new Map(record.findings.map(finding => [finding.id, finding]));
-  return replayWithoutDelegations(events, head, pr).openBlocking.filter(id => {
+  // A record that is not an approval abandons nothing.
+  return record.verdict === "approved" ? unansweredBlockers(openThreadBlockers(events, record.packet.subject), record.findings) : [];
+}
+
+/**
+ * The blocking findings an approval of this subject has to answer. `arev run` tells its reviewer the same list (#345).
+ * A subject without a PR reviews one head and has no branch for a blocker to carry along: its thread is exactly that
+ * head, so a later head is a different review and carries nothing.
+ */
+export function openThreadBlockers(events: readonly LedgerEvent[], { head, pr }: { head: string; pr?: number }): string[] {
+  return pr === undefined ? [] : replayWithoutDelegations(events, head, pr).openBlocking;
+}
+
+/** The open ids an approval with these findings leaves unanswered. */
+export function unansweredBlockers(open: readonly string[], findings: ReviewRecordV1["findings"]): string[] {
+  const settled = new Map(findings.map(finding => [finding.id, finding]));
+  return open.filter(id => {
     const reported = settled.get(id);
     // Repeating the id while it stays open does not settle it, and neither does downgrading it: the replay keeps a
     // blocker blocking when a later report still calls it open, so a report that never names the id is the same case.
@@ -558,7 +570,11 @@ export class ApprovalObligationRefusal extends Refusal {}
  * leaves the ledger as it was. Diagnostics list ids only, bounded and screened: a finding's text is reviewed content.
  */
 export function assertApprovalObligations(events: readonly LedgerEvent[], record: ReviewRecordV1): void {
-  const open = approvalObligations(events, record);
+  refuseUnanswered(approvalObligations(events, record));
+}
+
+/** The one refusal for ids an approval left unanswered, here and in the reviewer's own `arev_record` (#345). */
+export function refuseUnanswered(open: readonly string[]): void {
   if (open.length === 0) return;
   const listed = open.slice(0, 5).map(echoName).join(", ") + (open.length > 5 ? `, and ${open.length - 5} more` : "");
   throw new ApprovalObligationRefusal(

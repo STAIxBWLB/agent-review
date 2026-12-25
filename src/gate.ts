@@ -6,7 +6,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { EXIT, errorLine } from "@staix/cli-output";
-import { Refusal, appendEvent, recordIncomplete, githubRepository, readLedger, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
+import { Refusal, appendEvent, recordIncomplete, githubRepository, readLedger, secretShaped, shown, type LedgerEvent, type ReviewRecordV1 } from "./ledger.ts";
 import { modelFamily, reviewerFamilyKnown, sameFamilyRule } from "./family.ts";
 import { validPrBaseRef } from "./packet.ts";
 import { COVERAGE_PREFIX, PR_NUMBER, coverageState, ledgerEventsView, threadsAtHead } from "./record.ts";
@@ -14,6 +14,7 @@ import { CONDUCTOR_ROUTE, reviewStopItem } from "./review-rounds.ts";
 import { parseReviewMd } from "./review-md.ts";
 import { commitOid, mergeBaseOid, reviewGit } from "./review-git.ts";
 import { readRules } from "./rules.ts";
+import { threadAtHead, threadOf } from "./view.ts";
 
 /** One gate evaluation: what was gated, what the ledger says, and each condition still open. */
 export interface GateResult {
@@ -32,6 +33,26 @@ export interface GateResult {
   open: string[];
   /** #195: findings deferred to an issue; they do not hold the head, and the text output lists them. */
   deferred?: { finding: string; issue?: string }[];
+}
+
+/**
+ * What a consumer may bind to about one gate evaluation (#331): codes, identities and a count, never free text. Every
+ * field is always present, and `null` when it is not known.
+ */
+export interface GateInspection {
+  reason: "absent" | "stale" | "unresolved" | "refused" | "current";
+  /** True only for `current`, which is exactly where the plain gate passes. */
+  ok: boolean;
+  /** The GitHub slug `origin` names, never a path or an ID derived from one. */
+  repository: string | null;
+  prMode: "number" | "none" | "unspecified";
+  pr: number | null;
+  head: string | null;
+  /** The recorded base and the current merge base, as `gateReport` returns them. */
+  base: string | null;
+  mergeBase: string | null;
+  record: string | null;
+  openBlockingFindings: number | null;
 }
 
 const FULL_OID = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/;
@@ -155,9 +176,59 @@ export function gateReport(cwd: string, options: GateOptions = {}): GateResult {
   return evaluateGate(cwd, options).result;
 }
 
+const oid = (value: unknown): string | null => typeof value === "string" && FULL_OID.test(value) ? value : null;
+
+function repositorySlug(cwd: string): string | null {
+  const slug = githubRepository(cwd);
+  return slug !== undefined && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(slug) && !secretShaped(slug) ? slug : null;
+}
+
+/**
+ * Say why a head has or lacks current review evidence, without recording the evaluation (#331). `evaluateGate` stays the
+ * one decision. A missing record is read from the ledger itself, because the gate refuses some of those heads in words.
+ */
+export function gateInspection(cwd: string, options: GateOptions = {}): GateInspection {
+  const seen: GateInspection = {
+    reason: "refused", ok: false, repository: repositorySlug(cwd),
+    prMode: options.pr === undefined ? "unspecified" : options.pr === "none" ? "none" : "number",
+    pr: typeof options.pr === "number" ? options.pr : null,
+    head: null, base: null, mergeBase: null, record: null, openBlockingFindings: null,
+  };
+  try {
+    const events = readLedger(cwd, { home: options.home });
+    const head = options.head ?? defaultGateHead(cwd, events);
+    seen.head = oid(head);
+    if (seen.head === null) return seen;
+    const thread = options.pr === undefined ? threadAtHead(events, head) : options.pr === "none" ? undefined : options.pr;
+    seen.pr = thread ?? null;
+    const evaluate = () => evaluateGate(cwd, { ...options, head }, events);
+    const records = events.filter(event => event.type === "record").filter(event => threadOf(event.record.packet.subject) === thread);
+    const selected = records.findLast(event => event.record.packet.subject.head === head);
+    if (!selected) {
+      seen.reason = thread !== undefined && records.length > 0 ? "stale" : "absent";
+      // The gate may refuse a head with no record. That changes nothing here except that the merge base stays unknown.
+      try { seen.mergeBase = oid(evaluate().result.mergeBase); }
+      catch (error) { if (!(error instanceof Refusal)) throw error; }
+      return seen;
+    }
+    const { subject } = selected.record.packet;
+    const fileSet = subject.kind === "file-set";
+    seen.record = oid(selected.id);
+    seen.base = oid(fileSet ? subject.commit : ruleBase(selected.record));
+    const { result, openBlocking } = evaluate();
+    seen.mergeBase = oid(result.mergeBase);
+    seen.openBlockingFindings = openBlocking;
+    seen.reason = !fileSet && subject.mergeBase !== result.mergeBase ? "stale" : result.ok ? "current" : "unresolved";
+    seen.ok = seen.reason === "current";
+  } catch (error) {
+    // The refusal's text can carry a local path, so it stays with the plain gate.
+    if (!(error instanceof Refusal)) throw error;
+  }
+  return seen;
+}
+
 // Keep the CLI's finding details on the same ledger snapshot, outside the public gate result.
-function evaluateGate(cwd: string, options: GateOptions) {
-  const events = readLedger(cwd, { home: options.home });
+function evaluateGate(cwd: string, options: GateOptions, events = readLedger(cwd, { home: options.home })) {
   const head = options.head ?? defaultGateHead(cwd, events);
   if (!FULL_OID.test(head)) throw new Refusal(`--head must be a full commit SHA${shownHead(head)}`, "pass the full 40-character head SHA");
   // The view owns the choice of review thread, and it refuses a head two PRs share unless `--pr` names one: a gate that
@@ -285,7 +356,7 @@ function evaluateGate(cwd: string, options: GateOptions) {
     open,
     ...(deferred.length === 0 ? {} : { deferred }),
   };
-  return { result, record: recordEvent?.record, findings: view.findings, textConditions };
+  return { result, record: recordEvent?.record, findings: view.findings, openBlocking: view.openBlocking.length, textConditions };
 }
 
 function printOpenAdvisories({ result, record, findings }: ReturnType<typeof evaluateGate>): void {
@@ -453,8 +524,9 @@ function parseFlags(args: readonly string[], spec: { value: readonly string[]; b
 
 /** `arev gate [--head SHA] [--pr N|none] [--post] [--json]`. */
 export function gateCommand(cwd: string, args: readonly string[]): number {
-  const parsed = parseFlags(args, { value: ["--head", "--pr"], boolean: ["--post", "--json"] });
-  if (!parsed) return usageError("gate takes --head <sha>, --pr <n|none>, --post and --json");
+  const parsed = parseFlags(args, { value: ["--head", "--pr"], boolean: ["--post", "--inspect", "--json"] });
+  if (!parsed) return usageError("gate takes --head <sha>, --pr <n|none>, --post and --json, or --inspect in place of --post");
+  if (parsed.flags["--inspect"] && parsed.flags["--post"]) return usageError("Pass --inspect or --post, not both. An inspection posts nothing.");
   // `none` names the thread with no PR, the spelling `show`, `resolve` and the view's own refusals use: a head whose
   // review without a PR shares its SHA with a numbered thread can only be gated by naming that one this way.
   const prFlag = parsed.flags["--pr"]?.at(-1);
@@ -462,10 +534,17 @@ export function gateCommand(cwd: string, args: readonly string[]): number {
     return usageError("Invalid PR number. Pass a positive integer to --pr, or none for a review with no PR.");
   }
   try {
-    const evaluation = evaluateGate(cwd, {
+    const options: GateOptions = {
       ...(parsed.flags["--head"]?.at(-1) === undefined ? {} : { head: parsed.flags["--head"]!.at(-1)! }),
       ...(prFlag === undefined ? {} : { pr: prFlag === "none" ? "none" : Number(prFlag) }),
-    });
+    };
+    // Before the ledger append below: an inspection leaves no `gate` event.
+    if (parsed.flags["--inspect"] !== undefined) {
+      const inspection = gateInspection(cwd, options);
+      console.log(JSON.stringify(inspection, null, 2));
+      return inspection.ok ? EXIT.ok : EXIT.fail;
+    }
+    const evaluation = evaluateGate(cwd, options);
     const { result } = evaluation;
     const printFailure = (title: string) => {
       console.log(title);

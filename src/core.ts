@@ -1,4 +1,4 @@
-export const CORE_CONTRACT = "4.2.0";
+export const CORE_CONTRACT = "4.3.0";
 
 export {
   parseReviewFindings, blocksApproval, findingsForHead, findingTally, findingFollowUps,
@@ -26,7 +26,7 @@ export {
   conductorSnapshot, applyConductorAction, type ConductorAction, type ConductorConfirmation, type ConductorResult,
 } from "./record.ts";
 export { applyCarriedFinding, type CarriedFindingAction } from "./carried.ts";
-export { gateReport, type GateResult } from "./gate.ts";
+export { gateInspection, gateReport, type GateInspection, type GateResult } from "./gate.ts";
 export { chooseHost, HOST_ORDER, type HostChoice } from "./host.ts";
 export { roundSignal, type RoundSignal } from "./review-rounds.ts";
 export { DEFAULT_STOP_AFTER, type ReviewMdSettings } from "./review-md.ts";

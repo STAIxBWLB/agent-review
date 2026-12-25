@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { mcpHandlers } from "../src/mcp.ts";
 import { modelFamily, reviewerFamilyKnown } from "../src/family.ts";
-import { gateReport } from "../src/gate.ts";
+import { gateInspection, gateReport, type GateInspection } from "../src/gate.ts";
 import { appendEvent, ledgerPath, recordId, Refusal, secretShaped, type LedgerEvent, type PacketBlock, type ReviewRecordV1 } from "../src/ledger.ts";
 import { applyConductorAction, conductorSnapshot, parseReviewRecord, resolveCommand, resolveFinding } from "../src/record.ts";
 
@@ -1635,4 +1635,173 @@ for (const basis of ["matched", "reported"] as const) test(`AC3, #332 AC5 (${bas
 
   expect(gateReport(repo, { head, pr: 7, home })).toMatchObject({ ok: true, coverage: { accepted: 1 }, open: [] });
   expect(gateReport(repo, { head, pr: 8, home })).toMatchObject({ ok: false, coverage: { accepted: 0 } });
+});
+
+describe("#331 arev gate --inspect", () => {
+  const KEYS = ["reason", "ok", "repository", "prMode", "pr", "head", "base", "mergeBase", "record", "openBlockingFindings"];
+  const CANARY = "finding-text-canary";
+  const prSubject = ({ base, head }: Fixture, pr = 7): Subject => ({ kind: "range", base, head, mergeBase: base, pr });
+
+  /** Run the CLI inspection beside the core call, and hold every inspection to the same read-only, bounded contract. */
+  function inspect(f: Fixture, ...flags: string[]): GateInspection {
+    const file = ledgerPath(f.repo, { home: f.home });
+    const before = existsSync(file) ? readFileSync(file) : undefined;
+    const calls = join(temp("arev-inspect-gh-"), "calls");
+    const env = { AGENTHUB_HOME: f.home, PATH: `${fakeGh(calls)}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+    const result = run(f.repo, env, "gate", "--inspect", ...flags);
+    expect(result.stderr).toBe("");
+    const seen = JSON.parse(result.stdout) as GateInspection;
+    expect(Object.keys(seen)).toEqual(KEYS);
+    expect(result.code).toBe(seen.reason === "current" ? 0 : 1);
+    expect(seen.ok).toBe(seen.reason === "current");
+    expect(result.stdout).not.toContain(CANARY);
+    expect(result.stdout).not.toContain("bugs:");
+    expect(result.stdout).not.toContain(dirname(f.repo));
+    expect(existsSync(file) ? readFileSync(file) : undefined).toEqual(before);
+    expect(existsSync(calls) || existsSync(`${calls}.read`)).toBe(false);
+    const at = (flag: string) => flags.includes(flag) ? flags[flags.indexOf(flag) + 1] : undefined;
+    const head = at("--head"), pr = at("--pr");
+    const options = { home: f.home, ...(head === undefined ? {} : { head }),
+      ...(pr === undefined ? {} : { pr: pr === "none" ? "none" as const : Number(pr) }) };
+    expect(gateInspection(f.repo, options)).toEqual(seen);
+    // The one decision: the inspection passes exactly where the plain gate does, and names the same evidence.
+    let report;
+    try { report = gateReport(f.repo, options); }
+    catch (error) { expect(error).toBeInstanceOf(Refusal); }
+    expect(seen.ok).toBe(report?.ok ?? false);
+    if (report) {
+      expect(seen).toMatchObject({ head: report.head, base: report.base ?? null, mergeBase: report.mergeBase ?? null, record: report.record ?? null });
+    }
+    return seen;
+  }
+
+  test("AC1: an empty ledger is absent with JSON, and the default gate keeps its output, exit status and event", () => {
+    const f = fixture();
+    const env = { AGENTHUB_HOME: f.home };
+    // T1, the baseline this option exists for: a failure with no JSON on stdout, and a recorded evaluation.
+    const plain = run(f.repo, env, "gate", "--head", f.head);
+    expect(plain.code).toBe(1);
+    expect(plain.stdout).toBe(`head ${f.head}\nrecord (none)\ngate: fails\n  no record for head ${f.head}; run arev record with the report for this head\n`);
+    const pr = run(f.repo, env, "gate", "--head", f.head, "--pr", "7", "--json");
+    expect(pr).toMatchObject({ code: 1, stdout: "" });
+    expect(gating(f.repo, f.home)).toHaveLength(1);
+    const none = { ok: false, repository: "owner/repo", head: f.head, base: null, record: null, openBlockingFindings: null, reason: "absent" };
+    expect(inspect(f)).toEqual({ ...none, prMode: "unspecified", pr: null, mergeBase: f.base } as GateInspection);
+    expect(inspect(f, "--pr", "7")).toEqual({ ...none, prMode: "number", pr: 7, mergeBase: null } as GateInspection);
+    expect(inspect(f, "--pr", "none")).toEqual({ ...none, prMode: "none", pr: null, mergeBase: null } as GateInspection);
+    // An evaluation never creates the ledger either.
+    const empty = fixture();
+    expect(inspect(empty).reason).toBe("absent");
+    expect(existsSync(ledgerPath(empty.repo, { home: empty.home }))).toBe(false);
+  });
+
+  const good = (f: Fixture, changes: Record<string, unknown> = {}, subject = prSubject(f)) =>
+    seed({ repo: f.repo, home: f.home, subject, record: recordFor(subject, changes) });
+  const expected = (f: Fixture, record: string): GateInspection => ({ reason: "current", ok: true, repository: "owner/repo",
+    prMode: "number", pr: 7, head: f.head, base: f.base, mergeBase: f.base, record, openBlockingFindings: 0 });
+
+  test("AC2: the valid control is current with the full tuple", () => {
+    const f = fixture();
+    const record = good(f);
+    expect(inspect(f, "--pr", "7", "--head", f.head)).toEqual(expected(f, record));
+  });
+
+  const invalid: [string, (f: Fixture) => { flags?: string[]; differs: Partial<GateInspection> }][] = [
+    ["repository", f => {
+      gitOut(f.repo, ["remote", "set-url", "origin", "https://github.com/owner/other.git"]);
+      return { differs: { reason: "absent", ok: false, repository: "owner/other", record: null } };
+    }],
+    ["PR", () => ({ flags: ["--pr", "8"], differs: { reason: "absent", ok: false, pr: 8, record: null } })],
+    ["PR mode none", () => ({ flags: ["--pr", "none"], differs: { reason: "absent", ok: false, prMode: "none", pr: null } })],
+    ["PR mode unspecified", () => ({ flags: [], differs: { reason: "current", ok: true, prMode: "unspecified" } })],
+    ["head", f => ({ flags: ["--pr", "7", "--head", f.base], differs: { reason: "stale", ok: false, head: f.base, record: null } })],
+    ["base", f => {
+      good(f, {}, { ...prSubject(f), base: f.older, mergeBase: f.older });
+      return { differs: { reason: "stale", ok: false, base: f.older, mergeBase: f.base } };
+    }],
+    ["merge base", f => {
+      upstream(f.repo, f.older);
+      return { differs: { reason: "stale", ok: false, base: f.base, mergeBase: f.older } };
+    }],
+    ["record", f => ({ differs: { reason: "current", ok: true, record: good(f, { findings: [blocking({ severity: "advisory", text: CANARY })] }) } })],
+    ["open findings", f => {
+      const record = good(f, { verdict: "changes_requested", findings: [blocking({ text: CANARY }), blocking({ id: "bugs:open-two", text: CANARY })] });
+      return { differs: { reason: "unresolved", ok: false, record, openBlockingFindings: 2 } };
+    }],
+  ];
+  for (const [name, change] of invalid) {
+    test(`AC2: a different ${name} never gives a pass with the expected tuple`, () => {
+      const f = fixture();
+      const tuple = expected(f, good(f));
+      const { flags = ["--pr", "7"], differs } = change(f);
+      const seen = inspect(f, ...flags);
+      expect(seen).toMatchObject(differs);
+      expect(seen).not.toEqual(tuple);
+      // Whatever still passes differs from the tuple a consumer expects in a field it must compare.
+      if (seen.ok) expect(KEYS.filter(key => seen[key as keyof GateInspection] !== tuple[key as keyof GateInspection])).toHaveLength(1);
+    });
+  }
+
+  test("AC2: conditions other than findings are unresolved", () => {
+    const cases: [Record<string, unknown>, string | null | undefined][] = [
+      [{ call: { ok: false, error: CANARY }, findings: [blocking({ severity: "advisory", text: CANARY })] }, undefined],
+      [{ coverage: { reviewed: [], skipped: [{ path: "src/a.ts", reason: CANARY }] } }, undefined],
+      [{ reviewer: { id: "claude", modelFamily: "anthropic", started: "self", sameFamilyFallback: false } }, undefined],
+      [{ reviewer: { id: "codex", modelFamily: "openai", started: "self", implementer: "codex", sameFamilyFallback: false } }, undefined],
+      [{}, null],
+    ];
+    for (const [changes, review] of cases) {
+      const f = fixture(review);
+      good(f, changes);
+      expect(inspect(f, "--pr", "7")).toMatchObject({ reason: "unresolved", openBlockingFindings: 0 });
+    }
+  });
+
+  test("AC1: refusals are bounded, and an unrecorded file-set head is absent", () => {
+    const f = fixture();
+    expect(inspect(f, "--head", "a".repeat(64))).toMatchObject({ reason: "absent", head: "a".repeat(64), mergeBase: null });
+    const record = good(f);
+    expect(inspect(f, "--head", f.repo)).toMatchObject({ reason: "refused", head: null, record: null });
+    expect(inspect(f, "--head", f.head.slice(0, 12), "--pr", "7")).toMatchObject({ reason: "refused", head: null, pr: 7 });
+    // A missing default branch refuses the evaluation; what the ledger alone says is still named.
+    gitOut(f.repo, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    gitOut(f.repo, ["update-ref", "-d", "refs/remotes/origin/main"]);
+    expect(inspect(f, "--pr", "7")).toMatchObject({ reason: "refused", record, base: f.base, mergeBase: null, openBlockingFindings: null });
+    upstream(f.repo, f.base);
+    // Two threads at one head: no default read is right, and naming one is.
+    good(f, {}, prSubject(f, 8));
+    expect(inspect(f)).toMatchObject({ reason: "refused", prMode: "unspecified", pr: null, head: f.head, record: null });
+    expect(inspect(f, "--pr", "8")).toMatchObject({ reason: "current", pr: 8 });
+    // A damaged ledger is a refusal that names its file; the inspection does not.
+    writeFileSync(ledgerPath(f.repo, { home: f.home }), "not json\n");
+    expect(inspect(f, "--pr", "7")).toMatchObject({ reason: "refused", head: null });
+  });
+
+  test("a recorded file-set review is current without a merge base", () => {
+    const f = fixture();
+    const head = "b".repeat(64);
+    good(f, {}, { kind: "file-set", head, commit: f.head } as Subject);
+    expect(inspect(f, "--head", head)).toMatchObject({ reason: "current", head, base: f.head, mergeBase: null });
+  });
+
+  test("an origin that is not on GitHub is null, never a path", () => {
+    const f = fixture();
+    gitOut(f.repo, ["remote", "set-url", "origin", dirname(f.repo)]);
+    expect(inspect(f).repository).toBeNull();
+    gitOut(f.repo, ["remote", "remove", "origin"]);
+    upstream(f.repo, f.base);
+    expect(inspect(f).repository).toBeNull();
+  });
+
+  test("--inspect with --post is a usage error and writes nothing", () => {
+    const f = fixture();
+    good(f);
+    const before = readFileSync(ledgerPath(f.repo, { home: f.home }));
+    const calls = join(temp("arev-inspect-gh-"), "calls");
+    const result = run(f.repo, { AGENTHUB_HOME: f.home, PATH: `${fakeGh(calls)}:/usr/bin:/bin` }, "gate", "--inspect", "--post");
+    expect(result).toMatchObject({ code: 2, stdout: "" });
+    expect(result.stderr).toContain("--inspect");
+    expect(existsSync(calls) || existsSync(`${calls}.read`)).toBe(false);
+    expect(readFileSync(ledgerPath(f.repo, { home: f.home }))).toEqual(before);
+  });
 });

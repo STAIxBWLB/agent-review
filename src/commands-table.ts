@@ -10,7 +10,7 @@ export const commands = [
   { name: "export", aliases: [], description: "Export a recorded review or stream ledger events",
     syntax: "export (--to hub|markdown|ares [--head SHA] [--pr N|none] [--record ID] | --to jsonl (--all | --project ID) [--cursor C] [--limit N] [--with-text])" },
   { name: "run", aliases: [], description: "Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream",
-    syntax: "run [--pr N] [--expect-base OID] [--expect-head OID] [--host ID] --implementer ID [--timeout MIN] [--out DIR] [--keep-session] [--again] [--model ID] [--diagnostic DIR] [--lean]" },
+    syntax: "run [--pr N] [--expect-base OID] [--expect-head OID] [--host ID] --implementer ID [--timeout MIN] [--checkout-timeout SEC] [--out DIR] [--keep-session] [--again] [--model ID] [--diagnostic DIR] [--lean]" },
   { name: "checkouts", aliases: [], description: "List or remove retained reviewer checkouts",
     syntax: "checkouts (list | remove [--all] [PATH...] [--changed PATH]...) [--json]" },
   { name: "status", aliases: [], description: "Show implementation status" },

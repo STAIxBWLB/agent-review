@@ -1002,8 +1002,14 @@ Any checkout change, including an ignored file, still voids the review.
 The runner attempts to remove its private state even on failure or a void
 review. If removal fails, check the reported path before cleaning it up.
 
-The default timeout is 30 minutes. Use `--out DIR` outside the source
-worktree to choose where packet files and reviewer output are saved. A dirty
+The reviewer timeout is 30 minutes by default. Set it with `--timeout MIN`.
+Creating the detached reviewer checkout has its own limit, 60 seconds by
+default. On a large repository or a busy disk, set it with
+`--checkout-timeout SEC`, a whole number of seconds from 1 to 3600. A checkout
+that exceeds the limit is refused even if Git finishes it late, and the runner
+removes it when it can verify ownership.
+
+Use `--out DIR` outside the source worktree to choose where packet files and reviewer output are saved. A dirty
 reviewer checkout is retained for inspection and its review is void.
 Use `arev gate` to check the recorded result.
 

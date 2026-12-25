@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `arev run` allows 60 seconds for the detached reviewer checkout, reports timeouts separately from other Git failures and cleans up the interrupted checkout when it can verify ownership (#328).
+- `arev run --checkout-timeout SEC` sets the limit for the detached reviewer checkout, from 1 to 3600 whole seconds (default 60). A checkout that exceeds the limit is refused even when Git finishes it late and exits 0. The timeout refusal names the limit in effect and the option (#330).
 
 ## 0.36.0
 

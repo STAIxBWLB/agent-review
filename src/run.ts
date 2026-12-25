@@ -28,6 +28,12 @@ const STDERR_FILE = "reviewer.stderr";
 const KIMI_SESSIONS = "kimi-sessions";
 const HOST_MCP_FILE = ".arev-reviewer-mcp.json";
 
+// Materializing the full tree can exceed the short Git query budget on a busy disk (#328).
+const DEFAULT_CHECKOUT_TIMEOUT_SECONDS = 60;
+const MAX_CHECKOUT_TIMEOUT_SECONDS = 3600;
+const CHECKOUT_TIMEOUT_USAGE =
+  `Pass a whole number of seconds from 1 to ${MAX_CHECKOUT_TIMEOUT_SECONDS} to --checkout-timeout.`;
+
 function runOptions(args: readonly string[]) {
   let parsed;
   try {
@@ -36,11 +42,16 @@ function runOptions(args: readonly string[]) {
       options: {
         pr: { type: "string" }, "expect-base": { type: "string" }, "expect-head": { type: "string" },
         host: { type: "string" }, implementer: { type: "string" },
-        timeout: { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
+        timeout: { type: "string" }, "checkout-timeout": { type: "string" }, out: { type: "string" }, "keep-session": { type: "boolean" }, again: { type: "boolean" },
         model: { type: "string" }, diagnostic: { type: "string" }, lean: { type: "boolean" },
       },
     });
-  } catch { throw new PacketUsageError(`Run arev ${commands.find(command => command.name === "run")!.syntax}.`); }
+  } catch {
+    // parseArgs refuses a separate value that starts with a dash before it can be checked below.
+    const at = args.indexOf("--checkout-timeout");
+    if (at !== -1 && /^-\d/.test(args[at + 1] ?? "")) throw new PacketUsageError(CHECKOUT_TIMEOUT_USAGE);
+    throw new PacketUsageError(`Run arev ${commands.find(command => command.name === "run")!.syntax}.`);
+  }
   const { values, tokens } = parsed;
   const names = tokens.filter(token => token.kind === "option").map(token => token.name);
   if (new Set(names).size !== names.length) throw new PacketUsageError("Pass each arev run option once.");
@@ -75,9 +86,13 @@ function runOptions(args: readonly string[]) {
   if (!(timeout >= 1 && timeout <= 2_147_483_647)) {
     throw new PacketUsageError("Pass a positive number of minutes to --timeout within the timer range.");
   }
+  const checkoutSeconds = values["checkout-timeout"] ?? String(DEFAULT_CHECKOUT_TIMEOUT_SECONDS);
+  if (!/^[1-9]\d{0,3}$/.test(checkoutSeconds) || Number(checkoutSeconds) > MAX_CHECKOUT_TIMEOUT_SECONDS) {
+    throw new PacketUsageError(CHECKOUT_TIMEOUT_USAGE);
+  }
   if (values.out === "") throw new PacketUsageError("Pass a directory path to --out.");
   if (values.diagnostic === "") throw new PacketUsageError("Pass a directory path to --diagnostic.");
-  return { ...values, implementer: values.implementer, timeout };
+  return { ...values, implementer: values.implementer, timeout, checkoutSeconds: Number(checkoutSeconds) };
 }
 
 function requestFor(root: string, options: ReturnType<typeof runOptions>): PacketRequest {
@@ -601,9 +616,6 @@ function screenReviewerFiles(out: string): Screening {
   return screening;
 }
 
-// Materializing the full tree can exceed the short Git query budget on a busy disk (#328).
-const CHECKOUT_TIMEOUT_MS = 60_000;
-
 function checkoutFailure(stderr: string, status: number | null, signal: string | null): Refusal {
   const failure = (cause: string, next: string) => new Refusal(`Cannot create the detached reviewer worktree: ${cause}`, next);
   // Git diagnostics may contain paths, file contents or credentials. Only emit fixed causes.
@@ -945,14 +957,15 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const hubState = join(temp, "hub-state");
   const kimiHome = host === "kimi" ? join(temp, "kimi-home") : undefined;
   const add = reviewGit(root, [...filters, "-c", "submodule.recurse=false", "worktree", "add", "--detach", checkout, head],
-    { timeout: CHECKOUT_TIMEOUT_MS });
+    { timeout: options.checkoutSeconds * 1000 });
+  // Read the error code before the status: a child that defers SIGTERM can exit 0 after the timeout was reported (#330).
+  if ((add.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    const cleaned = parent.cleanupTimedOutCheckout();
+    throw new Refusal(`Detached reviewer checkout timed out after ${options.checkoutSeconds} seconds`,
+      cleaned ? `retry when disk load is lower, or set a longer limit with --checkout-timeout SEC (at most ${MAX_CHECKOUT_TIMEOUT_SECONDS})` :
+        "cleanup incomplete, inspect arev checkouts list and git worktree list before retrying");
+  }
   if (add.status !== 0) {
-    if ((add.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
-      const cleaned = parent.cleanupTimedOutCheckout();
-      throw new Refusal(`Detached reviewer checkout timed out after ${CHECKOUT_TIMEOUT_MS / 1000} seconds`,
-        cleaned ? "retry when disk load is lower" :
-          "cleanup incomplete, inspect arev checkouts list and git worktree list before retrying");
-    }
     try { rmdirSync(temp); } catch { /* Preserve any partial checkout for inspection. */ }
     throw checkoutFailure(add.stderr ?? "", add.status, add.signal);
   }
@@ -1083,6 +1096,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       ...(options["expect-head"] === undefined ? [] : ["--expect-head", options["expect-head"]]),
       "--host", host, "--implementer", options.implementer,
       ...(options.model === undefined ? [] : ["--model", options.model]),
+      // Without it the retry falls back to the default limit, which this repository may already have exceeded (#330).
+      ...(options["checkout-timeout"] === undefined ? [] : ["--checkout-timeout", options["checkout-timeout"]]),
       ...(again ? ["--again"] : []),
     ].join(" ");
     const fresh = `rerun ${invocation}, which names no --out and so writes a fresh output directory`;

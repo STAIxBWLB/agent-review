@@ -236,9 +236,23 @@ test("#332 AC1: a reported decision and acceptance are stored, shown and exporte
   for (const args of [[], ["--record", target().record]]) {
     const markdown = run(repo, home, "export", "--to", "markdown", "--pr", String(PR), "--head", HEAD, ...args);
     expect(markdown.code, markdown.stderr).toBe(0);
-    expect(markdown.stdout).toContain(`> Decision narrow for PR ${PR} by pilot (instruction d1), ${words}`);
-    expect(markdown.stdout).toContain(`> ${id} accepted by pilot (instruction r1), ${words}`);
+    expect(markdown.stdout).toContain(`> Decision narrow for PR ${PR} at ${HEAD} by pilot (instruction d1, record ${target().record}), ${words}`);
+    expect(markdown.stdout).toContain(`> ${id} accepted at ${HEAD} by pilot (instruction r1, record ${target().record}), ${words}`);
   }
+});
+
+test("#332 a reported decision made on a later head keeps its own head and record in an older export", () => {
+  const { repo, home, target, seed, apply, snapshot } = conductorFixture();
+  const older = target().record, later = seed(NEXT);
+  apply({ ...target(), head: NEXT, record: later, kind: "decide", as: "split", rationale: "Separate" }, "d1", "pilot", "reported");
+  // A decision on a stopped head has no record; that path needs real commits, so its event is appended directly.
+  const { event } = apply({ ...target(), head: NEXT, record: later, kind: "decide", as: "narrow", rationale: "Smaller" }, "d2", "pilot", "reported");
+  appendEvent(repo, { ...event, head: BASE, delegation: { ...event.delegation, instruction: "d3", record: null, base: BASE } }, { home });
+  expect(snapshot().events.at(-1)).toMatchObject({ head: BASE });
+  const { stdout } = run(repo, home, "export", "--to", "markdown", "--record", older);
+  expect(stdout).toContain(`Head: ${HEAD}`);
+  expect(stdout).toContain(`Decision split for PR ${PR} at ${NEXT} by pilot (instruction d1, record ${later})`);
+  expect(stdout).toContain(`Decision narrow for PR ${PR} at ${BASE} by pilot (instruction d3, record none)`);
 });
 
 test("#332 AC2: a confirmation without a basis, or with matched, writes and shows what it does today", () => {
@@ -281,7 +295,15 @@ test("#332 AC3: an unknown basis and a retry with another basis refuse without a
 });
 
 test("#332 terminal-only refusals also name the authorized conductor", () => {
-  const { repo, home } = conductorFixture();
+  const { repo, home, seed } = conductorFixture();
+  seed(HEAD, null);
+  for (const [pr, command] of [["7", "arev decide --pr 7 --as narrow"], ["none", "arev resolve bugs:missing-frame --as accepted"]] as const) {
+    const { code, stderr } = run(repo, home, "resolve", "bugs:missing-frame", "--as", "deferred", "--issue", "#12", "--pr", pr, "--head", HEAD);
+    expect(code).toBe(1);
+    expect(stderr).toContain("so an agent cannot defer it");
+    expect(stderr).toContain(command);
+    expect(stderr).toContain("at their terminal, or a host with an authorized conductor can record the person's decision");
+  }
   for (const args of [["decide", "--as", "narrow"], ["resolve", "bugs:missing-frame", "--as", "accepted"],
     ["resolve", "coverage:src/b.ts", "--as", "accepted"]]) {
     const { code, stderr } = run(repo, home, ...args, "--pr", "7", "--rationale", "Separate work");

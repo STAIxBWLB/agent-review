@@ -224,10 +224,11 @@ function reportedActions(events: readonly LedgerEvent[], selected: RecordEvent):
   const { head, pr } = selected.record.packet.subject;
   const view = ledgerEventsView(events.filter(event => event.type !== "record" || event === selected), head, pr ?? "none");
   return [
-    ...(view.decisions ?? []).map(entry => ({ entry, what: `Decision ${entry.as} for PR ${entry.pr}` })),
-    ...(view.resolutions ?? []).map(entry => ({ entry, what: `${entry.findingId} ${entry.as}` })),
-  ].flatMap(({ entry, what }) => entry.basis === undefined ? []
-    : [`${what} by ${entry.actor ?? "unknown"} (instruction ${entry.instruction}), ${basisWords(entry.basis)}`]);
+    ...(view.decisions ?? []).map(entry => ({ entry, what: `Decision ${entry.as} for PR ${entry.pr}`, head: entry.head })),
+    ...(view.resolutions ?? []).map(entry => ({ entry, what: `${entry.findingId} ${entry.as}`, head: entry.head })),
+  ].flatMap(({ entry, what, head: at }) => entry.basis === undefined ? []
+    // A decision covers the whole PR, so each line pins the head and record it was made on, not the exported ones.
+    : [`${what} at ${at ?? "an unknown head"} by ${entry.actor ?? "unknown"} (instruction ${entry.instruction}, record ${entry.record ?? "none"}), ${basisWords(entry.basis)}`]);
 }
 
 function renderMarkdown(record: ReviewRecordV1, view: Pick<ReviewView, "record" | "findings">, reported: string[], source?: RecordEvent["source"]): string {

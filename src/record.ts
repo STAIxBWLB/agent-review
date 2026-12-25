@@ -848,9 +848,9 @@ function resolveFindingCore(id: string, options: ResolveOptions, read: () => Led
       (event.as === "narrow" || event.as === "split"));
     if (effective?.severity === "important" && !decided) {
       throw new Refusal(`${visibleId} is blocking and ${thread === undefined ? "the review has no PR" : `PR ${thread}`} has no narrow or split decision, so an agent cannot defer it`,
-        thread === undefined
+        (thread === undefined
           ? `the person runs arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" at their terminal`
-          : `the person runs arev decide --pr ${thread} --as narrow --rationale "<what moves out>" (or --as split), or arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" at their terminal`);
+          : `the person runs arev decide --pr ${thread} --as narrow --rationale "<what moves out>" (or --as split), or arev resolve ${visibleId} --as accepted --rationale "<what was accepted>" at their terminal`) + CONDUCTOR_ROUTE);
     }
   }
   const event: LedgerEvent = {

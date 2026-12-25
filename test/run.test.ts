@@ -271,6 +271,8 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
       .filter(([key]) => ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR"].includes(key)))));
     writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
     writeFileSync(${JSON.stringify(runCwdFile)}, process.cwd());
+    // A case adds what its reviewer does by leaving this module beside the fixture bin (#346).
+    if (existsSync(${JSON.stringify(join(sandbox, "reviewer-act.js"))})) (await import(${JSON.stringify(join(sandbox, "reviewer-act.js"))})).default(checkout);
     if (mode === "interrupted") {
       if (host === "kimi") {
         const home = process.env.KIMI_CODE_HOME;
@@ -713,6 +715,69 @@ test("#310 a dirty reviewer voids the review and points to removal of the retain
   expect(cli("checkouts", "remove", "--changed", retained).status).toBe(0);
   expect(existsSync(dirname(retained))).toBe(false);
   expect(git("worktree", "list", "--porcelain")).not.toContain(retained);
+});
+
+/** Run a review whose reviewer also executes `body`, with `checkout` in scope (#346). */
+function actingRun(body: string) {
+  const f = reviewer("json");
+  writeFileSync(join(f.sandbox, "reviewer-act.js"), `import { spawnSync } from "node:child_process";
+    import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+    export default checkout => {${body}};`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+  const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
+  return { ...f, result, parent, records: readLedger(f.dir, { home: f.home }).filter(event => event.type === "record").length };
+}
+
+test("#346 a Bun child with a replaced environment and a missing dependency leaves the checkout clean", () => {
+  // The dead registry keeps the test offline. Without the guard Bun still creates node_modules/.bun-cache before it
+  // fails. Git does not report that empty directory, so the reviewer looks for it.
+  const f = actingRun(`
+    const script = checkout + "/missing.ts";
+    writeFileSync(script, 'import "left-pad";');
+    const child = spawnSync(${JSON.stringify(process.execPath)}, [script], { cwd: checkout, encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", BUN_CONFIG_REGISTRY: "http://127.0.0.1:1/" } });
+    rmSync(script);
+    if (!/Cannot find (package|module)/.test(child.stderr) || existsSync(checkout + "/node_modules")) { console.error(child.stderr); process.exit(17); }`);
+  expect(f.result.status, f.result.stderr).toBe(0);
+  expect(f.records).toBe(1);
+  expect(existsSync(f.parent)).toBe(false);
+});
+
+test("#346 build output goes to a private directory that is gone after a recorded review", () => {
+  const f = actingRun(`
+    const target = process.env.CARGO_TARGET_DIR;
+    mkdirSync(target + "/debug");
+    writeFileSync(target + "/debug/out", "build");
+    writeFileSync(process.env.HOME + "/target-dir", target);`);
+  expect(f.result.status, f.result.stderr).toBe(0);
+  expect(f.records).toBe(1);
+  expect(readFileSync(join(f.userHome, "target-dir"), "utf8")).toBe(join(f.parent, "build"));
+  expect(existsSync(f.parent)).toBe(false);
+});
+
+test("#346 a void review names at most five changed paths, withholds sensitive ones and keeps no build", () => {
+  const secret = "ghp_" + "a".repeat(36);
+  const f = actingRun(`
+    writeFileSync(process.env.CARGO_TARGET_DIR + "/out", "build");
+    appendFileSync(checkout + "/file.txt", "edit");
+    for (const name of ["a1", "a2", "a3", "a4", "a5", ".env.local", ".env\\\\raw", "line\\nbreak", "para\u2029graph", ${JSON.stringify(secret)}]) writeFileSync(checkout + "/" + name, "x");`);
+  expect(f.result.status).toBe(1);
+  expect(f.records).toBe(0);
+  expect(f.result.stderr).toContain("failure cause: changed-checkout");
+  expect(f.result.stderr).toContain("this review is void. Changed paths: file.txt, a1, a2, a3, a4, 6 more (5 withheld)");
+  for (const name of [secret, ".env", "break", "graph"]) expect(f.result.stderr).not.toContain(name);
+  expect(readdirSync(f.parent).sort()).toEqual(["arev-retained.json", "checkout"]);
+  expect(readFileSync(join(f.parent, "checkout", "a5"), "utf8")).toBe("x");
+});
+
+test("#346 an ignored build directory in the checkout still voids the review and is named", () => {
+  const f = actingRun(`
+    mkdirSync(checkout + "/target");
+    writeFileSync(checkout + "/target/.gitignore", "*");
+    writeFileSync(checkout + "/target/out", "build");`);
+  expect(f.result.status).toBe(1);
+  expect(f.records).toBe(0);
+  expect(f.result.stderr).toMatch(/Changed paths: target\//);
 });
 
 function retainedRoot({ dir, home }: { dir: string; home: string }): string {
@@ -1781,7 +1846,7 @@ echo '{}' > "$AGENTHUB_STATE_DIR/cli-audit/x.json"
   expect(JSON.parse(bulk.stdout)).toEqual({ removals: [] });
   const plain = f.cli("checkouts", "remove", parent);
   expect(plain.status).toBe(1);
-  expect(plain.stdout).toMatch(/(hub-state|launch|kimi-home).*--changed PATH/);
+  expect(plain.stdout).toMatch(/(build|hub-state|launch|kimi-home|node_modules).*--changed PATH/);
   if (kind === "session" || kind === "audit") {
     const refused = f.cli("checkouts", "remove", "--changed", parent, "--json");
     expect(refused.status).toBe(1);
@@ -1931,6 +1996,38 @@ test("#310 a replacement Kimi link with the same target does not inherit removal
   expect(readlinkSync(saved)).toBe(target);
   expect(existsSync(f.marker)).toBe(true);
   expect(f.registered()).toContain(f.checkout);
+});
+
+test("#346 an interrupted run's build output is discarded only on request and never through a link", () => {
+  const f = retainedRun();
+  const build = join(f.parent, "build"), modules = join(f.parent, "node_modules"), outside = join(f.sandbox, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "keep"), "keep");
+  mkdirSync(modules, { mode: 0o700 });
+  expect(remove(f, 1, f.parent)[0]?.reason).toContain("node_modules");
+  writeFileSync(join(modules, "saved"), "save me");
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toMatch(/node_modules.*inspect/);
+  expect(readFileSync(join(modules, "saved"), "utf8")).toBe("save me");
+  rmSync(join(modules, "saved"));
+
+  symlinkSync(outside, build);
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("build is not a private runner directory");
+  rmSync(build);
+  mkdirSync(build, { mode: 0o755 });
+  chmodSync(build, 0o755);
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("build is not a private runner directory");
+  chmodSync(build, 0o700);
+  mkdirSync(join(build, "debug"));
+  writeFileSync(join(build, "debug", "out"), "build");
+  symlinkSync(outside, join(build, "debug", "link"));
+  rmSync(modules, { recursive: true });
+  expect(remove(f, 1, f.parent)[0]?.reason).toContain("parent still contains build");
+  expect(existsSync(join(build, "debug", "out"))).toBe(true);
+  mkdirSync(modules, { mode: 0o700 });
+
+  remove(f, 0, "--changed", f.parent);
+  expect(existsSync(f.parent)).toBe(false);
+  expect(readFileSync(join(outside, "keep"), "utf8")).toBe("keep");
 });
 
 test.each([false, true])("#310 a late marker change preserves all runner directories (Kimi link %p)", withLink => {

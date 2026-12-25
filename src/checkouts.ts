@@ -453,11 +453,12 @@ function kimiLinks(cwd: string, directory: string, names: string[], original?: R
 
 // An interrupted run can leave its private directories beside the worktree.
 // Never recurse into them or accept a new directory during the Git checks.
+// Only build may hold anything: it is a build tool's output, deleted with it.
 function runnerLeftovers(cwd: string, parent: string, allowChanged: boolean, original?: RunnerLeftovers): RunnerLeftovers {
   const found: RunnerLeftovers = { directories: new Map(), links: new Map() };
   for (const name of readdirSync(parent)) {
     if (name === RETAINED_MARKER || name === "checkout") continue;
-    if (!["launch", "hub-state", "kimi-home"].includes(name)) {
+    if (!["launch", "hub-state", "kimi-home", "node_modules", "build"].includes(name)) {
       keep("parent contains other files or a moved worktree", "inspect and save them outside the parent before retrying");
     }
     if (!allowChanged) keep("parent still contains " + name, "inspect it and use --changed PATH to discard runner leftovers");
@@ -470,6 +471,7 @@ function runnerLeftovers(cwd: string, parent: string, allowChanged: boolean, ori
     const id = stat.dev + ":" + stat.ino;
     if (original && original.directories.get(directory) !== id) keep(name + " appeared or was replaced during removal");
     found.directories.set(directory, id);
+    if (name === "build") continue;
     const contents = readdirSync(directory);
     if (name === "kimi-home") found.links = kimiLinks(cwd, directory, contents, original);
     else if (name === "hub-state" && contents.includes("cli-audit")) keep("hub-state contains audit data",
@@ -566,7 +568,11 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     const remaining = checkParent(leftovers);
     checkMarker();
     for (const link of remaining.links.keys()) unlinkSync(link);
-    for (const leftover of remaining.directories.keys()) rmdirSync(leftover);
+    // rmSync unlinks a symbolic link inside build and never follows it.
+    for (const leftover of remaining.directories.keys()) {
+      if (basename(leftover) === "build") rmSync(leftover, { recursive: true });
+      else rmdirSync(leftover);
+    }
     // A late file prevents rmdir. Preserve the original marker for a retry in that case.
     if (saved) {
       checkMarker();

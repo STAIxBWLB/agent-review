@@ -9,6 +9,7 @@ import { commands } from "./commands-table.ts";
 import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
 import { createReviewerParent, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
+import { shownPath } from "./deny.ts";
 import { modelFamily } from "./family.ts";
 import { leanHints } from "./lean.ts";
 import { FINDING_CATEGORIES, readLedger, readUpTo, Refusal, secretShaped, shown, stringsIn } from "./ledger.ts";
@@ -643,15 +644,33 @@ function checkoutFailure(stderr: string, status: number | null, signal: string |
   return failure(cause, "inspect git worktree list and check available disk space with df, then retry");
 }
 
-function cleanCheckout(checkout: string, head: string, gitFile: string, filters: string[]): boolean {
+/** The paths that differ from the reviewed head: none for a clean checkout, undefined when it cannot be verified. */
+function checkoutChanges(checkout: string, head: string, gitFile: string, filters: string[]): string[] | undefined {
   try {
-    if (readFileSync(join(checkout, ".git"), "utf8") !== gitFile) return false;
+    if (readFileSync(join(checkout, ".git"), "utf8") !== gitFile) return;
     const actual = reviewGit(checkout, ["rev-parse", "--verify", "HEAD"]);
-    if (actual.status !== 0 || actual.stdout.trim() !== head) return false;
+    if (actual.status !== 0 || actual.stdout.trim() !== head) return;
     const status = reviewGit(checkout, [...filters, "-c", "core.fileMode=true", "status",
-      "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"]);
-    return status.status === 0 && status.stdout === "";
-  } catch { return false; }
+      "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"]);
+    if (status.status !== 0) return;
+    // Without renames every entry is two status letters, a space and one path.
+    return status.stdout === "" ? [] : status.stdout.replace(/\0$/, "").split("\0").map(entry => entry.slice(3));
+  } catch { return; }
+}
+
+const MAX_CHANGED_PATHS = 5;
+
+/** Name what changed (#346). A reviewer chose these names, so each is screened, and the count covers the rest. */
+function changedPaths(paths: readonly string[]): string {
+  // Git collapses an ignored directory to its name. Judge it by what it would hold.
+  const named = paths.filter(path => shownPath(path) === path && (!path.endsWith("/") || shownPath(path + "x") !== "<withheld>"));
+  const withheld = paths.length - named.length;
+  const list = named.slice(0, MAX_CHANGED_PATHS);
+  const rest = paths.length - list.length;
+  const text = [...list, ...(rest ? [`${rest} ${list.length ? "more" : "in total"}`] : [])].join(", ") +
+    (withheld ? ` (${withheld} withheld)` : "");
+  // Two harmless names can read as a secret once joined.
+  return secretShaped(text) ? `${paths.length} in total (names withheld)` : text;
 }
 
 function lastJsonReport(source: string, host: string): unknown {
@@ -973,6 +992,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   }
   const checkout = join(temp, "checkout");
   const hubState = join(temp, "hub-state");
+  // Tools that build or resolve modules write here or nowhere, never in the checkout (#346).
+  const buildDirectory = join(temp, "build");
+  const moduleGuard = join(temp, "node_modules");
   const kimiHome = host === "kimi" ? join(temp, "kimi-home") : undefined;
   const add = reviewGit(root, [...filters, "-c", "submodule.recurse=false", "worktree", "add", "--detach", checkout, head],
     { timeout: options.checkoutSeconds * 1000 });
@@ -996,19 +1018,20 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   let quota = false;
   // The cooldown end when the quota marker was seen and saved, "" when the save failed.
   let quotaUntil: string | undefined;
-  const retained = () => {
+  const retained = (changes: readonly string[] = []) => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
     observed.cause = "changed-checkout";
     markRetained(head);
     return new Refusal(
-      `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}`,
+      `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}${changes.length ? `. Changed paths: ${changedPaths(changes)}` : ""}`,
       "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path");
   };
   let gitFile: string;
   try { gitFile = readFileSync(join(checkout, ".git"), "utf8"); }
   catch { throw retained(); }
-  if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
+  const before = checkoutChanges(checkout, head, gitFile, filters);
+  if (before?.length !== 0) throw retained(before);
   try {
     let outcome: Awaited<ReturnType<typeof runReviewer>>;
     try {
@@ -1035,6 +1058,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       env.AGENTHUB_STATE_BASE = hubState;
       env.AGENTHUB_PROJECT_DIR = checkout;
       env.AGENTHUB_STATE_DIR = hubState;
+      // In its default install.auto mode Bun installs a missing dependency by itself, with a cache in the project, when no
+      // node_modules exists above the file. An empty one beside the checkout stops that in every child, also one started
+      // with a replaced environment.
+      mkdirSync(moduleGuard, { mode: 0o700 });
+      mkdirSync(buildDirectory, { mode: 0o700 });
+      env.CARGO_TARGET_DIR = buildDirectory;
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
         host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
         options.timeout, env, () => { observed.started = true; }, () => { observed.launched = true; observed.onLaunch(); }).catch((error: unknown) => {
@@ -1081,13 +1110,17 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         }
       }
       finally {
-        // A dirty checkout retains its parent, so remove the private audit state before deciding what to keep.
-        try { rmSync(hubState, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-        catch {
-          removalRefusal ??= new Refusal(`Cannot remove the temporary hub state ${shown(hubState)}`,
-            `check its permissions or active processes and remove ${shown(hubState)}`);
+        // A dirty checkout retains its parent, so remove the private directories before deciding what to keep.
+        for (const [what, directory] of [["hub state", hubState], ["build directory", buildDirectory],
+          ["module directory", moduleGuard]] as const) {
+          try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+          catch {
+            removalRefusal ??= new Refusal(`Cannot remove the temporary ${what} ${shown(directory)}`,
+              `check its permissions or active processes and remove ${shown(directory)}`);
+          }
         }
-        if (!cleanCheckout(checkout, head, gitFile, filters)) throw retained();
+        const after = checkoutChanges(checkout, head, gitFile, filters);
+        if (after?.length !== 0) throw retained(after);
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
         // A cause already in observed.cause (the spawn call itself threw) stays the outcome. An asynchronous spawn `error`
         // reaches observed.cause only after this block, so a failed removal there ends as cleanup-failure with launched

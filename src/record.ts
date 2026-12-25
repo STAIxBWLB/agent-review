@@ -1012,12 +1012,13 @@ export function applyConductorAction(cwd: string, raw: ConductorAction,
   const digest = createHash("sha256").update(canonicalJson(action)).digest("hex");
   const receipt = closed(typeof confirm === "function" ? confirm(action, digest) : undefined,
     ["actor", "instruction", "digest", "basis"], "conductor confirmation");
+  // Checked before anything serializes the receipt: a BigInt or a cyclic value would throw there.
+  const basis = receipt?.basis === undefined ? "matched" : DELEGATION_BASES.find(known => known === receipt.basis);
+  if (basis === undefined) return actionRefusal("The confirmation basis must be matched or reported.");
   const actor = receipt?.actor, instruction = receipt?.instruction;
   if (receipt?.digest !== digest || typeof actor !== "string" || !receiptActor.test(actor) ||
       /^(person|user|agent)$/i.test(actor) || typeof instruction !== "string" || !instructionRef.test(instruction) ||
       eventShaped(receipt)) return actionRefusal("No valid host confirmation for this action.");
-  const basis = receipt.basis === undefined ? "matched" : DELEGATION_BASES.find(known => known === receipt.basis);
-  if (basis === undefined) return actionRefusal("The confirmation basis must be matched or reported.");
   return withLedgerLockAt(file, { home }, () => {
     if (action.project !== reviewProjectId(cwd) || ledgerPath(cwd, { home }) !== file) {
       return actionRefusal("The review repository changed during confirmation.");

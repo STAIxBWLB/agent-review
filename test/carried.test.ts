@@ -172,7 +172,7 @@ test("#332 AC3: a carried fix keeps requiring a matched instruction", () => {
   const action = pair(), before = snapshot();
   const confirm = (basis: unknown) => (_: core.CarriedFindingAction, digest: string) =>
     ({ actor, instruction: "direct-1", digest, basis }) as core.ConductorConfirmation;
-  for (const basis of ["reported", "guessed", null]) {
+  for (const basis of ["reported", "guessed", null, 1n]) {
     expect(() => core.applyCarriedFinding(dir, action, confirm(basis), { home })).toThrow(core.Refusal);
   }
   expect(snapshot()).toEqual(before);

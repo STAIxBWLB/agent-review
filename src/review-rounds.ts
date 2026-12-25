@@ -160,7 +160,7 @@ export const CONDUCTOR_ROUTE = ", or a host with an authorized conductor can rec
 export function reviewStopItem(events: readonly LedgerEvent[], pr: number, stopAfter: number): string | undefined {
   const { stoppedAfter } = replayRounds(events, pr, stopAfter);
   if (stoppedAfter === undefined) return undefined;
-  return `review stopped for PR ${pr} after ${stoppedAfter} heads with open blocking findings; a person records the choice with ${decisionCommand(pr)}${CONDUCTOR_ROUTE}`;
+  return `review stopped for PR ${pr} after ${stoppedAfter} heads with open blocking findings; a person records the choice with ${decisionCommand(pr)}`;
 }
 
 /** #197: a record that reviewed no path is not a review of the PR. */

@@ -1280,8 +1280,12 @@ test("AC1, AC3, AC5: a later approval gates only after the person records the PR
   const stopped = gate();
   expect(stopped.code).toBe(1);
   expect(JSON.parse(stopped.stdout).open).toEqual([
-    'review stopped for PR 7 after 5 heads with open blocking findings; a person records the choice with arev decide --pr 7 --as redesign|narrow|split|continue --rationale "...", or a host with an authorized conductor can record the person\'s decision',
+    'review stopped for PR 7 after 5 heads with open blocking findings; a person records the choice with arev decide --pr 7 --as redesign|narrow|split|continue --rationale "..."',
   ]);
+  // The core condition is unchanged within contract major 4; only the printed gate names the conductor (#332).
+  expect(gateReport(repo, { home, head, pr: 7 }).open).toEqual(JSON.parse(stopped.stdout).open);
+  expect(run(repo, env, "gate", "--head", head, "--pr", "7").stdout)
+    .toContain(`${JSON.parse(stopped.stdout).open[0]}, or a host with an authorized conductor can record the person's decision`);
 
   const other = { ...subject, pr: 8 };
   seed({ repo, home, subject: other, record: recordFor(other) });

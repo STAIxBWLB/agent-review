@@ -261,7 +261,9 @@ test("#332 AC3: an unknown basis and a retry with another basis refuse without a
   const { repo, home, target, apply, snapshot } = conductorFixture();
   const action = { ...target(), kind: "decide", as: "split", rationale: "Separate the work" } as const;
   const before = snapshot();
-  for (const basis of ["", "Reported", "guessed", null, 1, ["reported"]]) {
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  for (const basis of ["", "Reported", "guessed", null, 1, 1n, cyclic, ["reported"]]) {
     expect(() => core.applyConductorAction(repo, action,
       (_, digest) => ({ actor: "pilot", instruction: "d1", digest, basis }) as unknown as core.ConductorConfirmation, { home })).toThrow(Refusal);
   }

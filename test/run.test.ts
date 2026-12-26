@@ -780,6 +780,47 @@ test("#346 an ignored build directory in the checkout still voids the review and
   expect(f.result.stderr).toMatch(/Changed paths: target\//);
 });
 
+test("#350 one changed path that holds the separator does not read as two", () => {
+  const f = actingRun(`
+    for (const name of ["report, summary.csv", '"q', "plain", "7 more"]) writeFileSync(checkout + "/" + name, "x");`);
+  expect(f.result.status).toBe(1);
+  expect(f.records).toBe(0);
+  expect(f.result.stderr).toContain('Changed paths: "\\"q", "7 more", plain, "report, summary.csv"\n');
+});
+
+for (const [name, purpose, host] of [["launch", "the reviewer launch", "codex"], ["hub-state", "hub state", "codex"],
+  ["node_modules", "the Bun install guard", "codex"], ["build", "build output", "codex"],
+  ["kimi-home", "the temporary Kimi home", "kimi"]] as const) {
+  test(`#350 a private directory that cannot be created is a refusal that says what to check (${name})`, () => {
+    const f = reviewer("json", "# Review\n", host);
+    const before = f.git("worktree", "list", "--porcelain");
+    const preload = join(f.sandbox, "full-disk.js");
+    writeFileSync(preload, `
+      const fs = require("node:fs"), path = require("node:path"), mkdir = fs.mkdirSync;
+      fs.mkdirSync = (target, options) => {
+        if (path.basename(target) === ${JSON.stringify(name)} && path.basename(path.dirname(target)).startsWith("arev-review-worktree-")) {
+          throw Object.assign(new Error("ENOSPC: native text"), { code: "ENOSPC" });
+        }
+        return mkdir(target, options);
+      };
+    `);
+    const result = spawnSync(process.execPath, ["--preload", preload, join(import.meta.dir, "../bin/arev.js"),
+      "run", "--host", host, "--implementer", "qwen", "--out", f.out], { cwd: f.dir, encoding: "utf8",
+      env: { ...process.env, HOME: f.userHome, AGENTHUB_HOME: f.home, PATH: `${f.bin}:/usr/bin:/bin`,
+        GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir,
+        CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "" } });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(`Cannot create the private directory for ${purpose} `);
+    expect(result.stderr).toContain("check free disk space and write permissions under $AGENTHUB_HOME");
+    expect(result.stderr).not.toContain("native text");
+    // No reviewer started, and nothing of the run stays behind.
+    expect(result.stderr).not.toContain("failure cause:");
+    expect(f.starts()).toBe(0);
+    expect(readdirSync(retainedRoot(f)).filter(entry => entry.startsWith("arev-review-worktree-"))).toEqual([]);
+    expect(f.git("worktree", "list", "--porcelain")).toBe(before);
+  });
+}
+
 function retainedRoot({ dir, home }: { dir: string; home: string }): string {
   return join(dirname(ledgerPath(dir, { home: realpathSync(home) })), "retained");
 }
@@ -877,7 +918,7 @@ esac
   });
 }
 
-test.each(["clean", "dirty", "kimi-home"] as const)("reviewer hub state removal fails (%s)", effect => {
+test.each(["clean", "dirty", "kimi-home", "build"] as const)("reviewer hub state removal fails (%s)", effect => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "arev-hub-cleanup-")));
   scratch.push(temp);
   const host = effect === "kimi-home" ? "kimi" : "claude";
@@ -894,6 +935,7 @@ chmod 500 "$audit"
 case ${effect} in
   dirty) echo changed > file.txt ;;
   kimi-home) chmod 500 "$KIMI_CODE_HOME/sessions/nested" ;;
+  build) mkdir "$CARGO_TARGET_DIR/debug"; echo x > "$CARGO_TARGET_DIR/debug/out"; chmod 500 "$CARGO_TARGET_DIR/debug" ;;
 esac
 `);
   try {
@@ -907,6 +949,14 @@ esac
     expect(result.stderr).toContain(effect === "kimi-home"
       ? `Cannot remove the temporary Kimi home ${join(parent, "kimi-home")}`
       : `Cannot remove the temporary hub state ${state}`);
+    // Issue #350: the others that could not be removed are named after it, in the refusal and in the next step.
+    const [first, second] = effect === "kimi-home" ? [join(parent, "kimi-home"), `hub state ${state}`]
+      : [state, effect === "build" ? `build directory ${join(parent, "build")}` : undefined];
+    if (second === undefined) expect(result.stderr).not.toContain("Also not removed");
+    else {
+      expect(result.stderr).toContain(`${first}. Also not removed: ${second}`);
+      expect(result.stderr).toContain(`remove ${first}, ${second.slice(second.indexOf("/"))}`);
+    }
     const records = readLedger(f.dir, { home: f.home }).filter(event => event.type === "record");
     if (effect === "dirty") {
       expect(records).toHaveLength(0);
@@ -922,7 +972,7 @@ esac
   } finally {
     const retained = retainedRoot(f);
     for (const name of readdirSync(retained)) {
-      for (const dir of ["hub-state/p_fixture/cli-audit", "kimi-home/sessions/nested"]) {
+      for (const dir of ["hub-state/p_fixture/cli-audit", "kimi-home/sessions/nested", "build/debug"]) {
         const blocked = join(retained, name, dir);
         if (existsSync(blocked)) chmodSync(blocked, 0o700);
       }

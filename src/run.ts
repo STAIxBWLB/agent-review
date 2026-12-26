@@ -258,12 +258,17 @@ function hostConfigHomes(cwd: string, root: string, host: string): NodeJS.Proces
   return { [key]: path };
 }
 
-function createKimiHome(destination: string, source: string): void {
-  try { mkdirSync(destination, { mode: 0o700 }); }
+/** Create one of the run's own directories beside the checkout. The native error never reaches the user (#350). */
+function createPrivateDirectory(path: string, purpose: string): void {
+  try { mkdirSync(path, { mode: 0o700 }); }
   catch {
-    throw new Refusal(`Cannot create the temporary Kimi home ${shown(destination)} for source home ${shown(source)}`,
-      "check that the temporary directory exists and is writable");
+    throw new Refusal(`Cannot create the private directory for ${purpose} ${shown(path)}`,
+      "check free disk space and write permissions under $AGENTHUB_HOME (~/.agenthub by default), then retry");
   }
+}
+
+function createKimiHome(destination: string, source: string): void {
+  createPrivateDirectory(destination, "the temporary Kimi home");
   // ponytail: POSIX symlinks only. Windows link privileges and junctions are out of scope.
   for (const entry of ["config.toml", "credentials", "oauth", "device_id"]) {
     const target = join(source, entry);
@@ -667,7 +672,9 @@ function changedPaths(paths: readonly string[]): string {
   const withheld = paths.length - named.length;
   const list = named.slice(0, MAX_CHANGED_PATHS);
   const rest = paths.length - list.length;
-  const text = [...list, ...(rest ? [`${rest} ${list.length ? "more" : "in total"}`] : [])].join(", ") +
+  // A name that could read as two names, as a quoted name or as the count is quoted, so one file never looks like two (#350).
+  const names = list.map(path => /[\s,"]/.test(path) ? JSON.stringify(path) : path);
+  const text = [...names, ...(rest ? [`${rest} ${names.length ? "more" : "in total"}`] : [])].join(", ") +
     (withheld ? ` (${withheld} withheld)` : "");
   // Two harmless names can read as a secret once joined.
   return secretShaped(text) ? `${paths.length} in total (names withheld)` : text;
@@ -1037,7 +1044,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     try {
       // Keep host and Bun startup outside the reviewed checkout and the caller-owned output directory.
       const launch = join(temp, "launch");
-      mkdirSync(launch, { mode: 0o700 });
+      createPrivateDirectory(launch, "the reviewer launch");
       const hints = options.lean ? await leanHints(root, checkout, bundle.packet, pathEnv, sourceRoot) : undefined;
       if (hints && "cancelled" in hints) return hints.cancelled;
       if (hints) console.error(`arev run: alean ${hints.status}`);
@@ -1053,7 +1060,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       const env = reviewerEnv(pathEnv, kimiHome === undefined ? homes : { KIMI_CODE_HOME: kimiHome });
       // Even ahub --version writes an audit row. From 0.67.0 each resolved root gets its own
       // directory under this base. Keep the matching project/state pair for older clients.
-      mkdirSync(hubState, { mode: 0o700 });
+      createPrivateDirectory(hubState, "hub state");
       env.AGENTHUB_STATE_TREE = checkout;
       env.AGENTHUB_STATE_BASE = hubState;
       env.AGENTHUB_PROJECT_DIR = checkout;
@@ -1061,8 +1068,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // In its default install.auto mode Bun installs a missing dependency by itself, with a cache in the project, when no
       // node_modules exists above the file. An empty one beside the checkout stops that in every child, also one started
       // with a replaced environment.
-      mkdirSync(moduleGuard, { mode: 0o700 });
-      mkdirSync(buildDirectory, { mode: 0o700 });
+      createPrivateDirectory(moduleGuard, "the Bun install guard");
+      createPrivateDirectory(buildDirectory, "build output");
       env.CARGO_TARGET_DIR = buildDirectory;
       outcome = await runReviewer(executable, host, hostArgs(host, launchModel, checkout, launch, out, prompt, mcp,
         host === "codex" ? codexReasoningEffort(callerHome, homes) : undefined), launch, out, prompt,
@@ -1079,6 +1086,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome);
       if (quota) quotaUntil = holdQuota(root, host) ?? "";
     } finally {
+      const unremoved: [what: string, path: string][] = [];
       try {
         try { screening = screenReviewerFiles(out); }
         finally {
@@ -1102,10 +1110,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
           if (kimiHome !== undefined) {
             if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
             try { rmSync(kimiHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-            catch {
-              removalRefusal = new Refusal(`Cannot remove the temporary Kimi home ${shown(kimiHome)}`,
-                `check its permissions or active processes and remove ${shown(kimiHome)}`);
-            }
+            catch { unremoved.push(["Kimi home", shown(kimiHome)]); }
           }
         }
       }
@@ -1114,10 +1119,14 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         for (const [what, directory] of [["hub state", hubState], ["build directory", buildDirectory],
           ["module directory", moduleGuard]] as const) {
           try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-          catch {
-            removalRefusal ??= new Refusal(`Cannot remove the temporary ${what} ${shown(directory)}`,
-              `check its permissions or active processes and remove ${shown(directory)}`);
-          }
+          catch { unremoved.push([what, shown(directory)]); }
+        }
+        if (unremoved.length > 0) {
+          // The first failure leads. The others are named too, so none stays behind unnoticed (#350).
+          const [first, ...others] = unremoved.map(([what, path]) => `${what} ${path}`);
+          removalRefusal = new Refusal(
+            `Cannot remove the temporary ${first}${others.length ? `. Also not removed: ${others.join(", ")}` : ""}`,
+            `check ${others.length ? "their" : "its"} permissions or active processes and remove ${unremoved.map(([, path]) => path).join(", ")}`);
         }
         const after = checkoutChanges(checkout, head, gitFile, filters);
         if (after?.length !== 0) throw retained(after);

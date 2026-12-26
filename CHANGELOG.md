@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+## 0.37.3
+
+When `arev run` stops, its messages now name the paths and private directories
+involved, and a cleanup that fails no longer hides why it stopped or loses a
+valid report.
+
 - Clearer `arev run` refusals: a changed path with a space, a comma or a quote is shown in quotes, so one file no longer reads as two. A private directory that cannot be created, for example on a full disk, is named with its purpose and what to check. When several private directories cannot be removed, all of them are named (#350).
 - `arev run` no longer hides why it stopped when the clean reviewer worktree cannot be removed either: both refusals are printed, each with its next step, and the first keeps its failure cause. When the reviewer leaves something in `launch/` that cannot be removed, the refusal names the directory to check, a valid report is still recorded, and the cause is `cleanup-failure` instead of `unknown` (#352).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.37.3`.
+`CORE_CONTRACT` stays 4.4.0. Ledgers written by 0.37.2 or earlier replay
+unchanged.
 
 ## 0.37.2
 

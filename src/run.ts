@@ -665,6 +665,9 @@ function checkoutChanges(checkout: string, head: string, gitFile: string, filter
 
 const MAX_CHANGED_PATHS = 5;
 
+/** One path of a list: quoted when it could read as two, as a quoted one or as a count (#350). */
+const quoted = (path: string): string => /[\s,"]/.test(path) ? JSON.stringify(path) : path;
+
 /** Name what changed (#346). A reviewer chose these names, so each is screened, and the count covers the rest. */
 function changedPaths(paths: readonly string[]): string {
   // Git collapses an ignored directory to its name. Judge it by what it would hold.
@@ -672,8 +675,7 @@ function changedPaths(paths: readonly string[]): string {
   const withheld = paths.length - named.length;
   const list = named.slice(0, MAX_CHANGED_PATHS);
   const rest = paths.length - list.length;
-  // A name that could read as two names, as a quoted name or as the count is quoted, so one file never looks like two (#350).
-  const names = list.map(path => /[\s,"]/.test(path) ? JSON.stringify(path) : path);
+  const names = list.map(quoted);
   const text = [...names, ...(rest ? [`${rest} ${names.length ? "more" : "in total"}`] : [])].join(", ") +
     (withheld ? ` (${withheld} withheld)` : "");
   // Two harmless names can read as a secret once joined.
@@ -1110,7 +1112,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
           if (kimiHome !== undefined) {
             if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
             try { rmSync(kimiHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-            catch { unremoved.push(["Kimi home", shown(kimiHome)]); }
+            catch { unremoved.push(["Kimi home", quoted(shown(kimiHome))]); }
           }
         }
       }
@@ -1119,7 +1121,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         for (const [what, directory] of [["hub state", hubState], ["build directory", buildDirectory],
           ["module directory", moduleGuard]] as const) {
           try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-          catch { unremoved.push([what, shown(directory)]); }
+          catch { unremoved.push([what, quoted(shown(directory))]); }
         }
         if (unremoved.length > 0) {
           // The first failure leads. The others are named too, so none stays behind unnoticed (#350).

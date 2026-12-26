@@ -918,11 +918,16 @@ esac
   });
 }
 
-test.each(["clean", "dirty", "kimi-home", "build"] as const)("reviewer hub state removal fails (%s)", effect => {
+test.each(["clean", "dirty", "kimi-home", "build", "separator"] as const)("reviewer hub state removal fails (%s)", effect => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "arev-hub-cleanup-")));
   scratch.push(temp);
   const host = effect === "kimi-home" ? "kimi" : "claude";
-  const f = reviewer("hub-audit", "# Review\n", host, "", { TMPDIR: temp });
+  // Issue #350: a home that holds the separator of the list.
+  const separated = join(temp, "Acme, Inc");
+  if (effect === "separator") mkdirSync(separated, { mode: 0o700 });
+  const made = reviewer("hub-audit", "# Review\n", host, "",
+    { TMPDIR: temp, ...(effect === "separator" ? { AGENTHUB_HOME: separated } : {}) });
+  const f = effect === "separator" ? { ...made, home: separated } : made;
   const diag = privateDir(f.sandbox);
   // Leave a per-project audit directory that rm cannot empty, even on its last retry.
   writeFileSync(join(f.bin, "ahub"), `#!/bin/sh
@@ -935,7 +940,7 @@ chmod 500 "$audit"
 case ${effect} in
   dirty) echo changed > file.txt ;;
   kimi-home) chmod 500 "$KIMI_CODE_HOME/sessions/nested" ;;
-  build) mkdir "$CARGO_TARGET_DIR/debug"; echo x > "$CARGO_TARGET_DIR/debug/out"; chmod 500 "$CARGO_TARGET_DIR/debug" ;;
+  build|separator) mkdir "$CARGO_TARGET_DIR/debug"; echo x > "$CARGO_TARGET_DIR/debug/out"; chmod 500 "$CARGO_TARGET_DIR/debug" ;;
 esac
 `);
   try {
@@ -945,17 +950,18 @@ esac
     expect(dirname(parent)).toBe(retainedRoot(f));
     const state = join(parent, "hub-state");
     expect(existsSync(join(state, "p_fixture", "cli-audit", "x.json"))).toBe(true);
+    const named = (path: string) => effect === "separator" ? `"${path}"` : path;
     // The earlier Kimi failure retains priority if both removals fail.
     expect(result.stderr).toContain(effect === "kimi-home"
       ? `Cannot remove the temporary Kimi home ${join(parent, "kimi-home")}`
-      : `Cannot remove the temporary hub state ${state}`);
+      : `Cannot remove the temporary hub state ${named(state)}`);
     // Issue #350: the others that could not be removed are named after it, in the refusal and in the next step.
     const [first, second] = effect === "kimi-home" ? [join(parent, "kimi-home"), `hub state ${state}`]
-      : [state, effect === "build" ? `build directory ${join(parent, "build")}` : undefined];
+      : [named(state), effect === "build" || effect === "separator" ? `build directory ${named(join(parent, "build"))}` : undefined];
     if (second === undefined) expect(result.stderr).not.toContain("Also not removed");
     else {
       expect(result.stderr).toContain(`${first}. Also not removed: ${second}`);
-      expect(result.stderr).toContain(`remove ${first}, ${second.slice(second.indexOf("/"))}`);
+      expect(result.stderr).toContain(`remove ${first}, ${second.replace(/^(build directory|hub state) /, "")}`);
     }
     const records = readLedger(f.dir, { home: f.home }).filter(event => event.type === "record");
     if (effect === "dirty") {

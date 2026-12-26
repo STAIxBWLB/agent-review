@@ -5,13 +5,14 @@
 ## 0.37.3
 
 When `arev run` stops, its messages now name the paths and private directories
-involved. A failed cleanup no longer hides an earlier error, and a leftover
-`launch/` directory no longer loses a valid report. If the reviewer worktree
-itself cannot be removed after the review, the run still stops before it records
-the report.
+involved. An error raised before the cleanup starts is no longer hidden when the
+cleanup fails too, and a leftover `launch/` directory no longer loses a valid
+report. If the reviewer worktree itself cannot be removed after the reviewer
+exits, the run still stops there: it records no report, and it does not show a
+reviewer timeout or nonzero exit (#355).
 
 - Clearer `arev run` refusals: a changed path with a space, a comma or a quote is shown in quotes, so one file no longer reads as two. A private directory that cannot be created, for example on a full disk, is named with its purpose and what to check. When several private directories cannot be removed, all of them are named (#350).
-- `arev run` no longer hides why it stopped when the clean reviewer worktree cannot be removed either: both refusals are printed, each with its next step, and the first keeps its failure cause. When the reviewer leaves something in `launch/` that cannot be removed, the refusal names the directory to check, a valid report is still recorded, and the cause is `cleanup-failure` instead of `unknown` (#352).
+- When an error is raised before the `arev run` cleanup starts and the clean reviewer worktree cannot be removed either, the first error is no longer hidden: both refusals are printed, each with its next step, and the first keeps its failure cause. When the reviewer leaves something in `launch/` that cannot be removed, the refusal names the directory to check, a valid report is still recorded, and the cause is `cleanup-failure` instead of `unknown` (#352).
 
 ### Upgrade
 

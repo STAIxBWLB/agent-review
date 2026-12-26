@@ -263,7 +263,7 @@ function createPrivateDirectory(path: string, purpose: string): void {
   try { mkdirSync(path, { mode: 0o700 }); }
   catch {
     throw new Refusal(`Cannot create the private directory for ${purpose} ${shown(path)}`,
-      "check free disk space and write permissions under $AGENTHUB_HOME (~/.agenthub by default), then retry");
+      "check free disk space and write permissions under $AGENTHUB_HOME (~/.agenthub by default), then retry without --out or with a new --out directory");
   }
 }
 

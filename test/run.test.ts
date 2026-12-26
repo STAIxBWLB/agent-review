@@ -812,6 +812,8 @@ for (const [name, purpose, host] of [["launch", "the reviewer launch", "codex"],
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(`Cannot create the private directory for ${purpose} `);
     expect(result.stderr).toContain("check free disk space and write permissions under $AGENTHUB_HOME");
+    // The packet is already in the caller's --out, so the same command would be refused again.
+    expect(result.stderr).toContain("then retry without --out or with a new --out directory");
     expect(result.stderr).not.toContain("native text");
     // No reviewer started, and nothing of the run stays behind.
     expect(result.stderr).not.toContain("failure cause:");
@@ -950,13 +952,14 @@ esac
     expect(dirname(parent)).toBe(retainedRoot(f));
     const state = join(parent, "hub-state");
     expect(existsSync(join(state, "p_fixture", "cli-audit", "x.json"))).toBe(true);
-    const named = (path: string) => effect === "separator" ? `"${path}"` : path;
+    const named = (path: string) => /[\s,"]/.test(path) ? JSON.stringify(path) : path;
+    if (effect === "separator") expect(named(state)).toBe(`"${state}"`);
     // The earlier Kimi failure retains priority if both removals fail.
     expect(result.stderr).toContain(effect === "kimi-home"
-      ? `Cannot remove the temporary Kimi home ${join(parent, "kimi-home")}`
+      ? `Cannot remove the temporary Kimi home ${named(join(parent, "kimi-home"))}`
       : `Cannot remove the temporary hub state ${named(state)}`);
     // Issue #350: the others that could not be removed are named after it, in the refusal and in the next step.
-    const [first, second] = effect === "kimi-home" ? [join(parent, "kimi-home"), `hub state ${state}`]
+    const [first, second] = effect === "kimi-home" ? [named(join(parent, "kimi-home")), `hub state ${named(state)}`]
       : [named(state), effect === "build" || effect === "separator" ? `build directory ${named(join(parent, "build"))}` : undefined];
     if (second === undefined) expect(result.stderr).not.toContain("Also not removed");
     else {

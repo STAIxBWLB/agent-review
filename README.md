@@ -1086,8 +1086,8 @@ deny-listed, secret-shaped and unprintable names. A name with a space, a comma
 or a quote is shown in quotes.
 The runner attempts to remove its private directories even on failure or a
 void review. If removal fails, the refusal names every directory it could not
-remove. Their parent directory and `launch/` in it then stay too. Check the
-reported paths before cleaning them up.
+remove. Their parent directory then stays too, and `launch/` in it may stay.
+Check the reported paths before cleaning them up.
 
 The reviewer timeout is 30 minutes by default. Set it with `--timeout MIN`.
 Creating the detached reviewer checkout has its own limit, 60 seconds by

@@ -1,6 +1,6 @@
 {
   "name": "@staix/agent-review",
-  "version": "0.37.2",
+  "version": "0.37.3",
   "coreContract": "4.4.0",
   "description": "Deterministic review tooling for coding agents",
   "type": "module",

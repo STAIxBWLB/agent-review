@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clearer `arev run` refusals: a changed path with a space, a comma or a quote is shown in quotes, so one file no longer reads as two. A private directory that cannot be created, for example on a full disk, is named with its purpose and what to check. When several private directories cannot be removed, all of them are named (#350).
+
 ## 0.37.2
 
 A finished `arev run` review is no longer lost to an open blocker the reviewer

@@ -721,7 +721,7 @@ test("#310 a dirty reviewer voids the review and points to removal of the retain
 function actingRun(body: string) {
   const f = reviewer("json");
   writeFileSync(join(f.sandbox, "reviewer-act.js"), `import { spawnSync } from "node:child_process";
-    import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+    import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
     export default checkout => {${body}};`);
   const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
   const parent = dirname(readFileSync(f.runCwdFile, "utf8"));
@@ -788,27 +788,38 @@ test("#350 one changed path that holds the separator does not read as two", () =
   expect(f.result.stderr).toContain('Changed paths: "\\"q", "7 more", plain, "report, summary.csv"\n');
 });
 
+/** The refusals quote a path that holds the separator of a list, as in a TMPDIR with a space or a comma (#350). */
+const named = (path: string) => /[\s,"]/.test(path) ? JSON.stringify(path) : path;
+
+/** Runs arev with a script loaded first, for a failure that no file in the fixture can cause. */
+function preloadedRun(f: ReturnType<typeof reviewer>, host: string, script: string, ...extra: string[]) {
+  const preload = join(f.sandbox, "preload.js");
+  writeFileSync(preload, script);
+  return spawnSync(process.execPath, ["--preload", preload, join(import.meta.dir, "../bin/arev.js"),
+    "run", "--host", host, "--implementer", "qwen", "--out", f.out, ...extra], { cwd: f.dir, encoding: "utf8",
+    env: { ...process.env, HOME: f.userHome, AGENTHUB_HOME: f.home, PATH: `${f.bin}:/usr/bin:/bin`,
+      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir,
+      CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "" } });
+}
+
+/** A preload script: the named private directory of a run cannot be created. */
+const fullDisk = (name: string) => `
+  const fs = require("node:fs"), path = require("node:path"), mkdir = fs.mkdirSync;
+  fs.mkdirSync = (target, options) => {
+    if (path.basename(target) === ${JSON.stringify(name)} && path.basename(path.dirname(target)).startsWith("arev-review-worktree-")) {
+      throw Object.assign(new Error("ENOSPC: native text"), { code: "ENOSPC" });
+    }
+    return mkdir(target, options);
+  };
+`;
+
 for (const [name, purpose, host] of [["launch", "the reviewer launch", "codex"], ["hub-state", "hub state", "codex"],
   ["node_modules", "the Bun install guard", "codex"], ["build", "build output", "codex"],
   ["kimi-home", "the temporary Kimi home", "kimi"]] as const) {
   test(`#350 a private directory that cannot be created is a refusal that says what to check (${name})`, () => {
     const f = reviewer("json", "# Review\n", host);
     const before = f.git("worktree", "list", "--porcelain");
-    const preload = join(f.sandbox, "full-disk.js");
-    writeFileSync(preload, `
-      const fs = require("node:fs"), path = require("node:path"), mkdir = fs.mkdirSync;
-      fs.mkdirSync = (target, options) => {
-        if (path.basename(target) === ${JSON.stringify(name)} && path.basename(path.dirname(target)).startsWith("arev-review-worktree-")) {
-          throw Object.assign(new Error("ENOSPC: native text"), { code: "ENOSPC" });
-        }
-        return mkdir(target, options);
-      };
-    `);
-    const result = spawnSync(process.execPath, ["--preload", preload, join(import.meta.dir, "../bin/arev.js"),
-      "run", "--host", host, "--implementer", "qwen", "--out", f.out], { cwd: f.dir, encoding: "utf8",
-      env: { ...process.env, HOME: f.userHome, AGENTHUB_HOME: f.home, PATH: `${f.bin}:/usr/bin:/bin`,
-        GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", XDG_CONFIG_HOME: f.dir,
-        CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "" } });
+    const result = preloadedRun(f, host, fullDisk(name));
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(`Cannot create the private directory for ${purpose} `);
     expect(result.stderr).toContain("check free disk space and write permissions under $AGENTHUB_HOME");
@@ -822,6 +833,69 @@ for (const [name, purpose, host] of [["launch", "the reviewer launch", "codex"],
     expect(f.git("worktree", "list", "--porcelain")).toBe(before);
   });
 }
+
+// Issue #352: the first failure stays the outcome, and the failed cleanup is printed beside it.
+test.each([
+  ["a private directory cannot be created", fullDisk("build"), "Cannot create the private directory for build output ",
+    "then retry without --out or with a new --out directory", "preflight-refusal"],
+  ["the reviewer cannot be started", `
+    const child = require("node:child_process"), spawn = child.spawn;
+    child.spawn = (command, args, options) => {
+      if (args?.includes("read-only")) throw new Error("spawn refused by the fixture");
+      return spawn(command, args, options);
+    };
+  `, "spawn refused by the fixture", undefined, "spawn-failure"],
+] as const)("#352 a failed worktree removal does not hide the earlier failure (%s)", (_, script, first, next, outcome) => {
+  const f = reviewer("json");
+  const diag = privateDir(f.sandbox);
+  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) exit 1 ;; esac');
+  const result = preloadedRun(f, "codex", script, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain(first);
+  if (next !== undefined) expect(result.stderr).toContain(next);
+  expect(result.stderr).toContain("Cannot remove the clean reviewer worktree");
+  expect(result.stderr).toMatch(/inspect .*checkout and run git worktree remove for it/);
+  expect(resultOf(diag)).toMatchObject([{ outcome, recorded: false, launched: false }]);
+  expect(f.starts()).toBe(0);
+  // The parent holds a checkout that is still registered, so it stays.
+  const [parent] = readdirSync(retainedRoot(f)).filter(entry => entry.startsWith("arev-review-worktree-"));
+  expect(existsSync(join(retainedRoot(f), parent!, "checkout", "file.txt"))).toBe(true);
+});
+
+test("#352 a failed worktree removal with no earlier failure still stops before the report is read", () => {
+  const f = reviewer("json");
+  const diag = privateDir(f.sandbox);
+  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) exit 1 ;; esac');
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
+  expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test.each([["recorded", ""], ["failed", "process.exit(3);"]] as const)("#352 a launch/ tree that cannot be removed is a refusal (%s)", (effect, exit) => {
+  const f = actingRun(`
+    mkdirSync("kept");
+    writeFileSync("kept/file", "x");
+    chmodSync("kept", 0o500);
+    ${exit}`);
+  try {
+    expect(f.result.status, f.result.stderr).toBe(1);
+    expect(f.result.stderr).toContain(`Cannot remove the temporary review directory ${named(f.parent)}`);
+    expect(f.result.stderr).toContain(`check its permissions or active processes and remove ${named(f.parent)}`);
+    expect(f.result.stderr).not.toContain("ENOTEMPTY");
+    expect(existsSync(join(f.parent, "launch", "kept", "file"))).toBe(true);
+    expect(existsSync(join(f.parent, "checkout"))).toBe(false);
+    expect(f.records).toBe(effect === "recorded" ? 1 : 0);
+    if (effect === "recorded") expect(f.result.stderr).toMatch(/failure cause: cleanup-failure \(review [0-9a-f]+ is recorded\)/);
+    else {
+      expect(causeOf(f.result.stderr)).toBe("nonzero-exit");
+      expect(f.result.stderr).toContain("The reviewer exited unsuccessfully");
+    }
+  } finally {
+    chmodSync(join(f.parent, "launch", "kept"), 0o700);
+  }
+});
 
 function retainedRoot({ dir, home }: { dir: string; home: string }): string {
   return join(dirname(ledgerPath(dir, { home: realpathSync(home) })), "retained");
@@ -952,7 +1026,6 @@ esac
     expect(dirname(parent)).toBe(retainedRoot(f));
     const state = join(parent, "hub-state");
     expect(existsSync(join(state, "p_fixture", "cli-audit", "x.json"))).toBe(true);
-    const named = (path: string) => /[\s,"]/.test(path) ? JSON.stringify(path) : path;
     if (effect === "separator") expect(named(state)).toBe(`"${state}"`);
     // The earlier Kimi failure retains priority if both removals fail.
     expect(result.stderr).toContain(effect === "kimi-home"
@@ -1770,7 +1843,7 @@ test("#300 a clean checkout with a populated submodule is kept with manual instr
   expect(existsSync(f.marker)).toBe(true);
 });
 
-function wrapCheckoutGit(f: RetainedRun, script: string) {
+function wrapCheckoutGit(f: { bin: string }, script: string) {
   const executable = join(f.bin, "git");
   const git = readlinkSync(executable);
   rmSync(executable);
@@ -2705,8 +2778,8 @@ test.each(["removal-fails", "removal-and-review-fail"] as const)("a %s Kimi run 
   const { KIMI_CODE_HOME: isolatedHome } = JSON.parse(readFileSync(hostHomesFile, "utf8"));
   try {
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`Cannot remove the temporary Kimi home ${isolatedHome}`);
-    expect(result.stderr).toContain(`remove ${isolatedHome}`);
+    expect(result.stderr).toContain(`Cannot remove the temporary Kimi home ${named(isolatedHome)}`);
+    expect(result.stderr).toContain(`remove ${named(isolatedHome)}`);
     if (mode === "removal-and-review-fail") {
       expect(result.stderr).toContain("The reviewer exited unsuccessfully");
       expect(readLedger(dir, { home }).map(event => event.type)).toEqual(["packet"]);

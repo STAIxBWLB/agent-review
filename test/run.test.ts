@@ -4241,10 +4241,7 @@ test("an error after the record with no cause of its own is kept as afterRecord 
 });
 
 test("a spawn failure stays outside the started denominator even when cleanup also fails (#242)", () => {
-  // No fixture makes the worktree removal fail after a spawn failure without racing arev, so the two pieces are pinned
-  // directly: the cleanup keeps an earlier cause, and the resulting spawn-failure result is counted as launchFailed.
-  const source = readFileSync(new URL("../src/run.ts", import.meta.url), "utf8");
-  expect(source).toContain('if (removed.status !== 0) observed.cause ??= "cleanup-failure";');
+  // The #352 test above runs that double failure and pins its spawn-failure outcome; this pins how it is counted.
   const attempt = "b".repeat(32);
   const result = diagnosticResult(attempt, { host: "codex", started: true, cause: "spawn-failure", onLaunch: () => {} }, 3);
   expect(result.outcome).toBe("spawn-failure");

@@ -1087,7 +1087,9 @@ or a quote is shown in quotes.
 The runner attempts to remove its private directories even on failure or a
 void review. If removal fails, the refusal names every directory it could not
 remove. Their parent directory then stays too, and `launch/` in it may stay.
-Check the reported paths before cleaning them up.
+If only `launch/` blocks the removal, the refusal names the parent directory.
+A valid report is still recorded. If the run had already failed, its own error
+is printed too. Check the reported paths before cleaning them up.
 
 The reviewer timeout is 30 minutes by default. Set it with `--timeout MIN`.
 Creating the detached reviewer checkout has its own limit, 60 seconds by

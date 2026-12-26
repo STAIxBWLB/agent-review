@@ -1020,6 +1020,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   }
 
   let removalRefusal: Refusal | undefined;
+  // A failed worktree removal after an earlier failure: printed beside it, never thrown over it (#352).
+  let worktreeRefusal: Refusal | undefined;
   // Set once the reviewer is started: every refusal from then on names one cause from RUN_FAILURE_CAUSES (#241).
   let screening: Screening = { refused: [], warned: [] };
   let piEvents: string | undefined;
@@ -1043,12 +1045,17 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   if (before?.length !== 0) throw retained(before);
   try {
     let outcome: Awaited<ReturnType<typeof runReviewer>>;
+    // "failed" while an error is on its way out, "cancelled" while a cancelled run returns its exit code.
+    let leaving: "failed" | "cancelled" | undefined;
     try {
       // Keep host and Bun startup outside the reviewed checkout and the caller-owned output directory.
       const launch = join(temp, "launch");
       createPrivateDirectory(launch, "the reviewer launch");
       const hints = options.lean ? await leanHints(root, checkout, bundle.packet, pathEnv, sourceRoot) : undefined;
-      if (hints && "cancelled" in hints) return hints.cancelled;
+      if (hints && "cancelled" in hints) {
+        leaving = "cancelled";
+        return hints.cancelled;
+      }
       if (hints) console.error(`arev run: alean ${hints.status}`);
       if (arev !== undefined) {
         writeFileSync(join(out, RUN_STATE_FILE), JSON.stringify({
@@ -1087,6 +1094,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // Only the reviewer's own numeric nonzero exit counts, as for nonzero-exit below.
       quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome);
       if (quota) quotaUntil = holdQuota(root, host) ?? "";
+    } catch (error) {
+      leaving = "failed";
+      throw error;
     } finally {
       const unremoved: [what: string, path: string][] = [];
       try {
@@ -1116,6 +1126,10 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
           }
         }
       }
+      catch (error) {
+        leaving = "failed";
+        throw error;
+      }
       finally {
         // A dirty checkout retains its parent, so remove the private directories before deciding what to keep.
         for (const [what, directory] of [["hub state", hubState], ["build directory", buildDirectory],
@@ -1133,12 +1147,27 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         const after = checkoutChanges(checkout, head, gitFile, filters);
         if (after?.length !== 0) throw retained(after);
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
-        // A cause already in observed.cause (the spawn call itself threw) stays the outcome. An asynchronous spawn `error`
-        // reaches observed.cause only after this block, so a failed removal there ends as cleanup-failure with launched
-        // false, which countAttempts still counts as launchFailed.
-        if (removed.status !== 0) observed.cause ??= "cleanup-failure";
-        if (removed.status !== 0) throw new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
-        if (removalRefusal === undefined) rmSync(temp, { recursive: true, force: true });
+        if (removed.status !== 0) {
+          const refusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
+          // An error on its way out keeps its place and its cause. An asynchronous spawn `error` is read only after this
+          // block, so a failed removal there ends as cleanup-failure with launched false, which countAttempts still
+          // counts as launchFailed.
+          if (leaving !== "failed") {
+            observed.cause = "cleanup-failure";
+            throw refusal;
+          }
+          worktreeRefusal = refusal;
+        } else if (removalRefusal === undefined) {
+          // What the reviewer left in launch/ can block this one (#352).
+          try { rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+          catch {
+            const path = quoted(shown(temp));
+            removalRefusal = new Refusal(`Cannot remove the temporary review directory ${path}`,
+              `check its permissions or active processes and remove ${path}`);
+            // Nothing after this block runs for a cancelled run, so nothing else would report it.
+            if (leaving === "cancelled") throw removalRefusal;
+          }
+        }
       }
     }
 
@@ -1307,10 +1336,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // host completed its call, and nothing about it is stored or retried.
       console.error(`arev run: failure cause: ${observed.cause ?? "unknown"}${observed.recorded === undefined ? "" : ` (review ${observed.recorded} is recorded)`}`);
     }
-    if (removalRefusal !== undefined && error !== removalRefusal) {
-      for (const line of errorLine("arev", removalRefusal.message, "", { tty: false, next: removalRefusal.next })) {
-        console.error(line);
-      }
+    for (const refusal of [worktreeRefusal, removalRefusal]) {
+      if (refusal === undefined || refusal === error) continue;
+      for (const line of errorLine("arev", refusal.message, "", { tty: false, next: refusal.next })) console.error(line);
     }
     throw error;
   }

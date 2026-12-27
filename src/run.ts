@@ -1149,9 +1149,10 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         if (after?.length !== 0) throw retained(after);
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
         if (removed.status !== 0) {
-          // Git also refuses a checkout that changed after the check above, so it is checked again (#355). Status 255
-          // means Git had found it clean and stopped while deleting it: the files missing then are Git's own work.
-          if (removed.status !== 255) {
+          // Git refuses a checkout that changed after the check above with status 128, before it deletes anything, so
+          // only then is it checked again (#355). After any other failure, a timeout included, the missing files and
+          // .git link can be Git's own work and say nothing about the reviewer.
+          if (removed.status === 128) {
             const late = checkoutChanges(checkout, head, gitFile, filters);
             if (late?.length !== 0) throw retained(late);
           }

@@ -915,14 +915,23 @@ test("#355 a change between the last check and the removal still voids the revie
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
-test("#355 a removal that Git stopped halfway keeps the valid report", () => {
-  const f = reviewer("json");
-  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) for last; do :; done; rm "$last/file.txt"; exit 255 ;; esac');
-  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+// Git ends with 255 when it cannot delete a file, and arev's own time limit ends it with a signal.
+test.each([
+  ["json", "an error", "exit 255"],
+  ["json", "a signal", "kill -TERM $$"],
+  ["failed", "an error", "exit 255"],
+  ["failed", "a signal", "kill -TERM $$"],
+] as const)("#355 a removal stopped halfway keeps the outcome of a %s reviewer (%s)", (mode, _, stop) => {
+  const f = reviewer(mode);
+  const diag = privateDir(f.sandbox);
+  wrapCheckoutGit(f, `case "$*" in *"worktree remove"*) for last; do :; done; rm "$last/.git" "$last/file.txt"; ${stop} ;; esac`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
   expect(result.status, result.stderr).toBe(1);
-  expect(result.stderr).toMatch(/failure cause: cleanup-failure \(review [0-9a-f]+ is recorded\)/);
-  expect(result.stderr).toContain("Cannot remove the clean reviewer worktree");
-  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(1);
+  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
+  if (mode === "failed") expect(result.stderr).toContain("rerun arev run ");
+  expect(resultOf(diag)).toMatchObject([mode === "json" ?
+    { outcome: "recorded", recorded: true, afterRecord: "cleanup-failure" } : { outcome: "nonzero-exit", recorded: false }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(mode === "json" ? 1 : 0);
 });
 
 test("#355 a changed checkout still voids the review before its removal is tried", () => {

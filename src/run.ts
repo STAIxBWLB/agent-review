@@ -16,7 +16,7 @@ import { FINDING_CATEGORIES, readLedger, readUpTo, Refusal, secretShaped, shown,
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { anchorDroppedNote, ApprovalObligationRefusal, assertReviewReportSafe, echoName, inThread, MAX_FINDINGS, openThreadBlockers, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { anchorDroppedNote, ApprovalObligationRefusal, assertApprovalObligations, assertReviewReportSafe, echoName, inThread, MAX_FINDINGS, openThreadBlockers, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, approvalGuidance, CONDUCTOR_ROUTE, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
@@ -814,8 +814,9 @@ export function countAttempts(observations: readonly DiagnosticObservation[]): A
     const result = stages.get("result");
     if (!stages.has("start")) counts.missingStart++;
     if (result?.outcome === "preflight-refusal") { counts.preflight++; continue; }
-    // The result's own launch flag decides when it has one (issue #249): a spawn failure whose cleanup also failed carries
-    // cleanup-failure as its outcome but never launched. An older result without the flag falls back to its outcome.
+    // The result's own launch flag decides when it has one (issue #249): a spawn failure whose cleanup also failed can
+    // carry cleanup-failure as its outcome (Pi's event stream, or the worktree before #355) but never launched. An older
+    // result without the flag falls back to its outcome.
     const launched = stages.has("launch") || (result?.launched !== undefined ? result.launched
       : result?.outcome !== undefined && result.outcome !== "spawn-failure");
     if (!launched) {
@@ -1020,7 +1021,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   }
 
   let removalRefusal: Refusal | undefined;
-  // A failed worktree removal after an earlier failure: printed beside it, never thrown over it (#352).
+  // A failed worktree removal: printed beside any other failure, never thrown over it (#352, #355).
   let worktreeRefusal: Refusal | undefined;
   // Set once the reviewer is started: every refusal from then on names one cause from RUN_FAILURE_CAUSES (#241).
   let screening: Screening = { refused: [], warned: [] };
@@ -1148,15 +1149,13 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         if (after?.length !== 0) throw retained(after);
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
         if (removed.status !== 0) {
-          const refusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
-          // An error on its way out keeps its place and its cause. An asynchronous spawn `error` is read only after this
-          // block, so a failed removal there ends as cleanup-failure with launched false, which countAttempts still
-          // counts as launchFailed.
-          if (leaving !== "failed") {
+          worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
+          // The reviewer's outcome is judged after this block, and this refusal waits for it (#355). Nothing after this
+          // block runs for a cancelled run, so nothing else would report it.
+          if (leaving === "cancelled") {
             observed.cause = "cleanup-failure";
-            throw refusal;
+            throw worktreeRefusal;
           }
-          worktreeRefusal = refusal;
         } else if (removalRefusal === undefined) {
           // What the reviewer left in launch/ can block this one (#352).
           try { rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
@@ -1268,6 +1267,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const source = readFileSync(file, "utf8");
     let id: string;
     let raw: unknown;
+    let parsed: ReturnType<typeof parseReviewRecord> | undefined;
     // Only an approval refusal proves the importer parsed a brief. A staged
     // report needs the run's attestation, so never suggest recording it manually.
     const refusal = (error: unknown) => {
@@ -1293,11 +1293,28 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
       if (raw !== undefined) {
         assertReviewReportSafe(raw, shown(file));
-        parseReviewRecord(raw, { packet: bundle.packet, maxAdvisories: settings.advisoryCap, run });
+        parsed = parseReviewRecord(raw, { packet: bundle.packet, maxAdvisories: settings.advisoryCap, run });
       }
     } catch (error) {
       observed.cause = "invalid-report";
       throw refusal(error);
+    }
+    // After a failed removal nothing shows that the checkout still matches the reviewed head, so no report is recorded.
+    // The reviewer's own failures above keep their cause (#355). A printed brief is only judged while it is imported, so
+    // what is wrong with one is not reported here.
+    if (worktreeRefusal !== undefined) {
+      // Recording refuses an approval that abandons a blocker, so that is checked here too, without the lock because
+      // nothing is written. The next step is only the rerun: a corrected report could not be recorded for this checkout.
+      try { if (parsed !== undefined) assertApprovalObligations(readLedger(root), parsed); }
+      catch (error) {
+        if (error instanceof ApprovalObligationRefusal) {
+          observed.cause = "invalid-report";
+          throw new Refusal(error.message, `${error.next}. Then ${fresh}`);
+        }
+        // An unreadable ledger is not the reviewer's failure, and nothing is recorded in it here.
+      }
+      observed.cause = "cleanup-failure";
+      throw worktreeRefusal;
     }
     try {
       id = raw === undefined

@@ -845,6 +845,11 @@ test.each([
       return spawn(command, args, options);
     };
   `, "spawn refused by the fixture", undefined, "spawn-failure"],
+  // Node reports this one through the child's `error` event, so it is read only after the cleanup (#355).
+  ["the reviewer executable is gone at launch", `
+    const child = require("node:child_process"), spawn = child.spawn;
+    child.spawn = (command, args, options) => spawn(args?.includes("read-only") ? "/nonexistent/arev-fixture" : command, args, options);
+  `, "the reviewer executable could not be started", "rerun arev run ", "spawn-failure"],
 ] as const)("#352 a failed worktree removal does not hide the earlier failure (%s)", (_, script, first, next, outcome) => {
   const f = reviewer("json");
   const diag = privateDir(f.sandbox);
@@ -862,7 +867,7 @@ test.each([
   expect(existsSync(join(retainedRoot(f), parent!, "checkout", "file.txt"))).toBe(true);
 });
 
-test("#352 a failed worktree removal with no earlier failure still stops before the report is read", () => {
+test("#352 a failed worktree removal with no earlier failure still stops before a report is recorded", () => {
   const f = reviewer("json");
   const diag = privateDir(f.sandbox);
   wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) exit 1 ;; esac');
@@ -870,6 +875,47 @@ test("#352 a failed worktree removal with no earlier failure still stops before 
   expect(result.status, result.stderr).toBe(1);
   expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
   expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+// Issue #355: the reviewer's own failure is judged after the cleanup and keeps its cause.
+const failedWorktreeRemoval = 'case "$*" in *"worktree remove"*) exit 1 ;; esac';
+
+test.each([
+  ["timeout", "timeout", ["--timeout", "0.03"], "the reviewer timed out", "rerun arev run "],
+  ["quota", "quota-exhausted", ["--host", "kimi"], "The reviewer exited unsuccessfully", "or rerun arev run with --host naming another reviewer"],
+  ["json", "unsupported-output", ["--host", "pi", "--model", "fixture-no-answer"], "Pi's output has no final assistant message", "rerun arev run "],
+  ["late-blocker", "invalid-report", ["--pr", "7"], "the approval abandons a blocking finding this PR still has open: bugs:late", "Then rerun arev run --pr 7 "],
+  ["failed", "nonzero-exit", [], "The reviewer exited unsuccessfully", "rerun arev run "],
+  ["secret-stdout", "withheld-output", [], "Reviewer output was withheld", "inspect the redacted output in "],
+  ["mismatch", "invalid-report", [], "the verdict is approved while blocking finding bugs:run-new is open", "rerun arev run "],
+] as const)("#355 a failed worktree removal does not hide a %s reviewer (%s)", (mode, cause, extra, first, next) => {
+  const host = extra[0] === "--host" ? extra[1] : "codex";
+  const f = reviewer(mode, "# Review\n", host);
+  const diag = privateDir(f.sandbox);
+  wrapCheckoutGit(f, failedWorktreeRemoval);
+  const result = f.cli("run", ...(host === "codex" ? ["--host", host] : []), "--implementer", "qwen", "--out", f.out, "--diagnostic", diag, ...extra);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe(cause);
+  expect(result.stderr).toContain(first);
+  expect(result.stderr).toContain(next);
+  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
+  expect(result.stderr).toMatch(/inspect .*checkout and run git worktree remove for it/);
+  expect(resultOf(diag)).toMatchObject([{ outcome: cause, recorded: false, launched: true }]);
+  expect(result.stderr).not.toContain("arev record");
+  // The other review in the late-blocker case records its own report.
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(mode === "late-blocker" ? 1 : 0);
+});
+
+test("#355 a changed checkout still voids the review before its removal is tried", () => {
+  const f = reviewer("dirty");
+  const diag = privateDir(f.sandbox);
+  wrapCheckoutGit(f, failedWorktreeRemoval);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("changed-checkout");
+  expect(result.stderr).not.toContain("Cannot remove the clean reviewer worktree");
+  expect(resultOf(diag)).toMatchObject([{ outcome: "changed-checkout", recorded: false }]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
@@ -4349,9 +4395,9 @@ test("a retry for a head that already holds this host's record keeps --again (#3
   expect(result.stderr).toContain("rerun arev run --pr 7 --host codex --implementer qwen --again, which names no --out");
 });
 
-// Issue #249: a spawn failure whose worktree removal also failed carries cleanup-failure as its outcome. No fixture makes
-// `git worktree remove` fail on arev's own fresh temporary checkout after an asynchronous spawn failure without racing
-// arev, so the path is checked on the result it writes and on the count: the launch flag, not the outcome, decides.
+// Issue #249: a spawn failure whose cleanup also failed can carry cleanup-failure as its outcome: Pi's event stream, or
+// the worktree before #355. It is checked on the result arev writes and on the count: the launch flag, not the outcome,
+// decides.
 test("a spawn failure followed by a cleanup failure counts as launchFailed, not started (#249)", () => {
   const attempt = "c".repeat(32);
   const observed = { host: "codex", started: true, launched: false, cause: "cleanup-failure" as const, onLaunch: () => {} };

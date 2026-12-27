@@ -763,8 +763,13 @@ send is `unknown`. `invalid-report` is a report refused for what it says before
 anything is written: a JSON report refused against this run's packet, or an
 approval refused for a blocker the PR still holds. A failure while recording it
 (the ledger, its lock or I/O) is `recording-error`, and a failure while
-importing a printed brief is `unknown`. A cleanup failure after the review was
-recorded keeps the record and says so. A run never retries or switches an
+importing a printed brief is `unknown`. When the reviewer worktree cannot be
+removed, a reviewer failure keeps its own cause and both refusals are printed.
+Without such a failure the run ends with `cleanup-failure` and records no
+report, because nothing shows that the worktree still matches the reviewed
+head: remove the worktree and rerun the review. A private directory that cannot
+be removed says nothing about the worktree, so a valid report is recorded
+before the run ends with `cleanup-failure`. A run never retries or switches an
 explicitly chosen host, and remembers no failure other than a quota cooldown.
 
 ### Retained reviewer checkouts

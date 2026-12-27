@@ -902,14 +902,19 @@ test.each([
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
-test("#355 a change between the last check and the removal still voids the review", () => {
+test.each([
+  ["Git refuses it", 'echo late > "$last/late.txt"; exit 128', "late.txt"],
+  ["a signal stops it before it deletes", 'echo late > "$last/late.txt"; kill -TERM $$', "late.txt"],
+  ["a signal stops it after an edit", 'echo late >> "$last/file.txt"; kill -TERM $$', "file.txt"],
+  ["an error stops it halfway", 'rm "$last/.git" "$last/file.txt"; echo late > "$last/late.txt"; exit 255', "late.txt"],
+] as const)("#355 a change between the last check and the removal still voids the review (%s)", (_, script, changed) => {
   const f = reviewer("json");
   const diag = privateDir(f.sandbox);
-  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) for last; do :; done; echo late > "$last/late.txt"; exit 128 ;; esac');
+  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) for last; do :; done; ' + script + " ;; esac");
   const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
   expect(result.status, result.stderr).toBe(1);
   expect(causeOf(result.stderr)).toBe("changed-checkout");
-  expect(result.stderr).toContain("Changed paths: late.txt");
+  expect(result.stderr).toMatch(new RegExp(`Changed paths: ${changed}$`, "m"));
   expect(result.stderr).not.toContain("Cannot remove the clean reviewer worktree");
   expect(resultOf(diag)).toMatchObject([{ outcome: "changed-checkout", recorded: false }]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);

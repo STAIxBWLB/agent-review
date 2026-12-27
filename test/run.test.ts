@@ -867,26 +867,25 @@ test.each([
   expect(existsSync(join(retainedRoot(f), parent!, "checkout", "file.txt"))).toBe(true);
 });
 
-// Issue #355: the checkout is known unchanged when its removal fails, so the reviewer's own outcome still counts.
-const failedWorktreeRemoval = 'case "$*" in *"worktree remove"*) exit 1 ;; esac';
-
-test("#355 a valid report is recorded when only the worktree removal fails", () => {
+test("#352 a failed worktree removal with no earlier failure still stops before a report is recorded", () => {
   const f = reviewer("json");
   const diag = privateDir(f.sandbox);
-  wrapCheckoutGit(f, failedWorktreeRemoval);
+  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) exit 1 ;; esac');
   const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
   expect(result.status, result.stderr).toBe(1);
-  expect(result.stderr).toMatch(/failure cause: cleanup-failure \(review [0-9a-f]+ is recorded\)/);
   expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
-  expect(result.stderr).toMatch(/inspect .*checkout and run git worktree remove for it/);
-  expect(resultOf(diag)).toMatchObject([{ outcome: "recorded", recorded: true, afterRecord: "cleanup-failure", launched: true }]);
-  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(1);
+  expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
+
+// Issue #355: the reviewer's own failure is judged after the cleanup and keeps its cause.
+const failedWorktreeRemoval = 'case "$*" in *"worktree remove"*) exit 1 ;; esac';
 
 test.each([
   ["timeout", "timeout", ["--timeout", "0.03"], "the reviewer timed out", "rerun arev run "],
   ["failed", "nonzero-exit", [], "The reviewer exited unsuccessfully", "rerun arev run "],
   ["secret-stdout", "withheld-output", [], "Reviewer output was withheld", "inspect the redacted output in "],
+  ["mismatch", "invalid-report", [], "the verdict is approved while blocking finding bugs:run-new is open", "rerun arev run "],
 ] as const)("#355 a failed worktree removal does not hide a %s reviewer (%s)", (mode, cause, extra, first, next) => {
   const f = reviewer(mode);
   const diag = privateDir(f.sandbox);
@@ -900,43 +899,6 @@ test.each([
   expect(result.stderr).toMatch(/inspect .*checkout and run git worktree remove for it/);
   expect(resultOf(diag)).toMatchObject([{ outcome: cause, recorded: false, launched: true }]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
-});
-
-test.each([
-  ["Git refuses it", 'echo late > "$last/late.txt"; exit 128', "late.txt"],
-  ["a signal stops it before it deletes", 'echo late > "$last/late.txt"; kill -TERM $$', "late.txt"],
-  ["a signal stops it after an edit", 'echo late >> "$last/file.txt"; kill -TERM $$', "file.txt"],
-  ["an error stops it halfway", 'rm "$last/.git" "$last/file.txt"; echo late > "$last/late.txt"; exit 255', "late.txt"],
-] as const)("#355 a change between the last check and the removal still voids the review (%s)", (_, script, changed) => {
-  const f = reviewer("json");
-  const diag = privateDir(f.sandbox);
-  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) for last; do :; done; ' + script + " ;; esac");
-  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
-  expect(result.status, result.stderr).toBe(1);
-  expect(causeOf(result.stderr)).toBe("changed-checkout");
-  expect(result.stderr).toMatch(new RegExp(`Changed paths: ${changed}$`, "m"));
-  expect(result.stderr).not.toContain("Cannot remove the clean reviewer worktree");
-  expect(resultOf(diag)).toMatchObject([{ outcome: "changed-checkout", recorded: false }]);
-  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
-});
-
-// Git ends with 255 when it cannot delete a file, and arev's own time limit ends it with a signal.
-test.each([
-  ["json", "an error", "exit 255"],
-  ["json", "a signal", "kill -TERM $$"],
-  ["failed", "an error", "exit 255"],
-  ["failed", "a signal", "kill -TERM $$"],
-] as const)("#355 a removal stopped halfway keeps the outcome of a %s reviewer (%s)", (mode, _, stop) => {
-  const f = reviewer(mode);
-  const diag = privateDir(f.sandbox);
-  wrapCheckoutGit(f, `case "$*" in *"worktree remove"*) for last; do :; done; rm "$last/.git" "$last/file.txt"; ${stop} ;; esac`);
-  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
-  expect(result.status, result.stderr).toBe(1);
-  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
-  if (mode === "failed") expect(result.stderr).toContain("rerun arev run ");
-  expect(resultOf(diag)).toMatchObject([mode === "json" ?
-    { outcome: "recorded", recorded: true, afterRecord: "cleanup-failure" } : { outcome: "nonzero-exit", recorded: false }]);
-  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(mode === "json" ? 1 : 0);
 });
 
 test("#355 a changed checkout still voids the review before its removal is tried", () => {

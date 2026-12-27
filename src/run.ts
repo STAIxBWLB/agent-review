@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
@@ -655,36 +655,12 @@ function checkoutChanges(checkout: string, head: string, gitFile: string, filter
     if (readFileSync(join(checkout, ".git"), "utf8") !== gitFile) return;
     const actual = reviewGit(checkout, ["rev-parse", "--verify", "HEAD"]);
     if (actual.status !== 0 || actual.stdout.trim() !== head) return;
-    const status = reviewGit(checkout, [...filters, ...STATUS_ARGS]);
+    const status = reviewGit(checkout, [...filters, "-c", "core.fileMode=true", "status",
+      "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"]);
     if (status.status !== 0) return;
-    return statusEntries(status.stdout).map(entry => entry.slice(3));
+    // Without renames every entry is two status letters, a space and one path.
+    return status.stdout === "" ? [] : status.stdout.replace(/\0$/, "").split("\0").map(entry => entry.slice(3));
   } catch { return; }
-}
-
-const STATUS_ARGS = ["-c", "core.fileMode=true", "status",
-  "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"];
-
-/** Without renames every entry is two status letters, a space and one path. */
-const statusEntries = (stdout: string): string[] => stdout === "" ? [] : stdout.replace(/\0$/, "").split("\0");
-
-/**
- * The paths added or edited in a checkout whose removal stopped partway (#355). Git may have deleted files and the
- * worktree's registration by then, so missing files do not count and the comparison goes through the reviewed
- * repository with an index of its own. It hashes every file, so it gets the time limit of the checkout itself.
- */
-function changesLeft(root: string, checkout: string, head: string, filters: string[], timeout: number): string[] | undefined {
-  if (!existsSync(checkout)) return [];
-  const indexFile = join(dirname(checkout), "removal-index");
-  try {
-    if (reviewGit(root, ["read-tree", head], { indexFile }).status !== 0) return;
-    const status = reviewGit(root, [...filters, "--work-tree", checkout, ...STATUS_ARGS], { indexFile, timeout });
-    if (status.status !== 0) return;
-    // The second letter compares the files with that index. The first one is about the repository's own HEAD.
-    return statusEntries(status.stdout).filter(entry => !" D".includes(entry[1]!)).map(entry => entry.slice(3));
-  } catch { return; }
-  finally {
-    try { rmSync(indexFile, { force: true }); } catch { /* It stays in the parent that the checkout already keeps. */ }
-  }
 }
 
 const MAX_CHANGED_PATHS = 5;
@@ -1045,7 +1021,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   }
 
   let removalRefusal: Refusal | undefined;
-  // A failed worktree removal is printed beside any other failure, never thrown over it (#352, #355).
+  // A failed worktree removal: printed beside any other failure, never thrown over it (#352, #355).
   let worktreeRefusal: Refusal | undefined;
   // Set once the reviewer is started: every refusal from then on names one cause from RUN_FAILURE_CAUSES (#241).
   let screening: Screening = { refused: [], warned: [] };
@@ -1173,15 +1149,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         if (after?.length !== 0) throw retained(after);
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
         if (removed.status !== 0) {
-          // The checkout can have changed after the check above, so it is checked again (#355). Git refuses with status
-          // 128 before it deletes anything. After any other failure the missing files can be Git's own work.
-          const late = removed.status === 128 ? checkoutChanges(checkout, head, gitFile, filters) :
-            changesLeft(root, checkout, head, filters, options.checkoutSeconds * 1000);
-          if (late?.length !== 0) throw retained(late);
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
-          // The checkout is known unchanged here, so the reviewer's own outcome is still read below: its failure keeps
-          // its cause and a valid report is recorded (#355). Nothing after this block runs for a cancelled run, so
-          // nothing else would report it.
+          // The reviewer's outcome is judged after this block, and this refusal waits for it (#355). Nothing after this
+          // block runs for a cancelled run, so nothing else would report it.
           if (leaving === "cancelled") {
             observed.cause = "cleanup-failure";
             throw worktreeRefusal;
@@ -1328,6 +1298,13 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       observed.cause = "invalid-report";
       throw refusal(error);
     }
+    // After a failed removal nothing shows that the checkout still matches the reviewed head, so no report is recorded.
+    // The reviewer's own failures above keep their cause (#355). A printed brief is only judged while it is imported, so
+    // what is wrong with one is not reported here.
+    if (worktreeRefusal !== undefined) {
+      observed.cause = "cleanup-failure";
+      throw worktreeRefusal;
+    }
     try {
       id = raw === undefined
         ? importReviewFile(root, file, "brief", run).id
@@ -1351,10 +1328,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     if (pr !== undefined) {
       for (const line of renderRoundSignal(readLedger(root), pr, settings.stopAfter)) console.log(line);
     }
-    const cleanupRefusal = worktreeRefusal ?? removalRefusal;
-    if (cleanupRefusal !== undefined) {
+    if (removalRefusal !== undefined) {
       observed.cause = "cleanup-failure";
-      throw cleanupRefusal;
+      throw removalRefusal;
     }
     return EXIT.ok;
   } catch (error) {

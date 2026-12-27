@@ -1149,6 +1149,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         if (after?.length !== 0) throw retained(after);
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
         if (removed.status !== 0) {
+          // Git also refuses a checkout that changed after the check above, so it is checked again (#355). Status 255
+          // means Git had found it clean and stopped while deleting it: the files missing then are Git's own work.
+          if (removed.status !== 255) {
+            const late = checkoutChanges(checkout, head, gitFile, filters);
+            if (late?.length !== 0) throw retained(late);
+          }
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
           // The checkout is known unchanged here, so the reviewer's own outcome is still read below: its failure keeps
           // its cause and a valid report is recorded (#355). Nothing after this block runs for a cancelled run, so

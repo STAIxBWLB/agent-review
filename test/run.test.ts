@@ -902,6 +902,29 @@ test.each([
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
+test("#355 a change between the last check and the removal still voids the review", () => {
+  const f = reviewer("json");
+  const diag = privateDir(f.sandbox);
+  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) for last; do :; done; echo late > "$last/late.txt"; exit 128 ;; esac');
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("changed-checkout");
+  expect(result.stderr).toContain("Changed paths: late.txt");
+  expect(result.stderr).not.toContain("Cannot remove the clean reviewer worktree");
+  expect(resultOf(diag)).toMatchObject([{ outcome: "changed-checkout", recorded: false }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test("#355 a removal that Git stopped halfway keeps the valid report", () => {
+  const f = reviewer("json");
+  wrapCheckoutGit(f, 'case "$*" in *"worktree remove"*) for last; do :; done; rm "$last/file.txt"; exit 255 ;; esac');
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toMatch(/failure cause: cleanup-failure \(review [0-9a-f]+ is recorded\)/);
+  expect(result.stderr).toContain("Cannot remove the clean reviewer worktree");
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(1);
+});
+
 test("#355 a changed checkout still voids the review before its removal is tried", () => {
   const f = reviewer("dirty");
   const diag = privateDir(f.sandbox);

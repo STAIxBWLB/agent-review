@@ -883,14 +883,18 @@ const failedWorktreeRemoval = 'case "$*" in *"worktree remove"*) exit 1 ;; esac'
 
 test.each([
   ["timeout", "timeout", ["--timeout", "0.03"], "the reviewer timed out", "rerun arev run "],
+  ["quota", "quota-exhausted", ["--host", "kimi"], "The reviewer exited unsuccessfully", "or rerun arev run with --host naming another reviewer"],
+  ["json", "unsupported-output", ["--host", "pi", "--model", "fixture-no-answer"], "Pi's output has no final assistant message", "rerun arev run "],
+  ["late-blocker", "invalid-report", ["--pr", "7"], "the approval abandons a blocking finding this PR still has open: bugs:late", "Then rerun arev run --pr 7 "],
   ["failed", "nonzero-exit", [], "The reviewer exited unsuccessfully", "rerun arev run "],
   ["secret-stdout", "withheld-output", [], "Reviewer output was withheld", "inspect the redacted output in "],
   ["mismatch", "invalid-report", [], "the verdict is approved while blocking finding bugs:run-new is open", "rerun arev run "],
 ] as const)("#355 a failed worktree removal does not hide a %s reviewer (%s)", (mode, cause, extra, first, next) => {
-  const f = reviewer(mode);
+  const host = extra[0] === "--host" ? extra[1] : "codex";
+  const f = reviewer(mode, "# Review\n", host);
   const diag = privateDir(f.sandbox);
   wrapCheckoutGit(f, failedWorktreeRemoval);
-  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag, ...extra);
+  const result = f.cli("run", ...(host === "codex" ? ["--host", host] : []), "--implementer", "qwen", "--out", f.out, "--diagnostic", diag, ...extra);
   expect(result.status, result.stderr).toBe(1);
   expect(causeOf(result.stderr)).toBe(cause);
   expect(result.stderr).toContain(first);
@@ -898,7 +902,9 @@ test.each([
   expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
   expect(result.stderr).toMatch(/inspect .*checkout and run git worktree remove for it/);
   expect(resultOf(diag)).toMatchObject([{ outcome: cause, recorded: false, launched: true }]);
-  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+  expect(result.stderr).not.toContain("arev record");
+  // The other review in the late-blocker case records its own report.
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(mode === "late-blocker" ? 1 : 0);
 });
 
 test("#355 a changed checkout still voids the review before its removal is tried", () => {

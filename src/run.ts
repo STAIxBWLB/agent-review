@@ -16,7 +16,7 @@ import { FINDING_CATEGORIES, readLedger, readUpTo, Refusal, secretShaped, shown,
 import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
-import { anchorDroppedNote, ApprovalObligationRefusal, assertReviewReportSafe, echoName, inThread, MAX_FINDINGS, openThreadBlockers, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
+import { anchorDroppedNote, ApprovalObligationRefusal, assertApprovalObligations, assertReviewReportSafe, echoName, inThread, MAX_FINDINGS, openThreadBlockers, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
 import { advisoryCapGuidance, approvalGuidance, CONDUCTOR_ROUTE, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
@@ -1267,6 +1267,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const source = readFileSync(file, "utf8");
     let id: string;
     let raw: unknown;
+    let parsed: ReturnType<typeof parseReviewRecord> | undefined;
     // Only an approval refusal proves the importer parsed a brief. A staged
     // report needs the run's attestation, so never suggest recording it manually.
     const refusal = (error: unknown) => {
@@ -1292,7 +1293,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       raw = hasStagedReport ? JSON.parse(source) : lastJsonReport(source, host);
       if (raw !== undefined) {
         assertReviewReportSafe(raw, shown(file));
-        parseReviewRecord(raw, { packet: bundle.packet, maxAdvisories: settings.advisoryCap, run });
+        parsed = parseReviewRecord(raw, { packet: bundle.packet, maxAdvisories: settings.advisoryCap, run });
       }
     } catch (error) {
       observed.cause = "invalid-report";
@@ -1302,6 +1303,16 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     // The reviewer's own failures above keep their cause (#355). A printed brief is only judged while it is imported, so
     // what is wrong with one is not reported here.
     if (worktreeRefusal !== undefined) {
+      // Recording refuses an approval that abandons a blocker, so that is checked here too, without the lock because
+      // nothing is written. The next step is only the rerun: a corrected report could not be recorded for this checkout.
+      try { if (parsed !== undefined) assertApprovalObligations(readLedger(root), parsed); }
+      catch (error) {
+        if (error instanceof ApprovalObligationRefusal) {
+          observed.cause = "invalid-report";
+          throw new Refusal(error.message, `${error.next}. Then ${fresh}`);
+        }
+        // An unreadable ledger is not the reviewer's failure, and nothing is recorded in it here.
+      }
       observed.cause = "cleanup-failure";
       throw worktreeRefusal;
     }

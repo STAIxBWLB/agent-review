@@ -814,8 +814,9 @@ export function countAttempts(observations: readonly DiagnosticObservation[]): A
     const result = stages.get("result");
     if (!stages.has("start")) counts.missingStart++;
     if (result?.outcome === "preflight-refusal") { counts.preflight++; continue; }
-    // The result's own launch flag decides when it has one (issue #249): a spawn failure whose cleanup also failed carries
-    // cleanup-failure as its outcome but never launched. An older result without the flag falls back to its outcome.
+    // The result's own launch flag decides when it has one (issue #249): a spawn failure whose cleanup also failed can
+    // carry cleanup-failure as its outcome (Pi's event stream, or the worktree before #355) but never launched. An older
+    // result without the flag falls back to its outcome.
     const launched = stages.has("launch") || (result?.launched !== undefined ? result.launched
       : result?.outcome !== undefined && result.outcome !== "spawn-failure");
     if (!launched) {
@@ -1020,7 +1021,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   }
 
   let removalRefusal: Refusal | undefined;
-  // A failed worktree removal after an earlier failure: printed beside it, never thrown over it (#352).
+  // A failed worktree removal is printed beside any other failure, never thrown over it (#352, #355).
   let worktreeRefusal: Refusal | undefined;
   // Set once the reviewer is started: every refusal from then on names one cause from RUN_FAILURE_CAUSES (#241).
   let screening: Screening = { refused: [], warned: [] };
@@ -1148,15 +1149,14 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         if (after?.length !== 0) throw retained(after);
         const removed = reviewGit(root, ["worktree", "remove", checkout]);
         if (removed.status !== 0) {
-          const refusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
-          // An error on its way out keeps its place and its cause. An asynchronous spawn `error` is read only after this
-          // block, so a failed removal there ends as cleanup-failure with launched false, which countAttempts still
-          // counts as launchFailed.
-          if (leaving !== "failed") {
+          worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
+          // The checkout is known unchanged here, so the reviewer's own outcome is still read below: its failure keeps
+          // its cause and a valid report is recorded (#355). Nothing after this block runs for a cancelled run, so
+          // nothing else would report it.
+          if (leaving === "cancelled") {
             observed.cause = "cleanup-failure";
-            throw refusal;
+            throw worktreeRefusal;
           }
-          worktreeRefusal = refusal;
         } else if (removalRefusal === undefined) {
           // What the reviewer left in launch/ can block this one (#352).
           try { rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
@@ -1322,9 +1322,10 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     if (pr !== undefined) {
       for (const line of renderRoundSignal(readLedger(root), pr, settings.stopAfter)) console.log(line);
     }
-    if (removalRefusal !== undefined) {
+    const cleanupRefusal = worktreeRefusal ?? removalRefusal;
+    if (cleanupRefusal !== undefined) {
       observed.cause = "cleanup-failure";
-      throw removalRefusal;
+      throw cleanupRefusal;
     }
     return EXIT.ok;
   } catch (error) {

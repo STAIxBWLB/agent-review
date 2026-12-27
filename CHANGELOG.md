@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When the clean reviewer worktree cannot be removed after the reviewer exits, `arev run` no longer loses the reviewer's own outcome. A timeout, a nonzero exit or withheld output keeps its failure cause, and both refusals are printed, each with its next step. A valid report is recorded, as it already is when a private directory cannot be removed; the run still exits 1 with the cause `cleanup-failure`. A changed checkout still voids the review (#355).
+
 ## 0.37.3
 
 When `arev run` stops, its messages now name the paths and private directories

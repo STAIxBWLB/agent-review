@@ -69,3 +69,15 @@ export function fixture(overrides: NodeJS.ProcessEnv = {}) {
   git("init", "-q", "-b", "main");
   return { dir, home, git, write, cli };
 }
+
+/**
+ * Wait until every PID in the space-separated list is gone, and return the ones that are not after two seconds. A killed
+ * grandchild is an orphan: it answers a signal probe until the system reaps it, which can be just after its parent exits.
+ */
+export async function survivors(list: string): Promise<number[]> {
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const deadline = performance.now() + 2000;
+  let left = list.trim().split(" ").map(Number);
+  while ((left = left.filter(alive)).length > 0 && performance.now() < deadline) await Bun.sleep(10);
+  return left;
+}

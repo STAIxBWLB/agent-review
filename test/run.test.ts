@@ -907,6 +907,91 @@ test.each([
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(mode === "late-blocker" ? 1 : 0);
 });
 
+/** A preload script: Pi's event stream cannot be removed from the output directory. */
+const stuckStream = `
+  const fs = require("node:fs"), path = require("node:path"), rm = fs.rmSync;
+  fs.rmSync = (target, options) => {
+    if (path.basename(target) === "reviewer.stdout") throw Object.assign(new Error("EACCES: native text"), { code: "EACCES" });
+    return rm(target, options);
+  };
+`;
+
+test.each([
+  ["timeout", "timeout", ["--timeout", "0.03"], "the reviewer timed out"],
+  ["failed", "nonzero-exit", [], "The reviewer exited unsuccessfully"],
+  ["secret-stdout", "withheld-output", [], "Reviewer output was withheld"],
+  ["json", "unknown", ["--model", "fixture-stop-error"], "Pi's final answer stopped (error: provider said no)"],
+  ["json", "unsupported-output", ["--model", "fixture-no-answer"], "Pi's output has no final assistant message"],
+  ["dirty", "changed-checkout", [], "this review is void"],
+] as const)("#358 an event stream that cannot be removed does not hide a %s Pi run (%s)", (mode, cause, extra, first) => {
+  const f = reviewer(mode, "# Review\n", "pi");
+  const diag = privateDir(f.sandbox);
+  const result = preloadedRun(f, "pi", stuckStream, "--diagnostic", diag, ...extra);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe(cause);
+  expect(result.stderr).toContain(first);
+  expect(result.stderr.match(/Cannot remove Pi's event stream/g)).toHaveLength(1);
+  expect(result.stderr).toMatch(/check its permissions and remove .*reviewer\.stdout/);
+  expect(result.stderr).not.toContain("native text");
+  expect(resultOf(diag)).toMatchObject([{ outcome: cause, recorded: false, launched: true }]);
+});
+
+test("#358 a valid Pi report is not recorded when only the event stream cannot be removed", () => {
+  const f = reviewer("json", "# Review\n", "pi");
+  const diag = privateDir(f.sandbox);
+  const result = preloadedRun(f, "pi", stuckStream, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  expect(result.stderr.match(/Cannot remove Pi's event stream/g)).toHaveLength(1);
+  expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(existsSync(join(f.out, "reviewer-response.md"))).toBe(false);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+  expect(readdirSync(retainedRoot(f))).toEqual([]);
+});
+
+// Issue #358: what is left of the worktree decides, not Git's exit code. `real` runs the removal the fixture stands in for.
+test.each([
+  ["Git reports a failure after it removed both", "real; exit 1"],
+  ["another run reuses the registration's name at once", 'real; "$git" worktree add -q --detach "$OTHER/checkout" || exit 9; exit 1'],
+] as const)("#358 a worktree that is gone is cleaned up and the report recorded (%s)", (_, script) => {
+  const f = reviewer("json");
+  const diag = privateDir(f.sandbox);
+  const other = join(f.sandbox, "other");
+  wrapWorktreeRemoval(f, script.replace("$OTHER", other));
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).not.toContain("Cannot remove");
+  expect(resultOf(diag)).toMatchObject([{ outcome: "recorded" }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(1);
+  expect(readdirSync(retainedRoot(f))).toEqual([]);
+  if (script.includes("OTHER")) expect(readdirSync(join(f.dir, ".git", "worktrees"))).toEqual(["checkout"]);
+});
+
+test.each([
+  ["Git reports a removal it did not do", "exit 0", /inspect .*checkout and run git worktree remove for it/, true, true],
+  ["only the registration is left", 'rm -rf "$checkout"; exit 0', /run git worktree remove for .*checkout, whose directory is already gone/, false, true],
+  ["only the directory is left", 'real; mkdir "$checkout"; exit 255', /inspect .*checkout and delete that directory/, true, false],
+] as const)("#358 a worktree that is not gone keeps its parent and records nothing (%s)", (_, script, next, directory, registered) => {
+  const f = reviewer("json");
+  const diag = privateDir(f.sandbox);
+  const git = readlinkSync(join(f.bin, "git"));
+  wrapWorktreeRemoval(f, script);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
+  expect(result.stderr).toMatch(next);
+  expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+  const [parent] = readdirSync(retainedRoot(f)).filter(entry => entry.startsWith("arev-review-worktree-"));
+  const checkout = join(retainedRoot(f), parent!, "checkout");
+  expect(existsSync(checkout)).toBe(directory);
+  expect(f.git("worktree", "list", "--porcelain").includes(checkout)).toBe(registered);
+  // The next step works as printed, with the Git the fixture stood in for.
+  if (registered) expect(spawnSync(git, ["worktree", "remove", checkout], { cwd: f.dir }).status).toBe(0);
+  expect(f.git("worktree", "list", "--porcelain")).not.toContain(checkout);
+});
+
 test("#355 a changed checkout still voids the review before its removal is tried", () => {
   const f = reviewer("dirty");
   const diag = privateDir(f.sandbox);
@@ -1894,6 +1979,15 @@ function wrapCheckoutGit(f: { bin: string }, script: string) {
   const git = readlinkSync(executable);
   rmSync(executable);
   writeFileSync(executable, "#!/bin/sh\n" + script + "\nexec " + JSON.stringify(git) + ' "$@"\n', { mode: 0o755 });
+}
+
+/** Replace `git worktree remove` in a run. In the script `real` runs it and $checkout is the path it names. */
+function wrapWorktreeRemoval(f: { bin: string }, script: string) {
+  const git = JSON.stringify(readlinkSync(join(f.bin, "git")));
+  wrapCheckoutGit(f, `case "$*" in *"worktree remove"*)
+    git=${git}; for checkout; do :; done
+    real() { "$git" "$@"; }
+    ${script.replaceAll("real;", 'real "$@";')} ;; esac`);
 }
 
 test("#300 a restored checkout is rechecked before removing a gone registration (c999f5d9)", () => {
@@ -4395,8 +4489,8 @@ test("a retry for a head that already holds this host's record keeps --again (#3
   expect(result.stderr).toContain("rerun arev run --pr 7 --host codex --implementer qwen --again, which names no --out");
 });
 
-// Issue #249: a spawn failure whose cleanup also failed can carry cleanup-failure as its outcome: Pi's event stream, or
-// the worktree before #355. It is checked on the result arev writes and on the count: the launch flag, not the outcome,
+// Issue #249: a spawn failure whose cleanup also failed can carry cleanup-failure as its outcome: the worktree before
+// #355, Pi's event stream before #358. It is checked on the result arev writes and on the count: the launch flag, not the outcome,
 // decides.
 test("a spawn failure followed by a cleanup failure counts as launchFailed, not started (#249)", () => {
   const attempt = "c".repeat(32);

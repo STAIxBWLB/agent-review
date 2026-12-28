@@ -767,7 +767,16 @@ importing a printed brief is `unknown`. When the reviewer worktree cannot be
 removed, a reviewer failure keeps its own cause and both refusals are printed.
 Without such a failure the run ends with `cleanup-failure` and records no
 report, because nothing shows that the worktree still matches the reviewed
-head: remove the worktree and rerun the review. A private directory that cannot
+head: remove the worktree and rerun the review. A printed Markdown brief is
+checked only while it is imported, so in that case the run does not say what is
+wrong with one. The worktree counts as removed when its directory and its Git
+registration are both gone, whatever exit code Git returned.
+
+When Pi's event stream cannot be removed from the output directory, Pi's own
+failure also keeps its cause, and both refusals are printed. Without one the run
+ends with `cleanup-failure` and records no report, because Pi's answer would
+have to be saved in that same directory. The answer is not checked either:
+remove the file and rerun the review. A private directory that cannot
 be removed says nothing about the worktree, so a valid report is recorded
 before the run ends with `cleanup-failure`. A run never retries or switches an
 explicitly chosen host, and remembers no failure other than a quota cooldown.

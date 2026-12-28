@@ -356,7 +356,8 @@ export function listCheckouts(cwd: string, now = Date.now()): { checkouts: Retai
 
 interface Removal { path: string; removed: boolean; reason?: string }
 
-function present(path: string): boolean {
+/** Only a missing path counts as absent. Any other failure to look at it is thrown. */
+export function present(path: string): boolean {
   try { lstatSync(path); return true; }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;

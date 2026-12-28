@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
 import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
-import { createReviewerParent, retainedDirectory } from "./checkouts.ts";
+import { createReviewerParent, present, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
 import { shownPath } from "./deny.ts";
 import { modelFamily } from "./family.ts";
@@ -663,6 +663,26 @@ function checkoutChanges(checkout: string, head: string, gitFile: string, filter
   } catch { return; }
 }
 
+/** The reviewer worktree's own registration: the `gitdir` pointer in the directory its `.git` file names. */
+interface Registration { pointer: string; content: string }
+
+function ownRegistration(checkout: string, gitFile: string): Registration {
+  const pointer = join(resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd()), "gitdir");
+  return { pointer, content: readFileSync(pointer, "utf8") };
+}
+
+/**
+ * What a removal left of the reviewer worktree (#358). A part is gone only when that is certain. Another run can reuse
+ * the name of the registration at once, so one that points elsewhere is not this worktree's.
+ */
+function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean } {
+  let directory = true, registered = true;
+  try { directory = present(checkout); } catch { /* Not known to be gone. */ }
+  try { registered = readFileSync(own.pointer, "utf8") === own.content; }
+  catch (error) { registered = (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  return { directory, registered };
+}
+
 const MAX_CHANGED_PATHS = 5;
 
 /** One path of a list: quoted when it could read as two, as a quoted one or as a count (#350). */
@@ -815,8 +835,8 @@ export function countAttempts(observations: readonly DiagnosticObservation[]): A
     if (!stages.has("start")) counts.missingStart++;
     if (result?.outcome === "preflight-refusal") { counts.preflight++; continue; }
     // The result's own launch flag decides when it has one (issue #249): a spawn failure whose cleanup also failed can
-    // carry cleanup-failure as its outcome (Pi's event stream, or the worktree before #355) but never launched. An older
-    // result without the flag falls back to its outcome.
+    // carry cleanup-failure as its outcome (the worktree before #355, Pi's event stream before #358) but never launched.
+    // An older result without the flag falls back to its outcome.
     const launched = stages.has("launch") || (result?.launched !== undefined ? result.launched
       : result?.outcome !== undefined && result.outcome !== "spawn-failure");
     if (!launched) {
@@ -1021,11 +1041,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   }
 
   let removalRefusal: Refusal | undefined;
-  // A failed worktree removal: printed beside any other failure, never thrown over it (#352, #355).
+  // A worktree that is not gone after its removal: printed beside any other failure, never thrown over it (#352, #355).
   let worktreeRefusal: Refusal | undefined;
   // Set once the reviewer is started: every refusal from then on names one cause from RUN_FAILURE_CAUSES (#241).
   let screening: Screening = { refused: [], warned: [] };
   let piEvents: string | undefined;
+  // Pi's event stream could not be removed: held in the same way (#358).
   let streamRefusal: Refusal | undefined;
   let quota = false;
   // The cooldown end when the quota marker was seen and saved, "" when the save failed.
@@ -1040,8 +1061,11 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path");
   };
   let gitFile: string;
-  try { gitFile = readFileSync(join(checkout, ".git"), "utf8"); }
-  catch { throw retained(); }
+  let own: Registration;
+  try {
+    gitFile = readFileSync(join(checkout, ".git"), "utf8");
+    own = ownRegistration(checkout, gitFile);
+  } catch { throw retained(); }
   const before = checkoutChanges(checkout, head, gitFile, filters);
   if (before?.length !== 0) throw retained(before);
   try {
@@ -1147,9 +1171,14 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         }
         const after = checkoutChanges(checkout, head, gitFile, filters);
         if (after?.length !== 0) throw retained(after);
-        const removed = reviewGit(root, ["worktree", "remove", checkout]);
-        if (removed.status !== 0) {
-          worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree", `inspect ${shown(checkout)} and run git worktree remove for it`);
+        // What is left decides, not the exit code: Git can fail after it removed both, or report a removal it did not do.
+        reviewGit(root, ["worktree", "remove", checkout]);
+        const left = worktreeLeft(checkout, own);
+        if (left.directory || left.registered) {
+          worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree",
+            !left.registered ? `inspect ${shown(checkout)} and delete that directory. Git no longer lists it as a worktree`
+              : left.directory ? `inspect ${shown(checkout)} and run git worktree remove for it`
+              : `run git worktree remove for ${shown(checkout)}, whose directory is already gone`);
           // The reviewer's outcome is judged after this block, and this refusal waits for it (#355). Nothing after this
           // block runs for a cancelled run, so nothing else would report it.
           if (leaving === "cancelled") {
@@ -1173,10 +1202,6 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     // The warning prints before the refusal check because the stderr redaction happened either way, and it names no
     // part of the redacted line: the kept file already holds the marker in its place.
     for (const warning of screening.warned) console.error(`arev: warning: ${warning} in ${shown(out)}`);
-    if (streamRefusal !== undefined) {
-      observed.cause = "cleanup-failure";
-      throw streamRefusal;
-    }
     // Repeat the selected review on its original thread. Omitting --out gives each attempt a fresh directory.
     // Quota and withheld-output retries need --again only to get past the repeat check above.
     const again = quota || screening.refused.length > 0 ? recordedAtHead : options.again;
@@ -1246,6 +1271,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       if (stream.text === undefined) {
         observed.cause = "unsupported-output";
         throw new Refusal("Pi's output has no final assistant message", retry);
+      }
+      // The answer has to be saved in the directory that just refused a removal, so it is not judged or recorded. The
+      // reviewer's own failures above keep their cause (#358).
+      if (streamRefusal !== undefined) {
+        observed.cause = "cleanup-failure";
+        throw streamRefusal;
       }
       writeFileSync(response, stream.text + "\n", { flag: "wx", mode: 0o600 });
       file = response;
@@ -1353,7 +1384,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // host completed its call, and nothing about it is stored or retried.
       console.error(`arev run: failure cause: ${observed.cause ?? "unknown"}${observed.recorded === undefined ? "" : ` (review ${observed.recorded} is recorded)`}`);
     }
-    for (const refusal of [worktreeRefusal, removalRefusal]) {
+    for (const refusal of [streamRefusal, worktreeRefusal, removalRefusal]) {
       if (refusal === undefined || refusal === error) continue;
       for (const line of errorLine("arev", refusal.message, "", { tty: false, next: refusal.next })) console.error(line);
     }

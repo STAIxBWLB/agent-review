@@ -3,6 +3,8 @@
 ## Unreleased
 
 - When the clean reviewer worktree cannot be removed after the reviewer exits, `arev run` no longer loses the reviewer's own outcome. A timeout, a nonzero exit or withheld output keeps its failure cause, and both refusals are printed, each with its next step. When only the removal fails, the run still stops with `cleanup-failure` and records no report (#355).
+- `arev run` now decides by what is left whether the reviewer worktree was removed, not by Git's exit code. When Git reports a failure but the directory and its registration are both gone, a valid report is recorded. When Git reports success but either is still there, the run stops with `cleanup-failure` and keeps the parent directory. The next step fits what is left (#358).
+- When Pi's event stream cannot be removed, `arev run` no longer hides Pi's own failure, such as a timeout or a nonzero exit. Both refusals are printed, each with its next step. When only that removal fails, the run still stops with `cleanup-failure` and records no report (#358).
 
 ## 0.37.3
 

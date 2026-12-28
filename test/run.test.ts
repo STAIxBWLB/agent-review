@@ -14,7 +14,7 @@ import { inReviewSession, mainCheckout, repositoryRoot } from "../src/review-git
 import { RUN_FAILURE_CAUSES, countAttempts, diagnosticResult, reviewerPrompt, type DiagnosticObservation } from "../src/run.ts";
 import { approvalGuidance } from "../src/review-rounds.ts";
 import { coverageState, gateReport } from "../src/core.ts";
-import { fixture, isolatedPacket } from "./packet-fixture.ts";
+import { fixture, isolatedPacket, survivors } from "./packet-fixture.ts";
 
 const scratch: string[] = [];
 afterEach(() => {
@@ -4576,9 +4576,7 @@ wait`);
     expect(f.starts()).toBe(0);
     expect(readLedger(f.dir, { home: f.home }).map(event => event.type)).toEqual(["packet"]);
     expect(f.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
-    for (const pid of readFileSync(pids, "utf8").trim().split(" ").map(Number)) {
-      expect(() => process.kill(pid, 0)).toThrow();
-    }
+    expect(await survivors(readFileSync(pids, "utf8"))).toEqual([]);
   } finally {
     if (child.exitCode === null) child.kill("SIGKILL");
     await child.exited;

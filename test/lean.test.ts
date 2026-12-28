@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { leanHints } from "../src/lean.ts";
 import { inReviewSession } from "../src/review-git.ts";
 import { reviewerPrompt } from "../src/run.ts";
-import { fixture, isolatedPacket } from "./packet-fixture.ts";
+import { fixture, isolatedPacket, survivors } from "./packet-fixture.ts";
 
 const secret = "ghp_" + "a".repeat(36);
 const limit = 256 * 1024;
@@ -276,7 +276,5 @@ wait`);
   expect((await lookup()).status).toContain("timed out");
   expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
   expect(performance.now() - start).toBeLessThan(9000);
-  for (const pid of readFileSync(calls, "utf8").trim().split(" ").map(Number)) {
-    expect(() => process.kill(pid, 0)).toThrow();
-  }
+  expect(await survivors(readFileSync(calls, "utf8"))).toEqual([]);
 }, 12000);

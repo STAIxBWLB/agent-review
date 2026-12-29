@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
@@ -676,7 +676,8 @@ function ownRegistration(checkout: string, gitFile: string): Registration {
 
 /**
  * What a removal left of the reviewer worktree (#358). A part is gone only when that is certain. Another run can reuse
- * the name of the registration at once, so one that points to another `.git` is not this worktree's.
+ * the name of the registration at once, so one that points to a `.git` outside the private parent is not this
+ * worktree's. Inside the parent it is this one, moved or not.
  */
 function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean } {
   let directory = true, registered = true;
@@ -684,7 +685,7 @@ function worktreeLeft(checkout: string, own: Registration): { directory: boolean
   try {
     const target = registeredPath(own.pointer);
     // An empty or damaged pointer names no `.git` and proves nothing.
-    registered = target === own.target || basename(target) !== ".git";
+    registered = target.startsWith(dirname(dirname(own.target)) + sep) || basename(target) !== ".git" || target.includes("\0");
   }
   catch (error) { registered = (error as NodeJS.ErrnoException).code !== "ENOENT"; }
   return { directory, registered };
@@ -1185,7 +1186,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree",
             !left.registered ? `inspect ${shown(checkout)} and delete that directory. Git no longer lists it as a worktree`
               : left.directory ? `inspect ${shown(checkout)} and run git worktree remove for it`
-              : `run git worktree remove for ${shown(checkout)}, whose directory is already gone`);
+              : `inspect git worktree list and run git worktree remove for ${shown(checkout)}, whose directory is already gone`);
           // The reviewer's outcome is judged after this block, and this refusal waits for it (#355). Nothing after this
           // block runs for a cancelled run, so nothing else would report it.
           if (leaving === "cancelled") {

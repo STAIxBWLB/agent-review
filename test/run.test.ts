@@ -999,6 +999,9 @@ test.each([
   ["the registration names the same checkout by a relative path",
     'rm -rf "$checkout"; printf "%s\\n" "../../../../../../../../../../../../../../../../../../../../${checkout#/}/.git" > "$pointer"; exit 0'],
   ["the registration is empty", 'rm -rf "$checkout"; : > "$pointer"; exit 0'],
+  ["the registration is damaged", 'rm -rf "$checkout"; printf "/elsewhere\\000/.git\\n" > "$pointer"; exit 0'],
+  ["the worktree was moved inside the parent",
+    'mv "$checkout" "${checkout%/*}/moved"; printf "%s\\n" "${checkout%/*}/moved/.git" > "$pointer"; exit 1'],
 ] as const)("#358 a worktree that is not known to be gone counts as left (%s)", (_, script) => {
   const f = reviewer("json");
   const diag = privateDir(f.sandbox);

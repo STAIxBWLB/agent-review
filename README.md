@@ -767,9 +767,10 @@ importing a printed brief is `unknown`. When the reviewer worktree cannot be
 removed, a reviewer failure keeps its own cause and both refusals are printed.
 Without such a failure the run ends with `cleanup-failure` and records no
 report, because nothing shows that the worktree still matches the reviewed
-head: remove the worktree and rerun the review. A printed Markdown brief is
-checked only while it is imported, so in that case the run does not say what is
-wrong with one. The worktree counts as removed when its directory and its Git
+head: remove the worktree and rerun the review. Malformed JSON in the answer is
+still reported as `invalid-report`. The rest of a printed Markdown brief, such as
+its Findings section, is checked only while it is imported, so in that case the
+run does not say what is wrong there. The worktree counts as removed when its directory and its Git
 registration are both gone, whatever exit code Git returned.
 
 When Pi's event stream cannot be removed from the output directory, Pi's own

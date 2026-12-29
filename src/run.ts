@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
@@ -664,21 +664,28 @@ function checkoutChanges(checkout: string, head: string, gitFile: string, filter
 }
 
 /** The reviewer worktree's own registration: the `gitdir` pointer in the directory its `.git` file names. */
-interface Registration { pointer: string; content: string }
+interface Registration { pointer: string; target: string }
+
+/** The `.git` path a pointer names. Git can write the same one as absolute or relative to the pointer's directory. */
+const registeredPath = (pointer: string): string => resolve(dirname(pointer), readFileSync(pointer, "utf8").trimEnd());
 
 function ownRegistration(checkout: string, gitFile: string): Registration {
   const pointer = join(resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd()), "gitdir");
-  return { pointer, content: readFileSync(pointer, "utf8") };
+  return { pointer, target: registeredPath(pointer) };
 }
 
 /**
  * What a removal left of the reviewer worktree (#358). A part is gone only when that is certain. Another run can reuse
- * the name of the registration at once, so one that points elsewhere is not this worktree's.
+ * the name of the registration at once, so one that points to another `.git` is not this worktree's.
  */
 function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean } {
   let directory = true, registered = true;
   try { directory = present(checkout); } catch { /* Not known to be gone. */ }
-  try { registered = readFileSync(own.pointer, "utf8") === own.content; }
+  try {
+    const target = registeredPath(own.pointer);
+    // An empty or damaged pointer names no `.git` and proves nothing.
+    registered = target === own.target || basename(target) !== ".git";
+  }
   catch (error) { registered = (error as NodeJS.ErrnoException).code !== "ENOENT"; }
   return { directory, registered };
 }

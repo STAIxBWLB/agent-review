@@ -992,6 +992,28 @@ test.each([
   expect(f.git("worktree", "list", "--porcelain")).not.toContain(checkout);
 });
 
+// $pointer is the registration's gitdir file. In each case the other part is gone.
+test.each([
+  ["the checkout cannot be looked up", 'real; chmod 000 "${checkout%/*}"; exit 0'],
+  ["the registration cannot be read", 'rm -rf "$checkout" "$pointer"; mkdir "$pointer"; exit 0'],
+  ["the registration names the same checkout by a relative path",
+    'rm -rf "$checkout"; printf "%s\\n" "../../../../../../../../../../../../../../../../../../../../${checkout#/}/.git" > "$pointer"; exit 0'],
+  ["the registration is empty", 'rm -rf "$checkout"; : > "$pointer"; exit 0'],
+] as const)("#358 a worktree that is not known to be gone counts as left (%s)", (_, script) => {
+  const f = reviewer("json");
+  const diag = privateDir(f.sandbox);
+  wrapWorktreeRemoval(f, `pointer='${join(realpathSync(f.dir), ".git", "worktrees", "checkout", "gitdir")}'; ${script}`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  const parents = readdirSync(retainedRoot(f)).filter(entry => entry.startsWith("arev-review-worktree-"));
+  for (const parent of parents) chmodSync(join(retainedRoot(f), parent), 0o700);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
+  expect(parents).toHaveLength(1);
+  expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
 test("#355 a changed checkout still voids the review before its removal is tried", () => {
   const f = reviewer("dirty");
   const diag = privateDir(f.sandbox);

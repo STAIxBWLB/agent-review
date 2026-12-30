@@ -699,7 +699,8 @@ function worktreeLeft(checkout: string, own: Registration): { directory: boolean
   if (named) {
     // Git lists an absolute pointer as written.
     const worktree = dirname(isAbsolute(named.pointer) ? named.pointer : named.target);
-    try { registered = isInside(worktree, own.parent); } catch { /* Not known to be another run's. */ }
+    // The path as written can lead elsewhere than its resolved form, for example past a directory that is gone.
+    try { registered = isInside(worktree, own.parent) || isInside(resolve(worktree), own.parent); } catch { /* Not known to be another run's. */ }
     if (registered) path = worktree;
   }
   try { directory = present(path); } catch { /* Not known to be gone. */ }
@@ -1199,7 +1200,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         const left = worktreeLeft(checkout, own);
         if (left.directory || left.registered) {
           // After a move Git knows the worktree by another path than the one it was made at (#362).
-          const path = quoted(shown(left.path));
+          // The pointer is read after the reviewer ran, so a path that could disguise the message is not printed.
+          const path = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(left.path) ? "the path that git worktree list shows" : quoted(shown(left.path));
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree",
             !left.registered ? `inspect ${path} and delete that directory. Git no longer lists it as a worktree`
               : left.directory ? `inspect ${path} and run git worktree remove for it`

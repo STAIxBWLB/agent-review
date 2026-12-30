@@ -1031,6 +1031,8 @@ test.each([
   ["a link that leads nowhere", 'rm -rf "$checkout"; ln -s "$checkout" "$alias"; printf "%s\\n" "$alias/.git" > "$pointer"; exit 1'],
   ...foldsCase ? [["other casing", `${moveInside}
     printf "%s/%s/moved/.git\\n" "$(dirname "\${checkout%/*}")" "$(basename "\${checkout%/*}" | tr a-z A-Z)" > "$pointer"; exit 1`]] : [],
+  ["a missing directory that resolving removes", `${moveInside}; printf "/nowhere/..%s/moved/.git\\n" "\${checkout%/*}" > "$pointer"; exit 1`],
+  ["control characters", `rm -rf "$checkout"; printf "%s/x\\033[2J\\n  forged-step\\342\\200\\256/.git\\n" "\${checkout%/*}" > "$pointer"; exit 1`],
   ["a NUL that resolving removes", 'rm -rf "$checkout"; printf "/elsewhere\\000/../.git\\n" > "$pointer"; exit 0'],
   ["a last part that resolving removes", 'rm -rf "$checkout"; printf "/elsewhere/.git/child/..\\n" > "$pointer"; exit 0'],
   ["a dangling link as the pointer", 'rm -rf "$checkout" "$pointer"; ln -s /nowhere/gitdir "$pointer"; exit 0'],
@@ -1047,6 +1049,8 @@ test.each([
   const [parent, ...others] = readdirSync(retainedRoot(f)).filter(entry => entry.startsWith("arev-review-worktree-"));
   expect(others).toEqual([]);
   expect(existsSync(join(retainedRoot(f), parent!, "moved", ".git"))).toBe(script.includes("/moved"));
+  // Another process wrote the path that is printed. It cannot start a line of its own or control the terminal.
+  expect(result.stderr).not.toMatch(/[\u001b\u202e]|^\s*forged-step/m);
   expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
@@ -1082,6 +1086,9 @@ test.each([
   expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
   expect(resultOf(diag)).toMatchObject([{ outcome: cause, recorded: false, launched: true }]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+  if (mode === "brief-bad-metadata") {
+    expect(readFileSync(join(f.out, "reviewer.stdout"), "utf8")).toContain('```json\n{"head":\n```\n## Findings\nP0: None.\n```json\n{"example":true}\n```');
+  }
 });
 
 test("#355 a changed checkout still voids the review before its removal is tried", () => {

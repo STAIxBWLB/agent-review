@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- After it removes the reviewer worktree, `arev run` reads the worktree's Git registration with the same checks as `arev checkouts`. A registration that is a symbolic link, is damaged or names the run's private parent directory by another spelling no longer counts as removed, so the parent and a worktree moved inside it are kept. The next step after a move names the path that `git worktree list` shows (#362).
+- `arev run` now recognizes its reviewer worktree's Git registration by the directory itself, not by the path it holds. A registration that is damaged, or whose worktree another process moved, no longer counts as removed, so the run's private parent directory and a worktree moved inside it are kept. The next step names the path that `git worktree list` shows, or says how to repair or delete a registration that names no worktree. A private parent directory that another process replaced is not deleted. `arev checkouts` now treats a registration whose path ends in `.git/` as invalid (#362).
 
 ## 0.37.4
 

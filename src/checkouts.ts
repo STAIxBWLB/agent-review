@@ -172,6 +172,14 @@ export function createReviewerParent(cwd: string) {
         writeRetentionReceipt(parent, original, marker, der.toString("hex"), privateKey);
       } catch { /* Missing or ambiguous proof is always unknown. */ }
     }
+    // A missing parent is not a replacement. One that cannot be verified counts as replaced.
+    function replaced(): boolean {
+      try {
+        if (!present(parent)) return false;
+        const current = parentIdentity(parent);
+        return current.device !== original.device || current.inode !== original.inode;
+      } catch { return true; }
+    }
     // Only before reviewer launch, while this run still holds the original private parent.
     function cleanupTimedOutCheckout(): boolean {
       try {
@@ -194,7 +202,7 @@ export function createReviewerParent(cwd: string) {
         return true;
       } catch { return false; }
     }
-    return { path: parent, markRetained, cleanupTimedOutCheckout, [Symbol.dispose]: lock[Symbol.dispose] };
+    return { path: parent, markRetained, replaced, cleanupTimedOutCheckout, [Symbol.dispose]: lock[Symbol.dispose] };
   } catch (error) {
     if (error instanceof Refusal) throw error;
     throw storageRefusal(true);
@@ -229,12 +237,12 @@ function readControlFile(file: string): string | undefined {
 
 /**
  * The `.git` path that one worktree registration names, as written and resolved, or undefined when the pointer is not
- * valid. It is checked as written, because resolving can remove a NUL or a last part other than `.git` (#362). Throws
- * when the pointer cannot be opened.
+ * valid. It is checked as written, because resolving can remove a NUL, a last part other than `.git` or a separator
+ * after it (#362). Throws when the pointer cannot be opened.
  */
 export function registeredGitFile(admin: string): { pointer: string; target: string } | undefined {
   const pointer = readControlFile(join(admin, "gitdir"));
-  if (!pointer || basename(pointer) !== ".git" || pointer.includes("\0")) return;
+  if (!pointer || !/(^|\/)\.git$/.test(pointer) || pointer.includes("\0")) return;
   return { pointer, target: resolve(admin, pointer) };
 }
 

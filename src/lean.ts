@@ -12,6 +12,8 @@ import { reviewEnv } from "./review-git.ts";
 const STREAM_BYTES = 256 * 1024;
 const SECTION_BYTES = 4096;
 const SKIPS = ["unsupported_language", "unsupported_kind", "size", "encoding", "python_indentation"];
+// alean 0.10.0 adds this count only when it is not zero.
+const NESTING = "nesting";
 const SOURCE = /\.(?:rs|ts|mts|cts|tsx|js|mjs|cjs|jsx|py|go)$/;
 
 interface Hints { status: string; section: string }
@@ -98,7 +100,8 @@ async function decodeHints(raw: Buffer, root: string, { head, mergeBase }: Revie
       facts.head !== head || facts.base !== mergeBase || facts.floor !== true || !supportedEngine(facts.engine) ||
       !fields(facts.query, ["verb", "arg", "scope"]) || facts.query.verb !== "pr-context" ||
       facts.query.arg !== mergeBase || facts.query.scope !== "changed-lines" ||
-      !fields(facts.skipped, SKIPS) || !Object.values(facts.skipped).every(count) ||
+      !(fields(facts.skipped, SKIPS) || fields(facts.skipped, [...SKIPS, NESTING]) && facts.skipped[NESTING] !== 0) ||
+      !Object.values(facts.skipped).every(count) ||
       !Array.isArray(facts.symbols) || facts.symbols.length > 256) return;
   // JSON.parse keeps the last of conflicting keys. Count members outside string literals
   // on both sides of parsing so a second root, scope or span cannot hide the first.

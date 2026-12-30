@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The alean hints in a review packet now accept the optional `skipped.nesting` count that alean 0.10.0 adds for files nested too deeply to read. The hints from the other files are kept and marked as incomplete, instead of the whole answer being refused (#361).
+
 ## 0.37.4
 
 When a cleanup step of `arev run` fails, the reviewer's own outcome is no longer

@@ -315,9 +315,8 @@ function stateOf(checkout: string, marker: RetainedMarker): RetainedCheckout["st
     const worktrees = join(marker.gitDir, "worktrees");
     if (dirname(admin) !== worktrees || !plainGitDirectory(marker.gitDir) || !ownedDirectory(worktrees)
       || !ownedDirectory(admin)) return "changed";
-    const back = readControlFile(join(admin, "gitdir"));
     const common = readControlFile(join(admin, "commondir"));
-    if (!back || resolve(admin, back) !== file || !common || resolve(admin, common) !== marker.gitDir) return "changed";
+    if (registeredGitFile(admin)?.target !== file || !common || resolve(admin, common) !== marker.gitDir) return "changed";
 
     const filters = workspaceFilterOptions(checkout);
     const actual = reviewGit(checkout, ["rev-parse", "--verify", "HEAD"]);

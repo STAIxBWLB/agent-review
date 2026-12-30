@@ -664,11 +664,11 @@ function checkoutChanges(checkout: string, head: string, gitFile: string, filter
 }
 
 /** The reviewer worktree's own registration directory, held open so that no later one can have its inode (#362). */
-interface Registration extends Disposable { admin: string; pointer: string; dev: bigint; ino: bigint }
+interface Registration extends Disposable { admin: string; pointer: Buffer; dev: bigint; ino: bigint }
 
 function ownRegistration(checkout: string, gitFile: string): Registration {
   const admin = resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd());
-  const pointer = registeredGitFile(admin)?.pointer;
+  const pointer = registeredGitFile(admin)?.bytes;
   if (pointer === undefined) throw new Error("Invalid worktree registration pointer");
   const fd = openSync(admin, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
@@ -683,7 +683,7 @@ function ownRegistration(checkout: string, gitFile: string): Registration {
 /**
  * What a removal left of the reviewer worktree (#358). A part is gone only when that is certain. Another run can reuse
  * the name of the registration at once, so a different directory there is not this worktree's. The same one is,
- * whatever its pointer holds: `kept` with the pointer Git wrote, else `changed`. The pointer is compared and never
+ * whatever its pointer holds: `kept` with the bytes Git wrote, else `changed`. The pointer is compared and never
  * interpreted, because a path can be spelled in too many ways to judge by (#362).
  */
 function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registration: "gone" | "kept" | "changed" | "unconfirmed" } {
@@ -697,9 +697,9 @@ function worktreeLeft(checkout: string, own: Registration): { directory: boolean
   } catch (error) {
     return { directory, registration: (error as NodeJS.ErrnoException).code === "ENOENT" ? "gone" : "unconfirmed" };
   }
-  let pointer: string | undefined;
-  try { pointer = registeredGitFile(own.admin)?.pointer; } catch { /* It cannot be opened, so it changed. */ }
-  return { directory, registration: pointer === own.pointer ? "kept" : "changed" };
+  let pointer: Buffer | undefined;
+  try { pointer = registeredGitFile(own.admin)?.bytes; } catch { /* It cannot be opened, so it changed. */ }
+  return { directory, registration: pointer?.equals(own.pointer) ? "kept" : "changed" };
 }
 
 const MAX_CHANGED_PATHS = 5;
@@ -1071,7 +1071,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   // The cooldown end when the quota marker was seen and saved, "" when the save failed.
   let quotaUntil: string | undefined;
   // What is in a replacement is not this run's, so nothing there is removed or offered for removal (#362).
-  const replacedParent = `inspect ${quoted(shown(temp))}, which is no longer the directory this run created`;
+  const noLonger = "which is no longer the directory this run created";
+  const replacedParent = `inspect ${quoted(shown(temp))}, ${noLonger}`;
   const parentRefusal = () => new Refusal(`Cannot confirm that ${quoted(shown(temp))} is still the directory this run created`, replacedParent);
   const unremoved: [what: string, path: string][] = [];
   const removePrivate = (what: string, directory: string) => {
@@ -1147,7 +1148,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // Kimi's quota marker lives only in its temporary home's session log (issue #286): read before that home is
       // removed, and saved at once, so a cleanup or output refusal after this still keeps default rotation off the host.
       // Only the reviewer's own numeric nonzero exit counts, as for nonzero-exit below.
-      quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome);
+      // A replaced parent holds another home, whose marker says nothing about this reviewer (#362).
+      quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome)
+        && !parent.replaced();
       if (quota) quotaUntil = holdQuota(root, host) ?? "";
     } catch (error) {
       leaving = "failed";
@@ -1208,16 +1211,18 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         // That refusal names paths in the parent to remove, and they are no longer this run's.
         if (replaced && removalRefusal !== undefined) removalRefusal = parentRefusal();
         if (left.directory || left.registration !== "gone") {
-          const [path, home, admin] = [checkout, temp, own.admin].map(name => quoted(shown(name)));
+          const [path, admin] = [checkout, own.admin].map(name => quoted(shown(name)));
+          // Where the worktree is, or whose the directories are, is not known in the first three states. They only name
+          // what to inspect: a wrong step could cost a registration still in use or somebody else's checkout (#362).
+          const both = `inspect ${admin} and ${quoted(shown(temp))}${replaced ? `, ${noLonger}` : ""}`;
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree",
-            left.registration === "gone" ? replaced ? replacedParent
-              : `inspect ${path} and delete that directory. Git no longer lists it as a worktree`
-              // What is there can lead to another worktree's registration, so nothing in it is offered for deletion.
-              : left.registration === "unconfirmed" ? `inspect ${admin}. This run cannot confirm that it is still the registration directory Git made for this worktree, and it can lead to another worktree's. Then inspect ${home}${replaced ? "" : " and delete it if nothing there is needed"}`
-              // Git may list this worktree by a path it does not accept, or not at all. A repair from the worktree works then too.
-              : left.registration === "changed" || replaced ? `look for the worktree whose .git file names ${admin}, in git worktree list and in ${home}. If there is one, inspect it, delete ${quoted(shown(join(own.admin, "gitdir")))} and then, from the reviewed repository, run git worktree repair and git worktree remove with its path. Otherwise delete ${admin}`
+            left.registration === "unconfirmed" ? `${both}. This run cannot confirm that ${admin} is still the registration directory Git made for this worktree, and it can lead to another worktree's`
+              : left.registration === "changed" ? `${both}. ${quoted(shown(join(own.admin, "gitdir")))} changed, so this run cannot tell where the worktree is`
+              : replaced ? left.registration === "gone" ? replacedParent : both
+              : left.registration === "gone" ? `inspect ${path} and delete that directory. Git no longer lists it as a worktree`
               : left.directory ? `inspect ${path} and run git worktree remove for it`
-              : `inspect git worktree list and run git worktree remove for ${path}, whose directory is already gone`);
+              // Git removes the registration of a missing directory without asking, and a plain move leaves the pointer as it was.
+              : `inspect git worktree list and run git worktree remove for ${path}, whose directory is already gone, unless the worktree was moved`);
           // The reviewer's outcome is judged after this block, and this refusal waits for it (#355). Nothing after this
           // block runs for a cancelled run, so nothing else would report it.
           if (leaving === "cancelled") {

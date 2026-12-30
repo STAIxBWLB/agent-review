@@ -1062,18 +1062,21 @@ test.each([
   expect(existsSync(join(retainedRoot(f), parent!, "moved", ".git"))).toBe(script.includes("/moved"));
   // A link in the registration's place can lead to another worktree, so nothing there is offered for removal.
   expect(result.stderr).not.toContain("alias-other");
-  if (/as the registration|another registration/.test(name)) {
-    expect(result.stderr).toContain(`Then inspect ${named(join(retainedRoot(f), parent!))} and delete it if nothing there is needed`);
-    expect(result.stderr).not.toMatch(/delete that gitdir entry|Otherwise delete|run git worktree/);
-  } else expect(result.stderr).not.toContain("This run cannot confirm");
+  expect(result.stderr.includes("This run cannot confirm")).toBe(/as the registration|another registration/.test(name));
+  expect(nextSteps(result.stderr).join("\n")).not.toMatch(/delete|remove|repair/);
   // Another process wrote the path that is printed. It cannot start a line of its own or control the terminal.
   expect(result.stderr).not.toMatch(/[\u001b\u202e]|^\s*forged-step/m);
   expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
-// $moved is where the worktree went. The run cannot know that, so the next step names the registration and prints no
-// path taken from the pointer: a spelling that Git reads differently would name another worktree.
+// Every "→" line of a run, without the arrow.
+const nextSteps = (stderr: string) => [...stderr.matchAll(/^  → (.*)$/gm)].map(match => match[1]);
+const changedStep = (admin: string, parent: string) =>
+  `inspect ${named(admin)} and ${named(parent)}. ${named(join(admin, "gitdir"))} changed, so this run cannot tell where the worktree is`;
+
+// $moved is where the worktree went. The run cannot know that, and Git does not list a worktree without a valid pointer,
+// so the next step names what to inspect, prints no path taken from the pointer and offers nothing for removal.
 const moveWorktree = '"$git" worktree move "$checkout" "$moved" || exit 9';
 const throughLink = `${moveWorktree}; mkdir "$parent/in"; ln -s "$parent/in" "$sandbox/alias"
     printf "${"../".repeat(20)}%s/alias/../moved/.git\\n" "$sandbox" > "$pointer"`;
@@ -1081,6 +1084,8 @@ test.each([
   ["a worktree moved inside the parent", "$parent/moved", moveWorktree, true],
   ["a worktree moved inside the parent and deleted", "$parent/moved", `${moveWorktree}; rm -rf "$moved"`, false],
   ["a worktree moved out of the parent", "$sandbox/moved", moveWorktree, true],
+  ["a worktree moved out of the parent with an empty pointer", "$sandbox/moved", `${moveWorktree}; : > "$pointer"`, true],
+  ["a worktree moved out of the parent with no pointer", "$sandbox/moved", `${moveWorktree}; rm "$pointer"`, true],
   ["a relative pointer through a link", "$parent/moved", throughLink, true],
   ["a relative pointer through a link to a deleted worktree", "$parent/moved", `${throughLink}; rm -rf "$moved"`, false],
   ["a pointer that is only .git", "$parent/moved", `${moveWorktree}; echo .git > "$pointer"`, true],
@@ -1090,9 +1095,10 @@ test.each([
   ["no pointer", "$parent/moved", `${moveWorktree}; rm "$pointer"`, true],
   ["no pointer and no worktree", "$parent/moved", 'rm -rf "$checkout"; rm "$pointer"', false],
   ["a dangling link as the pointer", "$parent/moved", `${moveWorktree}; rm "$pointer"; ln -s /nowhere/gitdir "$pointer"`, true],
-] as const)("#362 the next step works as printed for %s", (_, moved, script, there) => {
+  ["the same path with a carriage return", "$parent/checkout", 'printf "%s/.git\\r\\n" "$checkout" > "$pointer"', true],
+  ["the same path without a final newline", "$parent/checkout", 'printf "%s/.git" "$checkout" > "$pointer"', true],
+] as const)("#362 the next step only names what to inspect for %s", (_, moved, script, there) => {
   const f = reviewer("json");
-  const git = readlinkSync(join(f.bin, "git"));
   const sandbox = realpathSync(f.sandbox);
   const admin = join(realpathSync(f.dir), ".git", "worktrees", "checkout");
   wrapWorktreeRemoval(f, `sandbox='${sandbox}'; pointer='${join(admin, "gitdir")}'; parent="\${checkout%/*}"; moved="${moved}"
@@ -1101,21 +1107,44 @@ test.each([
   expect(result.status, result.stderr).toBe(1);
   expect(causeOf(result.stderr)).toBe("cleanup-failure");
   const parent = join(retainedRoot(f), readdirSync(retainedRoot(f)).find(entry => entry.startsWith("arev-review-worktree-"))!);
-  expect(result.stderr).toContain(`look for the worktree whose .git file names ${named(admin)}, in git worktree list and in ${named(parent)}. ` +
-    `If there is one, inspect it, delete ${named(join(admin, "gitdir"))} and then, from the reviewed repository, run git worktree repair and git worktree remove with its path. ` +
-    `Otherwise delete ${named(admin)}`);
-  expect(result.stderr).not.toContain("/moved");
+  expect(nextSteps(result.stderr)).toEqual([changedStep(admin, parent)]);
+  // The registration and the worktree are both still there to inspect.
+  expect(existsSync(join(admin, "HEAD"))).toBe(true);
   const place = moved.replace("$parent", parent).replace("$sandbox", sandbox);
   expect(existsSync(place)).toBe(there);
-  if (there) {
-    expect(readFileSync(join(place, ".git"), "utf8")).toBe(`gitdir: ${admin}\n`);
-    rmSync(join(admin, "gitdir"), { force: true });
-    expect(spawnSync(git, ["worktree", "repair", place], { cwd: f.dir }).status).toBe(0);
-    expect(spawnSync(git, ["worktree", "remove", place], { cwd: f.dir }).status).toBe(0);
-  } else rmSync(admin, { recursive: true });
-  expect(existsSync(admin)).toBe(false);
-  expect(f.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  if (there) expect(readFileSync(join(place, ".git"), "utf8")).toBe(`gitdir: ${admin}\n`);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+// Every state a removal can leave. Only an unchanged registration, or none, in a parent that is still this run's comes
+// with a command or a deletion. The one state that is missing, with everything gone, is a run that succeeds.
+test.each((["gone", "kept", "changed", "unconfirmed"] as const).flatMap(registration => [true, false].flatMap(directory =>
+  [false, true].map(replaced => [registration, directory, replaced] as const)))
+  .filter(([registration, directory, replaced]) => registration !== "gone" || directory || replaced)
+)("#362 the next step for a registration that is %s, a checkout left: %p, a replaced parent: %p", (registration, directory, replaced) => {
+  const f = reviewer("json");
+  const admin = join(realpathSync(f.dir), ".git", "worktrees", "checkout");
+  wrapWorktreeRemoval(f, `admin='${admin}'; parent="\${checkout%/*}"
+    ${{ gone: "real;", kept: "", changed: ': > "$admin/gitdir"', unconfirmed: 'mv "$admin" "$admin-old"; ln -s "$admin-old" "$admin"' }[registration]}
+    ${replaced ? 'mv "$parent" "$parent-old"; mkdir "$parent"; : > "$parent/kept"' : ""}
+    ${directory ? 'mkdir -p "$checkout"' : 'rm -rf "$checkout"'}; exit 1`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  const parent = join(retainedRoot(f), readdirSync(retainedRoot(f)).find(entry => /^arev-review-worktree-[0-9a-f]+$/.test(entry))!);
+  const checkout = named(join(parent, "checkout"));
+  const noLonger = replaced ? ", which is no longer the directory this run created" : "";
+  expect(nextSteps(result.stderr)).toEqual([
+    registration === "changed" ? changedStep(admin, parent).replace(`${named(parent)}.`, `${named(parent)}${noLonger}.`)
+      : registration === "unconfirmed" ? `inspect ${named(admin)} and ${named(parent)}${noLonger}. This run cannot confirm that ${named(admin)} is still the registration directory Git made for this worktree, and it can lead to another worktree's`
+      : replaced ? `inspect ${registration === "kept" ? `${named(admin)} and ` : ""}${named(parent)}${noLonger}`
+      : registration === "gone" ? `inspect ${checkout} and delete that directory. Git no longer lists it as a worktree`
+      : directory ? `inspect ${checkout} and run git worktree remove for it`
+      : `inspect git worktree list and run git worktree remove for ${checkout}, whose directory is already gone, unless the worktree was moved`,
+  ]);
+  expect(existsSync(join(admin, "HEAD"))).toBe(registration !== "gone");
+  expect(existsSync(join(parent, "checkout"))).toBe(directory);
+  expect(existsSync(join(parent, "kept"))).toBe(replaced);
 });
 
 // Every name this run removes itself, each with a file that is not this run's.
@@ -1160,6 +1189,22 @@ test.each([["codex", []], ["kimi", []], ["kimi", ["--keep-session"]]] as const)(
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
+test("#362 a quota marker in a replaced parent sets no cooldown", () => {
+  const f = reviewer("failed", "# Review\n", "kimi");
+  const real = f.executable + "-real";
+  renameSync(f.executable, real);
+  const wire = join(import.meta.dir, "fixtures", "kimi-quota", "wire.jsonl");
+  writeFileSync(f.executable, `#!/bin/sh\n"${real}" "$@"; code=$?
+    parent="\${PWD%/*}"; case "\${parent##*/}" in arev-review-worktree-*) mv "$parent" "$parent-old"
+      main="$parent/kimi-home/sessions/wd_fixture/session_fixture/agents/main"; mkdir -p "$main"; cp '${wire}' "$main/wire.jsonl" ;; esac
+    exit $code\n`, { mode: 0o755 });
+  const result = f.cli("run", "--host", "kimi", "--implementer", "qwen", "--out", f.out);
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain("which is no longer the directory this run created");
+  expect(result.stderr).not.toContain("quota exhausted");
+  expect(existsSync(join(f.home, "review", "host-cooldown.json"))).toBe(false);
+});
+
 test.each([
   ["gone", "real;", "exit 0"],
   ["left", "", "exit 1"],
@@ -1172,10 +1217,8 @@ test.each([
   expect(causeOf(result.stderr)).toBe("cleanup-failure");
   const parent = replacedParent(f);
   expect(result.stderr).not.toContain(join(parent, "checkout"));
-  expect(result.stderr).toContain(registration === "gone"
-    ? `inspect ${named(parent)}, which is no longer the directory this run created`
-    : `look for the worktree whose .git file names ${named(admin)}`);
-  if (registration === "gone") expect(result.stderr).not.toMatch(/delete|and remove/);
+  expect(nextSteps(result.stderr)).toEqual([
+    `inspect ${registration === "gone" ? "" : `${named(admin)} and `}${named(parent)}, which is no longer the directory this run created`]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
@@ -2275,12 +2318,20 @@ test("#362 a registration whose path ends in a separator is refused", () => {
   expect(f.snapshot()).toEqual(before);
 });
 
-test("#362 the list does not show a checkout as unchanged when its registration is invalid", () => {
+test.each([
+  ["gitdir", (path: string) => path + "/"],
+  ["gitdir", (path: string) => path.replace(/\/\.git$/, "//.git")],
+  ["gitdir", (path: string) => path.replace(/\/\.git$/, "/./.git")],
+  ["commondir", (path: string) => path + "/."],
+] as const)("#362 the list does not show a checkout as unchanged when removal refuses its %s (%#)", (file, spell) => {
   const f = retainedRun();
   rmSync(join(f.checkout, "changed-by-reviewer.txt"));
   expect(f.list()[0]?.state).toBe("unchanged");
-  writeFileSync(join(f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim(), "gitdir"), join(f.checkout, ".git") + "/\n");
+  const path = join(f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim(), file);
+  writeFileSync(path, spell(readFileSync(path, "utf8").trimEnd()) + "\n");
   expect(f.list()[0]?.state).toBe("changed");
+  remove(f, 1, f.checkout);
+  expect(existsSync(f.checkout)).toBe(true);
 });
 
 test("#300 new or ignored files after enumeration block an otherwise clean bulk removal", () => {

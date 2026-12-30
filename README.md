@@ -774,14 +774,15 @@ is imported, so in that case the run does not say what is wrong there. The
 worktree counts as removed when its directory and its Git registration are both
 gone, whatever exit code Git returned. A registration directory that is still
 the one this run made counts as left, even if it is damaged or its worktree was
-moved, and so does anything there that is not a directory. If the path that the
-registration holds has changed, the next step prints no path for the worktree. It
-names the registration directory and says how to find the worktree from it, and
-how to repair or delete the registration. If another process replaces the private
-parent directory, nothing in the replacement is removed or offered for removal,
-and a replacement found before the worktree is removed makes the review void. If
-another process removes the registration and adds a worktree of its own inside
-the private parent directory, that worktree is deleted with it.
+moved, and so does anything there that is not a directory. If the registration's
+`gitdir` file has changed, if something else is in the registration's place or if
+another process replaced the private parent directory, the run cannot tell where
+the worktree is or whose the directories are. The next step then only names the
+directories to inspect and the reason. Nothing in a replaced parent directory is
+removed or offered for removal, and a replacement found before the worktree is
+removed makes the review void. If another process removes the registration and
+adds a worktree of its own inside the private parent directory, that worktree is
+deleted with it.
 
 When Pi's event stream cannot be removed from the output directory, Pi's own
 failure also keeps its cause, and both refusals are printed. Without one the run

@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- `arev run` now recognizes its reviewer worktree's Git registration by the directory itself, not by the path it holds. A registration that is damaged, or whose worktree another process moved, no longer counts as removed, so the run's private parent directory and a worktree moved inside it are kept. If that path changed, the next step names the registration directory and says how to find its worktree, and how to repair or delete the registration. When another process replaces the private parent directory, nothing in the replacement is removed or offered for removal. `arev checkouts` now treats a registration whose path ends in `.git/` as invalid, and `arev checkouts list` no longer shows its checkout as `unchanged` (#362).
+- `arev run` now recognizes its reviewer worktree's Git registration by the directory itself, not by the path it holds. A registration that is damaged, or whose worktree another process moved, no longer counts as removed, so the run's private parent directory and a worktree moved inside it are kept. If the registration's `gitdir` file changed, or another process replaced the registration or the private parent directory, the next step only names the directories to inspect and the reason. Nothing in a replaced parent directory is removed or offered for removal, and a Kimi quota message in it sets no cooldown. When only the registration is left, the next step now warns that the worktree may have been moved (#362).
+- `arev checkouts list` no longer shows a checkout as `unchanged` when `arev checkouts remove` would refuse its registration, such as one whose path ends in `.git/` or is spelled `checkout//.git` (#362).
 
 ## 0.37.4
 

@@ -236,14 +236,20 @@ function readControlFile(file: string): string | undefined {
 }
 
 /**
- * The `.git` path that one worktree registration names, as written and resolved, or undefined when the pointer is not
- * valid. It is checked as written, because resolving can remove a NUL, a last part other than `.git` or a separator
- * after it (#362). Throws when the pointer cannot be opened.
+ * The `.git` path that one worktree registration names, as written and resolved, with the bytes of its file, or
+ * undefined when the pointer is not valid. It is checked as written, because resolving can remove a NUL, a last part
+ * other than `.git` or a separator after it (#362). Throws when the pointer cannot be opened.
  */
-export function registeredGitFile(admin: string): { pointer: string; target: string } | undefined {
-  const pointer = readControlFile(join(admin, "gitdir"));
-  if (!pointer || !/(^|\/)\.git$/.test(pointer) || pointer.includes("\0")) return;
-  return { pointer, target: resolve(admin, pointer) };
+export function registeredGitFile(admin: string): { bytes: Buffer; pointer: string; target: string } | undefined {
+  const bytes = readBytes(join(admin, "gitdir"));
+  const pointer = bytes?.toString("utf8").replace(/\r?\n$/, "");
+  if (!bytes || !pointer || !/(^|\/)\.git$/.test(pointer) || pointer.includes("\0")) return;
+  return { bytes, pointer, target: resolve(admin, pointer) };
+}
+
+/** Whether a control file in `from` names `path` in one of the two spellings Git writes. */
+function names(text: string | undefined, from: string, path: string): boolean {
+  return text === path || text === relative(from, path);
 }
 
 // Count even malformed or symlinked candidates as conflicts. Never choose the newest proof.
@@ -315,8 +321,8 @@ function stateOf(checkout: string, marker: RetainedMarker): RetainedCheckout["st
     const worktrees = join(marker.gitDir, "worktrees");
     if (dirname(admin) !== worktrees || !plainGitDirectory(marker.gitDir) || !ownedDirectory(worktrees)
       || !ownedDirectory(admin)) return "changed";
-    const common = readControlFile(join(admin, "commondir"));
-    if (registeredGitFile(admin)?.target !== file || !common || resolve(admin, common) !== marker.gitDir) return "changed";
+    if (!names(registeredGitFile(admin)?.pointer, admin, file)
+      || !names(readControlFile(join(admin, "commondir")), admin, marker.gitDir)) return "changed";
 
     const filters = workspaceFilterOptions(checkout);
     const actual = reviewGit(checkout, ["rev-parse", "--verify", "HEAD"]);
@@ -422,9 +428,8 @@ function registration(gitDir: string, checkout: string, initializing = false): s
       const { pointer, target } = named;
       if (target.startsWith(dirname(checkout) + sep) && target !== file) keep("a worktree was moved inside this parent");
       if (target !== file) continue;
-      if (match || (pointer !== file && pointer !== relative(admin, file))) keep("ambiguous worktree registration");
-      const common = readControlFile(join(admin, "commondir"));
-      if (common !== gitDir && common !== relative(admin, gitDir)) keep("inconsistent worktree registration");
+      if (match || !names(pointer, admin, file)) keep("ambiguous worktree registration");
+      if (!names(readControlFile(join(admin, "commondir")), admin, gitDir)) keep("inconsistent worktree registration");
       const lock = join(admin, "locked");
       if (present(lock) && !(initializing && readControlFile(lock) === "initializing")) keep("worktree registration is locked");
       match = admin;

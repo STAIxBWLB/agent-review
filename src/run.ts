@@ -670,8 +670,13 @@ function ownRegistration(checkout: string, gitFile: string): Registration {
   const admin = resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd());
   if (!registeredGitFile(admin)) throw new Error("Invalid worktree registration pointer");
   const fd = openSync(admin, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  const { dev, ino } = fstatSync(fd, { bigint: true });
-  return { admin, dev, ino, [Symbol.dispose]: () => closeSync(fd) };
+  try {
+    const { dev, ino } = fstatSync(fd, { bigint: true });
+    return { admin, dev, ino, [Symbol.dispose]: () => closeSync(fd) };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }
 
 /** The path Git lists a registered worktree by, or undefined when its pointer is not valid. */
@@ -690,7 +695,7 @@ function listedPath(admin: string): string | undefined {
  * certain. Another run can reuse the name of the registration at once, so a different directory there is not this
  * worktree's. The same one is, whatever its pointer holds: a path can be spelled in too many ways to judge by (#362).
  */
-function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean; path?: string } {
+function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean; same: boolean; path?: string } {
   let directory = true, registered = true, same = false;
   try {
     // A link in place of either directory says nothing about the registration, and can lead to another worktree's.
@@ -702,7 +707,7 @@ function worktreeLeft(checkout: string, own: Registration): { directory: boolean
   } catch (error) { registered = (error as NodeJS.ErrnoException).code !== "ENOENT"; }
   const path = !registered ? checkout : same ? listedPath(own.admin) : undefined;
   try { directory = present(path ?? checkout); } catch { /* Not known to be gone. */ }
-  return { directory, registered, path };
+  return { directory, registered, same, path };
 }
 
 const MAX_CHANGED_PATHS = 5;
@@ -1203,6 +1208,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
           const admin = quoted(shown(own.admin));
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree",
             !left.registered ? `inspect ${path} and delete that directory. Git no longer lists it as a worktree`
+              // What is there can lead to another worktree's registration, so nothing in it is offered for deletion.
+              : !left.same ? `inspect ${admin}. This run cannot confirm that it is still the registration directory Git made for this worktree, and it can lead to another worktree's. Then inspect ${quoted(shown(temp))} and delete it if nothing there is needed`
               // Git may not list it then, so git worktree remove could not select it.
               : left.path === undefined ? `inspect ${admin}, whose gitdir entry names no worktree. If the worktree is still there, for example in ${quoted(shown(temp))}, delete that gitdir entry and run git worktree repair with the worktree's path. Otherwise delete ${admin}`
               : left.directory ? `inspect ${path} and run git worktree remove for it`

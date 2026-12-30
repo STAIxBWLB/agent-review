@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After it removes the reviewer worktree, `arev run` reads the worktree's Git registration with the same checks as `arev checkouts`. A registration that is a symbolic link, is damaged or names the run's private parent directory by another spelling no longer counts as removed, so the parent and a worktree moved inside it are kept. The next step after a move names the path that `git worktree list` shows (#362).
+
 ## 0.37.4
 
 When a cleanup step of `arev run` fails, the reviewer's own outcome is no longer

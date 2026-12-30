@@ -772,7 +772,9 @@ before the import, such as in the answer's last JSON block, is still reported as
 `invalid-report`. The rest of a printed Markdown brief is checked only while it
 is imported, so in that case the run does not say what is wrong there. The
 worktree counts as removed when its directory and its Git registration are both
-gone, whatever exit code Git returned.
+gone, whatever exit code Git returned. A registration that is damaged, is a
+symbolic link or still names a path in the run's private parent directory counts
+as left. If the worktree was moved there, the next step names its new path.
 
 When Pi's event stream cannot be removed from the output directory, Pi's own
 failure also keeps its cause, and both refusals are printed. Without one the run

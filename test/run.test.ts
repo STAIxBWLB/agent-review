@@ -38,7 +38,7 @@ const seedParts = ["AREV-KEY", "0123456789abcdefghijklmn"];
 
 type RetentionMode = "dirty" | "dirty-submodule" | "dirty-marker" | "planted-marker" | "planted-receipt" | "planted-both" | "blocked-receipts" | "key-boundary" | "interrupted";
 
-function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hub-tree" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "late-blocker" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "hub-anchor" | "hub-anchor-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
+function reviewer(mode: "json" | "removal-fails" | "removal-and-review-fail" | "session-fails" | "failed" | RetentionMode | "timeout" | "brief" | "brief-bad-metadata" | "invalid" | "malformed-json" | "unclosed-json" | "malformed-raw-json" | "secret" | "escaped-secret" | "secret-stderr" | "secret-dirty-stderr" | "secret-stdout" | "secret-staged" | "unreadable-stderr" | "unremovable-stderr" | "mcp" | "mcp-dirty" | "mcp-failed" | "hub-audit" | "hub-tree" | "hook" | "call-false" | "brief-call-false" | "blocking" | "mismatch" | "help-blocks-output" | "ledger-unreadable" | "late-blocker" | "bad-packet-ref" | "bad-packet-head" | "retry-json" | "retry-brief" | "hub-anchor" | "hub-anchor-brief" | "signal" | "quota" | "quota-removal-fails" | "quota-secret", review = "# Review\n", host = "codex", separator = "", env: NodeJS.ProcessEnv = {}, dotenv: string[] = [], leanFixture?: "eligible" | "excluded" | "no-source") {
   const sandbox = mkdtempSync(join(tmpdir(), "arev-run-test-"));
   scratch.push(sandbox);
   const bin = join(sandbox, "bin"), userHome = join(sandbox, "home"), out = join(sandbox, "out");
@@ -497,6 +497,11 @@ printf '%s\\n' '{"baseRefOid":"${base}","headRefOid":"${head}","title":"Review f
     if (mode === "malformed-json" || mode === "unclosed-json" || mode === "malformed-raw-json") {
       const broken = '{"packet":';
       console.log(mode === "malformed-raw-json" ? broken : fence + "json\\n" + broken + (mode === "unclosed-json" ? "" : "\\n" + fence));
+      process.exit(0);
+    }
+    if (mode === "brief-bad-metadata") {
+      // Issue #362: only the last block is parsed before the import, and this one is an example, not a report.
+      console.log(fence + 'json\\n{"head":\\n' + fence + "\\n## Findings\\nP0: None.\\n" + fence + 'json\\n{"example":true}\\n' + fence);
       process.exit(0);
     }
     if (mode === "mismatch") {
@@ -1014,6 +1019,68 @@ test.each([
   expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
   expect(parents).toHaveLength(1);
   expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+// Issue #362: the registration is read as strictly as arev checkouts reads it. $alias is a path outside the parent.
+const moveInside = 'mv "$checkout" "${checkout%/*}/moved"';
+const foldsCase = existsSync(import.meta.path.toUpperCase());
+test.each([
+  ["a link to the parent", `${moveInside}; ln -s "\${checkout%/*}" "$alias"; printf "%s\\n" "$alias/moved/.git" > "$pointer"; exit 1`],
+  ["a link to the worktree", `${moveInside}; ln -s "\${checkout%/*}/moved" "$alias"; printf "%s\\n" "$alias/.git" > "$pointer"; exit 1`],
+  ["a link that leads nowhere", 'rm -rf "$checkout"; ln -s "$checkout" "$alias"; printf "%s\\n" "$alias/.git" > "$pointer"; exit 1'],
+  ...foldsCase ? [["other casing", `${moveInside}
+    printf "%s/%s/moved/.git\\n" "$(dirname "\${checkout%/*}")" "$(basename "\${checkout%/*}" | tr a-z A-Z)" > "$pointer"; exit 1`]] : [],
+  ["a NUL that resolving removes", 'rm -rf "$checkout"; printf "/elsewhere\\000/../.git\\n" > "$pointer"; exit 0'],
+  ["a last part that resolving removes", 'rm -rf "$checkout"; printf "/elsewhere/.git/child/..\\n" > "$pointer"; exit 0'],
+  ["a dangling link as the pointer", 'rm -rf "$checkout" "$pointer"; ln -s /nowhere/gitdir "$pointer"; exit 0'],
+  ["a dangling link as the registration", 'rm -rf "$checkout" "${pointer%/*}"; ln -s /nowhere "${pointer%/*}"; exit 0'],
+] as [string, string][])("#362 a registration that is not known to be another run's keeps the parent (%s)", (_, script) => {
+  const f = reviewer("json");
+  const diag = privateDir(f.sandbox);
+  wrapWorktreeRemoval(f, `pointer='${join(realpathSync(f.dir), ".git", "worktrees", "checkout", "gitdir")}'
+    alias='${join(f.sandbox, "alias")}'; ${script}`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
+  const [parent, ...others] = readdirSync(retainedRoot(f)).filter(entry => entry.startsWith("arev-review-worktree-"));
+  expect(others).toEqual([]);
+  expect(existsSync(join(retainedRoot(f), parent!, "moved", ".git"))).toBe(script.includes("/moved"));
+  expect(resultOf(diag)).toMatchObject([{ outcome: "cleanup-failure", recorded: false, launched: true }]);
+  expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
+});
+
+test.each([
+  ["and is there", "", /inspect (\S+) and run git worktree remove for it/],
+  ["and is gone", 'rm -rf "$moved";', /run git worktree remove for (\S+), whose directory is already gone/],
+] as const)("#362 the next step names a worktree that was moved %s by the path Git lists", (_, script, next) => {
+  const f = reviewer("json");
+  const git = readlinkSync(join(f.bin, "git"));
+  wrapWorktreeRemoval(f, `moved="\${checkout%/*}/moved"; "$git" worktree move "$checkout" "$moved" || exit 9; ${script} exit 1`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  const path = next.exec(result.stderr)?.[1];
+  expect(path, result.stderr).toEndWith("/moved");
+  expect(f.git("worktree", "list", "--porcelain").split("\n")).toContain(`worktree ${path}`);
+  expect(spawnSync(git, ["worktree", "remove", path!], { cwd: f.dir }).status).toBe(0);
+  expect(f.git("worktree", "list", "--porcelain")).not.toContain("/moved");
+});
+
+test.each([
+  ["malformed-json", "invalid-report"],
+  ["brief", "cleanup-failure"],
+  ["brief-bad-metadata", "cleanup-failure"],
+] as const)("#362 a failed worktree removal with %s output ends with %s", (mode, cause) => {
+  const f = reviewer(mode);
+  const diag = privateDir(f.sandbox);
+  wrapCheckoutGit(f, failedWorktreeRemoval);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out, "--diagnostic", diag);
+  expect(result.status, result.stderr).toBe(1);
+  expect(causeOf(result.stderr)).toBe(cause);
+  expect(result.stderr.match(/Cannot remove the clean reviewer worktree/g)).toHaveLength(1);
+  expect(resultOf(diag)).toMatchObject([{ outcome: cause, recorded: false, launched: true }]);
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 

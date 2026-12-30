@@ -227,6 +227,17 @@ function readControlFile(file: string): string | undefined {
   return readBytes(file)?.toString("utf8").replace(/\r?\n$/, "");
 }
 
+/**
+ * The `.git` path that one worktree registration names, as written and resolved, or undefined when the pointer is not
+ * valid. It is checked as written, because resolving can remove a NUL or a last part other than `.git` (#362). Throws
+ * when the pointer cannot be opened.
+ */
+export function registeredGitFile(admin: string): { pointer: string; target: string } | undefined {
+  const pointer = readControlFile(join(admin, "gitdir"));
+  if (!pointer || basename(pointer) !== ".git" || pointer.includes("\0")) return;
+  return { pointer, target: resolve(admin, pointer) };
+}
+
 // Count even malformed or symlinked candidates as conflicts. Never choose the newest proof.
 function receiptIndex(retained: string): Map<string, string | null> {
   const index = new Map<string, string | null>();
@@ -399,9 +410,9 @@ function registration(gitDir: string, checkout: string, initializing = false): s
     for (const name of readdirSync(worktrees)) {
       const admin = join(worktrees, name);
       if (!ownedDirectory(admin)) keep("unsafe worktree registration");
-      const pointer = readControlFile(join(admin, "gitdir"));
-      if (!pointer || basename(pointer) !== ".git" || pointer.includes("\0")) keep("invalid worktree registration pointer");
-      const target = resolve(admin, pointer);
+      const named = registeredGitFile(admin);
+      if (!named) keep("invalid worktree registration pointer");
+      const { pointer, target } = named;
       if (target.startsWith(dirname(checkout) + sep) && target !== file) keep("a worktree was moved inside this parent");
       if (target !== file) continue;
       if (match || (pointer !== file && pointer !== relative(admin, file))) keep("ambiguous worktree registration");

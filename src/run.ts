@@ -1,13 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
 import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
-import { createReviewerParent, present, retainedDirectory } from "./checkouts.ts";
+import { createReviewerParent, present, registeredGitFile, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
 import { shownPath } from "./deny.ts";
 import { modelFamily } from "./family.ts";
@@ -663,32 +663,47 @@ function checkoutChanges(checkout: string, head: string, gitFile: string, filter
   } catch { return; }
 }
 
-/** The reviewer worktree's own registration: the `gitdir` pointer in the directory its `.git` file names. */
-interface Registration { pointer: string; target: string }
-
-/** The `.git` path a pointer names. Git can write the same one as absolute or relative to the pointer's directory. */
-const registeredPath = (pointer: string): string => resolve(dirname(pointer), readFileSync(pointer, "utf8").trimEnd());
+/** The reviewer worktree's own registration directory, and the identity of the private parent that holds the worktree. */
+interface Registration { admin: string; parent: { dev: bigint; ino: bigint } }
 
 function ownRegistration(checkout: string, gitFile: string): Registration {
-  const pointer = join(resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd()), "gitdir");
-  return { pointer, target: registeredPath(pointer) };
+  const admin = resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd());
+  if (!registeredGitFile(admin)) throw new Error("Invalid worktree registration pointer");
+  return { admin, parent: lstatSync(dirname(checkout), { bigint: true }) };
+}
+
+/** Whether a path is in the directory with this identity, however it is spelled. Throws when that cannot be decided. */
+function isInside(path: string, directory: Registration["parent"]): boolean {
+  let current = path;
+  // What is gone is judged by its nearest existing parent. A link that leads nowhere is not gone.
+  while (!present(current)) current = dirname(current);
+  for (current = realpathSync.native(current); ; current = dirname(current)) {
+    const { dev, ino } = lstatSync(current, { bigint: true });
+    if (dev === directory.dev && ino === directory.ino) return true;
+    if (current === dirname(current)) return false;
+  }
 }
 
 /**
- * What a removal left of the reviewer worktree (#358). A part is gone only when that is certain. Another run can reuse
- * the name of the registration at once, so one that points to a `.git` outside the private parent is not this
- * worktree's. Inside the parent it is this one, moved or not.
+ * What a removal left of the reviewer worktree (#358), and the path Git knows it by. A part is gone only when that is
+ * certain. Another run can reuse the name of the registration at once, so one that points to a `.git` outside the
+ * private parent is not this worktree's. Inside the parent it is this one, moved or not.
  */
-function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean } {
-  let directory = true, registered = true;
-  try { directory = present(checkout); } catch { /* Not known to be gone. */ }
+function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean; path: string } {
+  let directory = true, registered = true, path = checkout;
+  let named: ReturnType<typeof registeredGitFile>;
   try {
-    const target = registeredPath(own.pointer);
-    // An empty or damaged pointer names no `.git` and proves nothing.
-    registered = target.startsWith(dirname(dirname(own.target)) + sep) || basename(target) !== ".git" || target.includes("\0");
+    // A link in place of either directory would make the pointer look missing.
+    if ([dirname(own.admin), own.admin].every(part => lstatSync(part).isDirectory())) named = registeredGitFile(own.admin);
+  } catch (error) { registered = (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  if (named) {
+    // Git lists an absolute pointer as written.
+    const worktree = dirname(isAbsolute(named.pointer) ? named.pointer : named.target);
+    try { registered = isInside(worktree, own.parent); } catch { /* Not known to be another run's. */ }
+    if (registered) path = worktree;
   }
-  catch (error) { registered = (error as NodeJS.ErrnoException).code !== "ENOENT"; }
-  return { directory, registered };
+  try { directory = present(path); } catch { /* Not known to be gone. */ }
+  return { directory, registered, path };
 }
 
 const MAX_CHANGED_PATHS = 5;
@@ -1183,10 +1198,12 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         reviewGit(root, ["worktree", "remove", checkout]);
         const left = worktreeLeft(checkout, own);
         if (left.directory || left.registered) {
+          // After a move Git knows the worktree by another path than the one it was made at (#362).
+          const path = quoted(shown(left.path));
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree",
-            !left.registered ? `inspect ${shown(checkout)} and delete that directory. Git no longer lists it as a worktree`
-              : left.directory ? `inspect ${shown(checkout)} and run git worktree remove for it`
-              : `inspect git worktree list and run git worktree remove for ${shown(checkout)}, whose directory is already gone`);
+            !left.registered ? `inspect ${path} and delete that directory. Git no longer lists it as a worktree`
+              : left.directory ? `inspect ${path} and run git worktree remove for it`
+              : `inspect git worktree list and run git worktree remove for ${path}, whose directory is already gone`);
           // The reviewer's outcome is judged after this block, and this refusal waits for it (#355). Nothing after this
           // block runs for a cancelled run, so nothing else would report it.
           if (leaving === "cancelled") {

@@ -778,9 +778,12 @@ moved, and so does anything there that is not a directory. If the registration's
 `gitdir` file has changed, if something else is in the registration's place or if
 another process replaced the private parent directory, the run cannot tell where
 the worktree is or whose the directories are. The next step then only names the
-directories to inspect and the reason. Nothing in a replaced parent directory is
-removed or offered for removal, and a replacement found before the worktree is
-removed makes the review void. If another process removes the registration and
+directories to inspect and the reason. The runner checks the parent's device and
+inode before cleanup, before reading Kimi's quota log or copying sessions, and
+before giving removal instructions. If it detects a replacement, it leaves the
+new directory alone. A replacement found before the worktree is removed voids
+the review. These checks cannot detect a swap between a check and the action
+that follows it. If another process removes the registration and
 adds a worktree of its own inside the private parent directory, that worktree is
 deleted with it.
 

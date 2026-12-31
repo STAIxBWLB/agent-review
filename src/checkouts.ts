@@ -148,13 +148,16 @@ export function createReviewerParent(cwd: string) {
     const gitDir = common.status === 0 ? common.stdout.replace(/\r?\n$/, "") : "";
     mkdirSync(parent, { mode: 0o700 });
     const original = parentIdentity(parent);
+    function sameParent(): boolean {
+      const current = parentIdentity(parent);
+      return current.device === original.device && current.inode === original.inode;
+    }
     let lock: Disposable;
     try { lock = lockParent(parent, original); }
     catch (error) {
       // No reviewer has started. Never clean up a replacement or a populated directory.
       try {
-        const current = parentIdentity(parent);
-        if (current.device === original.device && current.inode === original.inode) rmdirSync(parent);
+        if (sameParent()) rmdirSync(parent);
       } catch { /* Leave unexpected contents for inspection. */ }
       throw error;
     }
@@ -163,8 +166,7 @@ export function createReviewerParent(cwd: string) {
       // A failed marker or receipt write must preserve the void review and any existing files.
       try {
         if (retainedDirectory(cwd, "check") !== directory) return;
-        const current = parentIdentity(parent);
-        if (current.device === original.device && current.inode === original.inode) {
+        if (sameParent()) {
           // A host may have left files in its launch directory. Keep those for inspection.
           try { rmdirSync(join(parent, "launch")); } catch { /* Absent, occupied or inaccessible. */ }
         }
@@ -175,29 +177,29 @@ export function createReviewerParent(cwd: string) {
     // A missing parent is not a replacement. One that cannot be verified counts as replaced.
     function replaced(): boolean {
       try {
-        if (!present(parent)) return false;
-        const current = parentIdentity(parent);
-        return current.device !== original.device || current.inode !== original.inode;
+        return present(parent) && !sameParent();
       } catch { return true; }
     }
     // Only before reviewer launch, while this run still holds the original private parent.
     function cleanupTimedOutCheckout(): boolean {
       try {
         if (retainedDirectory(cwd, "check") !== directory) return false;
-        const current = parentIdentity(parent);
-        if (current.device !== original.device || current.inode !== original.inode) return false;
+        if (!sameParent()) return false;
         const checkout = join(parent, "checkout");
         if (present(checkout) && !ownedDirectory(checkout)) return false;
         const admin = registration(gitDir, checkout, true);
         if (admin) {
           // Git can be interrupted while it still holds its initialization lock.
           const force = present(join(admin, "locked")) ? ["--force", "--force"] : ["--force"];
+          if (!sameParent()) return false;
           if (reviewGit(cwd, ["worktree", "remove", ...force, "--", checkout]).status !== 0) return false;
           if (present(admin) || registration(gitDir, checkout)) return false;
         } else {
           // Git may already have removed the registration but left a partial tree.
+          if (!sameParent()) return false;
           rmSync(checkout, { recursive: true, force: true });
         }
+        if (!sameParent()) return false;
         rmdirSync(parent);
         return true;
       } catch { return false; }

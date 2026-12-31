@@ -1149,25 +1149,83 @@ test.each((["gone", "kept", "changed", "unconfirmed"] as const).flatMap(registra
 
 // Every name this run removes itself, each with a file that is not this run's.
 const replaceParent = `mv "$parent" "$parent-old"
-  for name in checkout hub-state build node_modules kimi-home launch; do mkdir -p "$parent/$name"; : > "$parent/$name/kept"; done`;
+  for name in checkout hub-state build node_modules launch kimi-home/sessions; do mkdir -p "$parent/$name"; echo other > "$parent/$name/kept"; done`;
 const replacedParent = (f: Parameters<typeof retainedRoot>[0]) => {
   const parent = join(retainedRoot(f), readdirSync(retainedRoot(f)).find(entry => /^arev-review-worktree-[0-9a-f]+$/.test(entry))!);
-  for (const name of ["checkout", "hub-state", "build", "node_modules", "kimi-home", "launch"]) {
+  for (const name of ["checkout", "hub-state", "build", "node_modules", "launch", "kimi-home/sessions"]) {
     expect(readdirSync(join(parent, name)), name).toEqual(["kept"]);
   }
+  expect(readFileSync(join(parent, "kimi-home/sessions/kept"), "utf8")).toBe("other\n");
   expect(readdirSync(parent)).toHaveLength(6);
   return parent;
 };
 
-test("#362 a private directory that could not be removed is not offered for removal once its parent is replaced", () => {
+test("#362 a failed worktree add leaves an empty replacement parent alone", () => {
+  const f = reviewer("json");
+  wrapCheckoutGit(f, `case "$*" in *"worktree add"*)
+    for arg; do case "$arg" in */arev-review-worktree-*/checkout)
+      parent="\${arg%/*}"; mv "$parent" "$parent-old"; mkdir "$parent"; exit 1 ;;
+    esac; done ;;
+  esac`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+  expect(result.stderr).toContain("Cannot create the detached reviewer worktree");
+  const entries = readdirSync(retainedRoot(f));
+  const old = entries.find(name => name.endsWith("-old"))!;
+  expect(entries).toContain(old.slice(0, -4));
+  expect(f.starts()).toBe(0);
+});
+
+test("#362 timeout cleanup rechecks the parent after looking up the registration", () => {
+  const f = reviewer("json");
+  inReviewSession({ cwd: f.dir, env: { ...process.env, AGENTHUB_HOME: f.home, PATH: `${f.bin}:/usr/bin:/bin` } }, () => {
+    using parent = createReviewerParent(realpathSync(f.dir));
+    mkdirSync(join(parent.path, "checkout"));
+    wrapCheckoutGit(f, `case "$*" in *"worktree list --porcelain -z"*) parent='${parent.path}'; ${replaceParent} ;; esac`);
+    expect(parent.cleanupTimedOutCheckout()).toBe(false);
+    replacedParent(f);
+  });
+});
+
+test("#362 delayed worktree advice rechecks the parent before printing", () => {
+  const f = reviewer("json");
+  wrapWorktreeRemoval(f, "exit 1");
+  const result = preloadedRun(f, "codex", `
+    const fs = require("node:fs"), path = require("node:path"), log = console.error;
+    console.error = (...args) => {
+      if (String(args[0]).startsWith("arev run: failure cause:")) {
+        const parent = path.dirname(fs.readFileSync(${JSON.stringify(f.runCwdFile)}, "utf8"));
+        fs.renameSync(parent, parent + "-old");
+        fs.mkdirSync(parent);
+      }
+      log(...args);
+    };
+  `);
+  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  expect(result.stderr).toContain("which is no longer the directory this run created");
+  expect(result.stderr).not.toContain("git worktree remove");
+});
+
+test.each(["worktree remove", "failed status", "clean status"])("#362 a private directory is not offered for removal after its parent is replaced during %s", step => {
   const f = reviewer("removal-fails", "# Review\n", "kimi");
-  wrapWorktreeRemoval(f, `parent="\${checkout%/*}"; real; ${replaceParent}; exit 0`);
+  if (step === "worktree remove") {
+    wrapWorktreeRemoval(f, `parent="\${checkout%/*}"; real; ${replaceParent}; exit 0`);
+  } else {
+    wrapCheckoutGit(f, `case "$*" in
+      *"status --porcelain"*) if test -f '${f.runCwdFile}'; then
+        launch=$(cat '${f.runCwdFile}'); parent="\${launch%/*}"
+        ${replaceParent}
+        exit ${step === "clean status" ? 0 : 1}
+      fi ;;
+      *"worktree remove"*) touch '${f.sandbox}/attempted'; exit 1 ;;
+    esac`);
+  }
   const result = f.cli("run", "--host", "kimi", "--implementer", "qwen", "--out", f.out);
   const old = readdirSync(retainedRoot(f)).find(entry => entry.endsWith("-old"))!;
   chmodSync(join(retainedRoot(f), old, "kimi-home", "sessions", "nested"), 0o700);
   expect(result.status, result.stderr).toBe(1);
-  expect(causeOf(result.stderr)).toBe("cleanup-failure");
+  expect(causeOf(result.stderr)).toBe(step === "worktree remove" ? "cleanup-failure" : "changed-checkout");
   const parent = replacedParent(f);
+  expect(existsSync(join(f.sandbox, "attempted"))).toBe(false);
   expect(result.stderr).toContain(`inspect ${named(parent)}, which is no longer the directory this run created`);
   expect(result.stderr).not.toContain(join(parent, "kimi-home"));
   expect(result.stderr).not.toMatch(/delete|and remove/);
@@ -1189,7 +1247,7 @@ test.each([["codex", []], ["kimi", []], ["kimi", ["--keep-session"]]] as const)(
   expect(readLedger(f.dir, { home: f.home }).filter(event => event.type === "record")).toHaveLength(0);
 });
 
-test("#362 a quota marker in a replaced parent sets no cooldown", () => {
+test("#362 a quota marker in a replaced parent is never opened and sets no cooldown", () => {
   const f = reviewer("failed", "# Review\n", "kimi");
   const real = f.executable + "-real";
   renameSync(f.executable, real);
@@ -1198,9 +1256,17 @@ test("#362 a quota marker in a replaced parent sets no cooldown", () => {
     parent="\${PWD%/*}"; case "\${parent##*/}" in arev-review-worktree-*) mv "$parent" "$parent-old"
       main="$parent/kimi-home/sessions/wd_fixture/session_fixture/agents/main"; mkdir -p "$main"; cp '${wire}' "$main/wire.jsonl" ;; esac
     exit $code\n`, { mode: 0o755 });
-  const result = f.cli("run", "--host", "kimi", "--implementer", "qwen", "--out", f.out);
+  const opened = join(f.sandbox, "opened");
+  const result = preloadedRun(f, "kimi", `
+    const fs = require("node:fs"), open = fs.openSync;
+    fs.openSync = (file, ...args) => {
+      if (String(file).endsWith("/wire.jsonl")) fs.writeFileSync(${JSON.stringify(opened)}, "opened");
+      return open(file, ...args);
+    };
+  `);
   expect(result.status, result.stderr).toBe(1);
   expect(result.stderr).toContain("which is no longer the directory this run created");
+  expect(existsSync(opened)).toBe(false);
   expect(result.stderr).not.toContain("quota exhausted");
   expect(existsSync(join(f.home, "review", "host-cooldown.json"))).toBe(false);
 });

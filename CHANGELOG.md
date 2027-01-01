@@ -2,13 +2,28 @@
 
 ## Unreleased
 
-- `arev reviewers` reads local ledgers and reports usage and first-review outcomes by recorded model. It also counts shared packets across eligible runs and flags partial results when it skips a project (#364).
-- The alean hints in a review packet now keep the rows for files arev reads when the answer also names a file type arev does not read, such as a shell file. The row for the unread file type is left out and the hints are marked incomplete, instead of the whole answer being refused. A row for a path that is not a packet unit or not a regular file at the head still refuses the whole answer (#370). When a partial answer lists no locations, its status now reads `available (incomplete, no locations listed)` instead of the bare `available`.
+## 0.38.0
+
+Two new read-only commands report on past reviews: `arev attempts` counts the
+attempts and failures in a `--diagnostic` directory, and `arev reviewers` shows
+first-review outcomes by recorded model. Reviewers are now asked to check what
+could disprove a blocker before they report it. `arev run` no longer takes a
+damaged or moved worktree registration for a removed one, and alean hints
+survive files that alean or arev cannot read.
+
 - `arev attempts DIR [--json]` reads a `--diagnostic` directory read-only and reports attempt counts, failure causes, post-record errors and total invocation time (p50 and p95) overall and by host. It reuses `countAttempts` as the single source of the counts, never infers a host from anything but a recorded result, and prints partial with a nonzero exit when any observation is malformed or unreadable. It cannot show that every run in the window was instrumented (#366).
-- The alean hints in a review packet now accept the optional `skipped.nesting` count that alean 0.10.0 adds for files nested too deeply to read. The hints from the other files are kept and marked as incomplete, instead of the whole answer being refused (#361).
+- `arev reviewers` reads local ledgers and reports usage and first-review outcomes by recorded model. It also counts shared packets across eligible runs and flags partial results when it skips a project (#364).
 - The code brief and `arev run` now ask reviewers to trace a supported failure and check what could disprove it before reporting a new blocker. The prompt shows how a valid zero limit can return every row. Report validation and gate rules are unchanged (#365).
 - `arev run` now recognizes its reviewer worktree's Git registration by the directory itself, not by the path it holds. A registration that is damaged, or whose worktree another process moved, no longer counts as removed, so the run's private parent directory and a worktree moved inside it are kept. If the registration's `gitdir` file changed, or another process replaced the registration or the private parent directory, the next step only names the directories to inspect and the reason. Nothing in a replaced parent directory is removed or offered for removal, and a Kimi quota message in it sets no cooldown. When only the registration is left, the next step now warns that the worktree may have been moved (#362).
 - `arev checkouts list` no longer shows a checkout as `unchanged` when `arev checkouts remove` would refuse its registration, such as one whose path ends in `.git/` or is spelled `checkout//.git` (#362).
+- The alean hints in a review packet now accept the optional `skipped.nesting` count that alean 0.10.0 adds for files nested too deeply to read. The hints from the other files are kept and marked as incomplete, instead of the whole answer being refused (#361).
+- The alean hints in a review packet now keep the rows for files arev reads when the answer also names a file type arev does not read, such as a shell file. The row for the unread file type is left out and the hints are marked incomplete, instead of the whole answer being refused. A row for a path that is not a packet unit or not a regular file at the head still refuses the whole answer. When a partial answer lists no locations, its status now reads `available (incomplete, no locations listed)` instead of the bare `available` (#370).
+
+### Upgrade
+
+Use `asuite update arev` or `bun add -g @staix/agent-review@0.38.0`.
+`CORE_CONTRACT` stays 4.4.0. Ledgers written by 0.37.4 or earlier replay
+unchanged.
 
 ## 0.37.4
 

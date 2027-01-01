@@ -68,8 +68,12 @@ function validEvent(event: LedgerEvent): boolean {
 
 function reviewerLabels({ reviewer, packet, coverage, findings }: ReviewRecordV1) {
   function label(value: string) {
-    // A recorded provider/model can also look like a relative path. Withhold the report's source names.
-    if (value.length > 128 || !/^[a-z0-9][a-z0-9._:@-]*(?:\/[a-z0-9][a-z0-9._:@-]*)?$/i.test(value) || value.includes(":/") ||
+    // piStream bounds provider and model separately. Either may contain namespaces, and their joined ID
+    // can also be the recorded family when arev run could not recognize one.
+    if (value.length > 128 && !(reviewer.started === "run" && reviewer.id === "pi" &&
+        value === reviewer.model && /^.{1,128}\/.{1,128}$/.test(value))) return "<withheld>";
+    // Require a name in every segment and withhold the report's own paths even when they look like IDs.
+    if (!/^[a-z0-9][a-z0-9._:@-]*(?:\/[a-z0-9][a-z0-9._:@-]*)*$/i.test(value) || value.includes(":/") ||
         coverage.reviewed.includes(value) || [packet.units, packet.excluded, coverage.skipped, findings]
           .some(list => list?.some(item => item.path === value))) return "<withheld>";
     return shownPath(value);

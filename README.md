@@ -944,10 +944,12 @@ the record times in that window. The report separates three counts.
 
 Each originally open, introduced blocker counts once per ID on its PR.
 The report reads its effective disposition at the first head through the
-full ledger snapshot, including later settlements. It counts advisories
-on the first review separately. A fix records a workflow outcome and a
-false positive requires an explicit decision. These counts cannot measure
-accuracy or rank reviewers.
+full ledger snapshot. Ordinary resolutions can settle that blocker later.
+A delegated resolution applies only to the record it names, so a fix
+delegated to a later head does not count as a fix at the first head.
+Advisories on the first review count separately. A fix records a workflow
+outcome and a false positive requires an explicit decision. These counts
+cannot measure accuracy or rank reviewers.
 
 Rates include the numerator and denominator. An empty denominator gives
 `n/a` (JSON null). A missing selection or an unreadable or malformed ledger

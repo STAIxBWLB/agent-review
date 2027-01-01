@@ -134,13 +134,53 @@ test("overlap counts packet groups across all eligible runs, with distinct known
   expect(text).toContain("0/0 (n/a)");
 });
 
+test("Pi's namespaced models keep separate usage and first reviews and share one packet", () => {
+  const f = ledgerFixture();
+  const a = "fixture/anthropic/claude-sonnet-4", b = "fixture/anthropic/claude-opus-4";
+  const pi = (r: ReviewRecordV1) => {
+    r.reviewer.id = "pi";
+    r.reviewer.modelFamily = "anthropic";
+  };
+  f.write(project, record(1, a, [bug], pi), record(1, b, [], pi), record(2, b, [], pi));
+  const report = f.json("--all");
+  expect(report.usage).toEqual([
+    { mode: "run", host: "pi", family: "anthropic", model: a, records: 1 },
+    { mode: "run", host: "pi", family: "anthropic", model: b, records: 2 },
+  ]);
+  expect(report.outcomes).toMatchObject([
+    { model: a, firstReviews: 1, changesRequested: { rate: 1 } },
+    { model: b, firstReviews: 1, changesRequested: { rate: 0 } },
+  ]);
+  expect(report.overlap).toEqual({ count: 1, total: 2, rate: 0.5 });
+  const text = f.run("--all").stdout;
+  expect(text).toContain(a);
+  expect(text).toContain(b);
+  expect(text).toContain("packet overlap 1/2 (0.5)");
+});
+
+test("Pi can join two independently bounded IDs, including a namespaced family fallback", () => {
+  const f = ledgerFixture();
+  const model = "p".repeat(128) + "/vendor/team/" + "m".repeat(116);
+  const pi = (id: string) => record(1, id, [], r => {
+    r.reviewer.id = "pi";
+    r.reviewer.modelFamily = id;
+  });
+  f.write(project, pi(model), pi(model + "x"), pi("m".repeat(129)));
+  expect(f.json("--all").usage).toEqual([
+    { mode: "run", host: "pi", family: model, model, records: 1 },
+    { mode: "run", host: "pi", family: "<withheld>", model: "<withheld>", records: 2 },
+  ]);
+});
+
 test("labels are screened, unknown implementers are grouped, and private values never reach either format", () => {
   const f = ledgerFixture();
-  const unsafe = ["sk-" + "x".repeat(30), "/private/data", "bad\nmodel", "../name", "C:/private", "model/.env", unit];
+  const unsafe = ["sk-" + "x".repeat(30), "/private/data", "bad\nmodel", "../name", "C:/private", "model/.env", unit,
+    "fixture/../private", "fixture//model", "fixture/team/.env", "fixture/team/sk-" + "x".repeat(30), "fixture/" + unit];
   f.write(project, record(1, "provider/version-2", [], r => r.reviewer.implementer = "private-worker"),
     ...unsafe.map(value => record(1, value, [], r => {
       r.reviewer.id = value;
       r.reviewer.modelFamily = value;
+      r.packet.excluded = [{ path: "fixture/" + unit }];
     })));
   const report = f.json("--all");
   const text = f.run("--all").stdout;

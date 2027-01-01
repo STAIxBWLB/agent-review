@@ -98,6 +98,21 @@ test("AC1: the mixed sample counts seven attempts, four started, two completed, 
     expect(kimi.failureCauses).toEqual({ timeout: 1 });
     const codex = hosts.find(h => h.host === "codex")!;
     expect(codex.afterRecord).toEqual({ "cleanup-failure": 1 });
+    // AC2: the overall cause maps equal the sums of the per-host maps, and their
+    // totals equal failed and afterRecordErrors (every such result has a cause here).
+    type CauseRow = { failureCauses: Record<string, number>; afterRecord: Record<string, number> };
+    const overall = report as unknown as { failureCauses: Record<string, number>; afterRecord: Record<string, number> };
+    const sum = (pick: (h: CauseRow) => Record<string, number>) => {
+      const out: Record<string, number> = {};
+      for (const h of hosts as CauseRow[]) for (const [k, n] of Object.entries(pick(h))) out[k] = (out[k] ?? 0) + n;
+      return out;
+    };
+    expect(overall.failureCauses).toEqual(sum(h => h.failureCauses));
+    expect(overall.afterRecord).toEqual(sum(h => h.afterRecord));
+    expect(Object.values(overall.failureCauses).reduce((a, b) => a + b, 0)).toBe((report.counts as Record<string, number>).failed!);
+    expect(Object.values(overall.afterRecord).reduce((a, b) => a + b, 0)).toBe((report.counts as Record<string, number>).afterRecordErrors!);
+    expect(overall.failureCauses).toEqual({ timeout: 1 });
+    expect(overall.afterRecord).toEqual({ "cleanup-failure": 1 });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -187,7 +202,9 @@ test("AC4: invalid directories are refused, never created", () => {
     const file = join(dir, "a-file");
     writeFileSync(file, "", { mode: 0o600 });
     expect(() => attemptsCommand(dir, [file])).toThrowError("not a directory");
-    expect(() => attemptsCommand(dir, [join(dir, "missing")])).toThrowError("not a directory");
+    // AC1: a missing DIR says it does not exist, names no path; a file keeps the present message.
+    expect(() => attemptsCommand(dir, [join(dir, "missing")])).toThrowError("does not exist");
+    expect(() => attemptsCommand(dir, [join(dir, "missing")])).not.toThrowError(dir);
     expect(() => attemptsCommand(dir, [])).toThrowError("Use arev attempts DIR");
     const link = join(dir, "link");
     symlinkSync(dir, link);
@@ -318,6 +335,151 @@ test("advisory 2: timing and cause sums never exceed what countAttempts counted"
     }
     expect(hosts.find(h => h.host === "codex")!.timing).toEqual({ n: 0, p50Ms: null, p95Ms: null });
     expect(hosts.find(h => h.host === "kimi")!.failureCauses).toEqual({ timeout: 1 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("AC3: percentages print 100% and 0% only for exact values, overall and per host", () => {
+  // 199 of 200 completed (host codex) plus 1 of 300 (host kimi): no rounding to 100% or 0%.
+  const dir = sampleDir();
+  try {
+    const attempt = (n: number) => n.toString(16).padStart(32, "0");
+    for (let i = 0; i < 200; i++) {
+      start(dir, attempt(i)); launch(dir, attempt(i));
+      if (i < 199) result(dir, attempt(i), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+      else result(dir, attempt(i), { host: "codex", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    }
+    for (let i = 0; i < 300; i++) {
+      start(dir, attempt(1000 + i)); launch(dir, attempt(1000 + i));
+      if (i === 0) result(dir, attempt(1000 + i), { host: "kimi", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+      else result(dir, attempt(1000 + i), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    }
+    const { code, stdout } = capture(() => attemptsCommand(dir, [dir]));
+    expect(code).toBe(0);
+    expect(stdout).not.toContain("completion: 100%");
+    expect(stdout).not.toContain("completion: 0%");
+    expect(stdout).toContain("completion: 40.0%");
+    expect(stdout).toContain("host codex: started 200, completed 199, failed 1, unknown 0, completion 99.5%");
+    expect(stdout).toContain("host kimi: started 300, completed 1, failed 299, unknown 0, completion 0.3%");
+    // Exact values still print 100% and 0%: the JSON rate is the raw number.
+    const { report } = jsonReport(dir);
+    expect(report.completionRate).toBe(200 / 500);
+    const hosts = report.hosts as { host: string; completionRate: number }[];
+    expect(hosts.find(h => h.host === "codex")!.completionRate).toBe(199 / 200);
+    expect(hosts.find(h => h.host === "kimi")!.completionRate).toBe(1 / 300);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  // 2 of 2 and 0 of 2 print 100% and 0%.
+  const dir2 = sampleDir();
+  try {
+    start(dir2, id("a")); launch(dir2, id("a"));
+    result(dir2, id("a"), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+    start(dir2, id("b")); launch(dir2, id("b"));
+    result(dir2, id("b"), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+    start(dir2, id("c")); launch(dir2, id("c"));
+    result(dir2, id("c"), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    start(dir2, id("d")); launch(dir2, id("d"));
+    result(dir2, id("d"), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    const { code, stdout } = capture(() => attemptsCommand(dir2, [dir2]));
+    expect(code).toBe(0);
+    expect(stdout).toContain("host codex: started 2, completed 2, failed 0, unknown 0, completion 100%");
+    expect(stdout).toContain("host kimi: started 2, completed 0, failed 2, unknown 0, completion 0%");
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+  // Near values that a bare toFixed(1) would round into 100.0% and 0.0% stay held:
+  // 1999 of 2000 prints 99.9%, 1 of 3000 prints 0.1%, overall and per host.
+  const dir3 = sampleDir();
+  try {
+    const attempt = (n: number) => n.toString(16).padStart(32, "0");
+    for (let i = 0; i < 2000; i++) {
+      start(dir3, attempt(i)); launch(dir3, attempt(i));
+      if (i < 1999) result(dir3, attempt(i), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+      else result(dir3, attempt(i), { host: "codex", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    }
+    for (let i = 0; i < 3000; i++) {
+      start(dir3, attempt(10000 + i)); launch(dir3, attempt(10000 + i));
+      if (i === 0) result(dir3, attempt(10000 + i), { host: "kimi", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+      else result(dir3, attempt(10000 + i), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    }
+    const { code, stdout } = capture(() => attemptsCommand(dir3, [dir3]));
+    expect(code).toBe(0);
+    expect(stdout).not.toContain("100.0%");
+    expect(stdout).not.toContain("completion 0.0%");
+    expect(stdout).toContain("completion: 40.0%");
+    expect(stdout).toContain("host codex: started 2000, completed 1999, failed 1, unknown 0, completion 99.9%");
+    expect(stdout).toContain("host kimi: started 3000, completed 1, failed 2999, unknown 0, completion 0.1%");
+  } finally { rmSync(dir3, { recursive: true, force: true }); }
+});
+
+test("AC4: legacy spawn-failure result without launched is counted by countAttempts, not started", () => {
+  const dir = sampleDir();
+  try {
+    // Legacy (pre-#249) results with no launch and no `launched` flag: a spawn failure
+    // (launchFailed either way) and a recorded review (started only via the fallback).
+    start(dir, id("a"));
+    result(dir, id("a"), { host: "unknown", outcome: "spawn-failure", recorded: false, elapsedMs: 3 });
+    start(dir, id("b"));
+    result(dir, id("b"), { host: "kimi", outcome: "recorded", recorded: true, elapsedMs: 42 });
+    const { report } = jsonReport(dir);
+    expect(report.counts).toMatchObject({ attempts: 2, started: 1, completed: 1, launchFailed: 1, failed: 0 });
+    // The same input through countAttempts gives the same counts. Removing the
+    // no-`launched` fallback makes the recorded one incomplete, not started.
+    const legacy: DiagnosticObservation[] = [
+      { v: 1, attempt: id("a"), stage: "start", at },
+      { v: 1, attempt: id("a"), stage: "result", host: "unknown", outcome: "spawn-failure", recorded: false, elapsedMs: 3 },
+      { v: 1, attempt: id("b"), stage: "start", at },
+      { v: 1, attempt: id("b"), stage: "result", host: "kimi", outcome: "recorded", recorded: true, elapsedMs: 42 },
+    ];
+    expect(countAttempts(legacy)).toEqual(report.counts as never);
+    expect(countAttempts(legacy).started).toBe(1);
+    expect(countAttempts(legacy).incomplete).toBe(0);
+    // The per-host counts sum to the overall ones for this legacy input too.
+    const hosts = report.hosts as { host: string; counts: Record<string, number> }[];
+    for (const key of ["attempts", "started", "completed", "failed", "unknown", "preflight", "launchFailed", "incomplete", "afterRecordErrors"]) {
+      expect(hosts.reduce((sum, h) => sum + (h.counts[key] ?? 0), 0)).toBe((report.counts as Record<string, number>)[key]!);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("AC2: two hosts with the same failure and post-record cause sum into the overall maps and lines", () => {
+  const dir = sampleDir();
+  try {
+    // Both hosts fail with timeout and record with the same cleanup-failure.
+    start(dir, id("a")); launch(dir, id("a"));
+    result(dir, id("a"), { host: "codex", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    start(dir, id("b")); launch(dir, id("b"));
+    result(dir, id("b"), { host: "codex", outcome: "recorded", recorded: true, afterRecord: "cleanup-failure", launched: true, elapsedMs: 1 });
+    start(dir, id("c")); launch(dir, id("c"));
+    result(dir, id("c"), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    start(dir, id("d")); launch(dir, id("d"));
+    result(dir, id("d"), { host: "kimi", outcome: "recorded", recorded: true, afterRecord: "cleanup-failure", launched: true, elapsedMs: 1 });
+    const { report } = jsonReport(dir);
+    const overall = report as unknown as { failureCauses: Record<string, number>; afterRecord: Record<string, number> };
+    expect(overall.failureCauses).toEqual({ timeout: 2 });
+    expect(overall.afterRecord).toEqual({ "cleanup-failure": 2 });
+    const { code, stdout } = capture(() => attemptsCommand(dir, [dir]));
+    expect(code).toBe(0);
+    const lines = stdout.split("\n");
+    const causes = lines.indexOf("failure causes: timeout=2");
+    const post = lines.indexOf("post-record: cleanup-failure=2");
+    expect(causes).toBeGreaterThan(-1);
+    expect(post).toBeGreaterThan(causes);
+    expect(lines.slice(0, causes).some(line => line.startsWith("host "))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("AC1: the CLI refuses a missing DIR with exit 1, empty stdout and a path-free stderr", () => {
+  const dir = mkdtempSync(join(tmpdir(), "arev-attempts-cli-"));
+  try {
+    const missing = join(dir, "missing");
+    const result = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "../bin/arev.js"), "attempts", missing],
+      { cwd: dir, env: { ...process.env, AGENTHUB_HOME: join(dir, "agenthub") } },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    const stderr = result.stderr.toString();
+    expect(stderr).toContain("does not exist");
+    expect(stderr).toContain("pass an existing diagnostic directory");
+    expect(stderr).not.toContain(missing);
+    expect(stderr).not.toContain(dir);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

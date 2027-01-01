@@ -72,8 +72,9 @@ function reviewerLabels({ reviewer, packet, coverage, findings }: ReviewRecordV1
     // can also be the recorded family when arev run could not recognize one.
     if (value.length > 128 && !(reviewer.started === "run" && reviewer.id === "pi" &&
         value === reviewer.model && /^.{1,128}\/.{1,128}$/.test(value))) return "<withheld>";
-    // Require a name in every segment and withhold the report's own paths even when they look like IDs.
-    if (!/^[a-z0-9][a-z0-9._:@-]*(?:\/[a-z0-9][a-z0-9._:@-]*)*$/i.test(value) || value.includes(":/") ||
+    // Keep run's ID alphabet, including namespaces such as @cf. Empty or dot-prefixed segments and :/
+    // look like paths or URLs, so withhold them along with the report's own source names.
+    if (!/^[a-z0-9][a-z0-9._:@-]*(?:\/[a-z0-9_:@-][a-z0-9._:@-]*)*$/i.test(value) || value.includes(":/") ||
         coverage.reviewed.includes(value) || [packet.units, packet.excluded, coverage.skipped, findings]
           .some(list => list?.some(item => item.path === value))) return "<withheld>";
     return shownPath(value);

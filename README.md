@@ -929,6 +929,9 @@ the record times in that window. The report separates three counts.
   and recorded model. An alias and a versioned label stay separate. Missing
   labels appear as `<absent>` (JSON null), distinct from `unknown` and unsafe
   labels grouped as `<withheld>`. Current model settings have no effect.
+  Namespaces such as `workers-ai/@cf/openai` stay visible. Even when
+  `arev run` accepts an ID, the report withholds it if it contains `:/`
+  or an empty or dot-prefixed segment, since these can resemble paths or URLs.
 - **Outcomes** use the first eligible code review of each numbered PR in
   each project, in ledger order. The call must succeed, cover a packet unit
   and have no incomplete flag. An earlier `manual`, `self` or pre-window

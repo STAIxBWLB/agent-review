@@ -134,18 +134,20 @@ test("overlap counts packet groups across all eligible runs, with distinct known
   expect(text).toContain("0/0 (n/a)");
 });
 
-test("Pi's namespaced models keep separate usage and first reviews and share one packet", () => {
+test.each([
+  ["anthropic", "fixture/anthropic/claude-sonnet-4", "fixture/anthropic/claude-opus-4"],
+  ["openai", "cloudflare-ai-gateway/workers-ai/@cf/openai/gpt-oss-120b", "cloudflare-ai-gateway/workers-ai/@cf/openai/gpt-oss-20b"],
+] as const)("Pi's namespaced %s models keep separate usage and first reviews and share one packet", (family, a, b) => {
   const f = ledgerFixture();
-  const a = "fixture/anthropic/claude-sonnet-4", b = "fixture/anthropic/claude-opus-4";
   const pi = (r: ReviewRecordV1) => {
     r.reviewer.id = "pi";
-    r.reviewer.modelFamily = "anthropic";
+    r.reviewer.modelFamily = family;
   };
   f.write(project, record(1, a, [bug], pi), record(1, b, [], pi), record(2, b, [], pi));
   const report = f.json("--all");
   expect(report.usage).toEqual([
-    { mode: "run", host: "pi", family: "anthropic", model: a, records: 1 },
-    { mode: "run", host: "pi", family: "anthropic", model: b, records: 2 },
+    { mode: "run", host: "pi", family, model: a, records: 1 },
+    { mode: "run", host: "pi", family, model: b, records: 2 },
   ]);
   expect(report.outcomes).toMatchObject([
     { model: a, firstReviews: 1, changesRequested: { rate: 1 } },
@@ -174,15 +176,29 @@ test("Pi can join two independently bounded IDs, including a namespaced family f
   ]);
 });
 
+test.each([
+  ["a/_b", true], ["a/-b", true], ["a/@b", true], ["a/:b", true], ["a/@/b", true],
+  ["@a/b", false], ["a//b", false], ["a/", false], ["a/./b", false], ["a/../b", false],
+  ["a/.env", false], ["a:/b", false], ["https://x/y", false],
+] as const)("Pi label %s is visible: %s", (model, visible) => {
+  const f = ledgerFixture();
+  f.write(project, record(1, model, [], r => r.reviewer.id = "pi"));
+  const { usage, outcomes } = f.json("--all");
+  const expected = visible ? model : "<withheld>";
+  expect(usage[0].model).toBe(expected);
+  expect(outcomes[0].model).toBe(expected);
+});
+
 test("labels are screened, unknown implementers are grouped, and private values never reach either format", () => {
   const f = ledgerFixture();
   const unsafe = ["sk-" + "x".repeat(30), "/private/data", "bad\nmodel", "../name", "C:/private", "model/.env", unit,
-    "fixture/../private", "fixture//model", "fixture/team/.env", "fixture/team/sk-" + "x".repeat(30), "fixture/" + unit];
+    "fixture/../private", "fixture//model", "fixture/team/.env", "fixture/team/sk-" + "x".repeat(30), "fixture/" + unit,
+    "fixture/@cf/../private", "fixture/@cf//model", "fixture/@cf/.env", "fixture/@cf/" + unit];
   f.write(project, record(1, "provider/version-2", [], r => r.reviewer.implementer = "private-worker"),
     ...unsafe.map(value => record(1, value, [], r => {
       r.reviewer.id = value;
       r.reviewer.modelFamily = value;
-      r.packet.excluded = [{ path: "fixture/" + unit }];
+      r.packet.excluded = [{ path: "fixture/" + unit }, { path: "fixture/@cf/" + unit }];
     })));
   const report = f.json("--all");
   const text = f.run("--all").stdout;

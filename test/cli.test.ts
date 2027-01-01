@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { version } from "../package.json";
@@ -110,6 +110,27 @@ test("attempts through the real CLI: bad usage and a non-private directory refus
   try {
     expect(runIn(dir, "attempts").code).toBe(2);
     expect(runIn(dir, "attempts").stderr).toContain("Use arev attempts DIR");
+    // A flag or an empty string is never taken as the directory.
+    expect(runIn(dir, "attempts", "--json").code).toBe(2);
+    expect(runIn(dir, "attempts", "--json").stderr).toContain("Use arev attempts DIR");
+    expect(runIn(dir, "attempts", "").code).toBe(2);
+    expect(runIn(dir, "attempts", "").stderr).toContain("Use arev attempts DIR");
+    // A path below a regular file refuses without naming the path.
+    const file = join(dir, "a-file");
+    writeFileSync(file, "", { mode: 0o600 });
+    const belowFile = runIn(dir, "attempts", join(file, "child"));
+    expect(belowFile.code).toBe(1);
+    expect(belowFile.stderr).toContain("not a directory");
+    expect(belowFile.stderr).not.toContain(file);
+    // A parent that cannot be searched refuses with its own true message, path-free.
+    const parent = join(dir, "parent");
+    mkdirSync(parent);
+    chmodSync(parent, 0o000);
+    const inaccessible = runIn(dir, "attempts", join(parent, "diag"));
+    expect(inaccessible.code).toBe(1);
+    expect(inaccessible.stderr).toContain("cannot be inspected");
+    expect(inaccessible.stderr).not.toContain(parent);
+    chmodSync(parent, 0o700);
     chmodSync(dir, 0o755);
     const refused = runIn(dir, "attempts", dir);
     expect(refused.code).toBe(1);

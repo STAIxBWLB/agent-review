@@ -197,11 +197,21 @@ function render(report: Report): string {
 }
 
 export function attemptsCommand(cwd: string, args: readonly string[]): number {
-  if (args.length === 0 || args.length > 2 || (args.length === 2 && args[1] !== "--json")) {
+  if (args.length === 0 || args.length > 2 || (args.length === 2 && args[1] !== "--json")
+    || args[0] === "" || args[0]!.startsWith("-")) {
     throw new PacketUsageError("Use arev attempts DIR [--json].");
   }
   const directory = resolve(cwd, args[0]!);
-  const stat = lstatSync(directory, { throwIfNoEntry: false });
+  let stat;
+  try { stat = lstatSync(directory, { throwIfNoEntry: false }); }
+  catch (error) {
+    // The OS error names the absolute path; a path below a regular file is the same
+    // "not a directory" case, a permission failure is its own true message.
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") {
+      throw new Refusal("The attempts path is not a directory", "pass a real diagnostic directory, not a symbolic link or a file, to arev attempts");
+    }
+    throw new Refusal("The attempts path cannot be inspected", "check the permissions of its parent directories and pass a diagnostic directory you can inspect to arev attempts");
+  }
   if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Refusal("The attempts path is not a directory", "pass a real diagnostic directory, not a symbolic link or a file, to arev attempts");
   }

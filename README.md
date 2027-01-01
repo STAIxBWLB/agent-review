@@ -1009,10 +1009,11 @@ files. Packets and ledger records are never attempts: a packet can be built
 without a launch, and one packet can be run many times.
 
 `arev attempts DIR [--json]` reads such a directory read-only and reports the
-same counts, by host, with known failure causes, post-record errors and the
-elapsed time of completed attempts (nearest-rank p50 and p95, total invocation
-time including setup and cleanup). `DIR` must be a directory you own with mode
-0700; a symlink, file or shared directory is refused. The host comes only from
+same counts, overall and by host, with known failure causes and post-record
+errors overall and by host, and the elapsed time of completed attempts
+(nearest-rank p50 and p95, total invocation time including setup and cleanup).
+`DIR` must be a directory you own with mode 0700; a missing directory, symlink,
+file or shared directory is refused. The host comes only from
 a recorded result, so an attempt with no result stays in the `unknown` group.
 Malformed or unreadable observations are counted as `partial` and the command
 exits nonzero. The window is whatever you pointed at: `arev attempts` cannot

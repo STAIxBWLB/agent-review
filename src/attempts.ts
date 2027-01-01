@@ -108,6 +108,8 @@ interface Report {
   counts: AttemptCounts;
   completionRate: number | null;
   partial: number;
+  failureCauses: Record<string, number>;
+  afterRecord: Record<string, number>;
   hosts: HostReport[];
   timing: { n: number; p50Ms: number | null; p95Ms: number | null };
 }
@@ -163,13 +165,30 @@ function buildReport(observations: readonly DiagnosticObservation[], partial: nu
     };
   });
   const counts = countAttempts(observations);
+  // The overall cause maps are the sums of the per-host ones, over the same attempts.
+  const sumCauses = (pick: (h: HostReport) => Record<string, number>) => {
+    const out: Record<string, number> = {};
+    for (const host of hostReports) for (const [cause, n] of Object.entries(pick(host))) out[cause] = (out[cause] ?? 0) + n;
+    return out;
+  };
   return {
     counts,
     completionRate: counts.started === 0 ? null : counts.completed / counts.started,
     partial,
+    failureCauses: sumCauses(h => h.failureCauses),
+    afterRecord: sumCauses(h => h.afterRecord),
     hosts: hostReports,
     timing: timingOf(durations),
   };
+}
+
+// Print a rate as a percentage without rounding a near value into 100% or 0%:
+// exact values print whole, others keep one decimal. JSON keeps the raw number.
+function percent(rate: number | null): string {
+  if (rate === null) return "n/a";
+  if (rate === 1) return "100%";
+  if (rate === 0) return "0%";
+  return `${(rate * 100).toFixed(1)}%`;
 }
 
 function render(report: Report): string {
@@ -177,13 +196,19 @@ function render(report: Report): string {
   const { counts } = report;
   lines.push(`attempts: ${counts.attempts}`);
   lines.push(`started: ${counts.started}  completed: ${counts.completed}  failed: ${counts.failed}  unknown: ${counts.unknown}`);
-  lines.push(`completion: ${report.completionRate === null ? "n/a" : `${Math.round(report.completionRate * 100)}%`}`);
+  lines.push(`completion: ${percent(report.completionRate)}`);
   lines.push(`preflight: ${counts.preflight}  launchFailed: ${counts.launchFailed}  incomplete: ${counts.incomplete}  missingStart: ${counts.missingStart}  duplicates: ${counts.duplicates}`);
   lines.push(`afterRecordErrors: ${counts.afterRecordErrors}`);
   lines.push(`timing (total invocation time, completed only): n=${report.timing.n} p50=${report.timing.p50Ms ?? "n/a"} p95=${report.timing.p95Ms ?? "n/a"} ms`);
+  if (Object.keys(report.failureCauses).length > 0) {
+    lines.push(`failure causes: ${Object.entries(report.failureCauses).map(([cause, n]) => `${cause}=${n}`).join(", ")}`);
+  }
+  if (Object.keys(report.afterRecord).length > 0) {
+    lines.push(`post-record: ${Object.entries(report.afterRecord).map(([cause, n]) => `${cause}=${n}`).join(", ")}`);
+  }
   if (report.partial > 0) lines.push(`partial: ${report.partial} unreadable or malformed observation(s)`);
   for (const host of report.hosts) {
-    lines.push(`host ${host.host}: started ${host.counts.started}, completed ${host.counts.completed}, failed ${host.counts.failed}, unknown ${host.counts.unknown}, completion ${host.completionRate === null ? "n/a" : `${Math.round(host.completionRate * 100)}%`}`);
+    lines.push(`host ${host.host}: started ${host.counts.started}, completed ${host.counts.completed}, failed ${host.counts.failed}, unknown ${host.counts.unknown}, completion ${percent(host.completionRate)}`);
     lines.push(`  preflight: ${host.counts.preflight}  launchFailed: ${host.counts.launchFailed}  incomplete: ${host.counts.incomplete}  missingStart: ${host.counts.missingStart}  duplicates: ${host.counts.duplicates}  afterRecordErrors: ${host.counts.afterRecordErrors}`);
     lines.push(`  timing (total invocation time, completed only): n=${host.timing.n} p50=${host.timing.p50Ms ?? "n/a"} p95=${host.timing.p95Ms ?? "n/a"} ms`);
     if (Object.keys(host.failureCauses).length > 0) {
@@ -212,7 +237,10 @@ export function attemptsCommand(cwd: string, args: readonly string[]): number {
     }
     throw new Refusal("The attempts path cannot be inspected", "check the permissions of its parent directories and pass a diagnostic directory you can inspect to arev attempts");
   }
-  if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) {
+  if (stat === undefined) {
+    throw new Refusal("The attempts directory does not exist", "pass an existing diagnostic directory to arev attempts");
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Refusal("The attempts path is not a directory", "pass a real diagnostic directory, not a symbolic link or a file, to arev attempts");
   }
   if ((stat.mode & 0o077) !== 0 || (typeof process.getuid === "function" && stat.uid !== process.getuid())) {

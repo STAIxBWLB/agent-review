@@ -317,14 +317,14 @@ function stateOf(checkout: string, marker: RetainedMarker): RetainedCheckout["st
   try {
     // Do not let a missing .git lead Git up to another repository, or a redirected link select a different worktree.
     const file = join(checkout, ".git");
-    const link = readControlFile(file);
-    if (!link?.startsWith("gitdir: ")) return "changed";
-    const admin = resolve(checkout, link.slice("gitdir: ".length));
+    const admin = linkedAdmin(checkout);
     const worktrees = join(marker.gitDir, "worktrees");
-    if (dirname(admin) !== worktrees || !plainGitDirectory(marker.gitDir) || !ownedDirectory(worktrees)
+    if (!admin || dirname(admin) !== worktrees || !plainGitDirectory(marker.gitDir) || !ownedDirectory(worktrees)
       || !ownedDirectory(admin)) return "changed";
-    if (!names(registeredGitFile(admin)?.pointer, admin, file)
+    const pointer = registeredGitFile(admin)?.pointer;
+    if (!pointer || !names(pointer, admin, file)
       || !names(readControlFile(join(admin, "commondir")), admin, marker.gitDir)) return "changed";
+    if (!isAbsolute(pointer)) confirmListing(marker.gitDir, checkout, admin);
 
     const filters = workspaceFilterOptions(checkout);
     const actual = reviewGit(checkout, ["rev-parse", "--verify", "HEAD"]);
@@ -437,6 +437,11 @@ function registration(gitDir: string, checkout: string, initializing = false): s
       match = admin;
     }
   }
+  confirmListing(gitDir, checkout, match);
+  return match;
+}
+
+function confirmListing(gitDir: string, checkout: string, match: string | undefined): void {
   const worktreePaths = listedWorktrees(gitDir);
   // Older Git prints the literal relative pointer and refuses removal. Do not
   // rewrite the pointer, or mistake that disagreement for a missing registration.
@@ -445,7 +450,6 @@ function registration(gitDir: string, checkout: string, initializing = false): s
   }
   const count = worktreePaths.filter(path => path === checkout).length;
   if (count !== (match ? 1 : 0)) keep("Git could not confirm the worktree registration");
-  return match;
 }
 
 interface RunnerLeftovers {
@@ -508,12 +512,20 @@ function runnerLeftovers(cwd: string, parent: string, allowChanged: boolean, ori
   return found;
 }
 
+// Resolving alone would accept spellings Git did not write, such as doubled or trailing separators.
+function linkedAdmin(checkout: string): string | undefined {
+  const link = readControlFile(join(checkout, ".git"));
+  if (!link?.startsWith("gitdir: ")) return;
+  const pointer = link.slice("gitdir: ".length);
+  const admin = resolve(checkout, pointer);
+  return names(pointer, checkout, admin) ? admin : undefined;
+}
+
 function checkLink(checkout: string, admin: string | undefined): void {
   if (!ownedDirectory(checkout)) keep("checkout is a symlink or not an owned directory");
   const file = join(checkout, ".git");
   if (!present(file)) keep("missing .git link", "inspect the checkout and repair its link from the reviewed repository");
-  const link = readControlFile(file);
-  if (!admin || (link !== "gitdir: " + admin && link !== "gitdir: " + relative(checkout, admin))) {
+  if (!admin || linkedAdmin(checkout) !== admin) {
     keep("invalid .git link or missing registration");
   }
 }

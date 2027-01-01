@@ -1075,6 +1075,48 @@ const nextSteps = (stderr: string) => [...stderr.matchAll(/^  → (.*)$/gm)].map
 const changedStep = (admin: string, parent: string) =>
   `inspect ${named(admin)} and ${named(parent)}. ${named(join(admin, "gitdir"))} changed, so this run cannot tell where the worktree is`;
 
+test("#368 a reviewer moving the checkout leaves only an inspection step for the old location", () => {
+  const f = actingRun('spawnSync("mv", [checkout, checkout + "-moved"]);');
+  expect(f.result.status, f.result.stderr).toBe(1);
+  expect(causeOf(f.result.stderr)).toBe("changed-checkout");
+  expect(f.records).toBe(0);
+  expect(existsSync(join(f.parent, "checkout-moved", ".git"))).toBe(true);
+  const steps = nextSteps(f.result.stderr);
+  expect(steps).toHaveLength(1);
+  expect(steps[0]).toContain(`inspect ${named(f.parent)}`);
+  expect(steps[0]).toContain("git worktree list");
+  expect(steps[0]).not.toMatch(/remove|delete|--changed/);
+});
+
+test("#368 an unreadable pointer before launch leaves only an inspection step", () => {
+  const f = reviewer("json");
+  const git = JSON.stringify(readlinkSync(join(f.bin, "git")));
+  const admin = join(realpathSync(f.dir), ".git", "worktrees", "checkout");
+  wrapCheckoutGit(f, `case "$*" in *"worktree add"*)
+    ${git} "$@" || exit $?
+    mv ${JSON.stringify(join(admin, "gitdir"))} ${JSON.stringify(join(admin, "saved"))}
+    exit $? ;;
+  esac`);
+  const result = f.cli("run", "--host", "codex", "--implementer", "qwen", "--out", f.out);
+  expect(result.status, result.stderr).toBe(1);
+  expect(f.starts()).toBe(0);
+  expect(result.stderr).toContain("this review is void");
+  const checkout = dirname(readFileSync(join(admin, "saved"), "utf8").trimEnd());
+  expect(existsSync(join(checkout, ".git"))).toBe(true);
+  const steps = nextSteps(result.stderr);
+  expect(steps).toHaveLength(1);
+  expect(steps[0]).toContain(`inspect ${named(dirname(checkout))}`);
+  expect(steps[0]).toContain("git worktree list");
+  expect(steps[0]).not.toMatch(/remove|delete|--changed/);
+});
+
+test("#368 a confirmed changed checkout keeps the exact discard instructions", () => {
+  const f = actingRun('appendFileSync(checkout + "/file.txt", "edit");');
+  expect(nextSteps(f.result.stderr)).toEqual([
+    "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path",
+  ]);
+});
+
 // $moved is where the worktree went. The run cannot know that, and Git does not list a worktree without a valid pointer,
 // so the next step names what to inspect, prints no path taken from the pointer and offers nothing for removal.
 const moveWorktree = '"$git" worktree move "$checkout" "$moved" || exit 9';
@@ -2398,6 +2440,40 @@ test.each([
   expect(f.list()[0]?.state).toBe("changed");
   remove(f, 1, f.checkout);
   expect(existsSync(f.checkout)).toBe(true);
+});
+
+test.each(["doubled", "trailing"])("#368 list and removal reject a %s slash in the checkout's own .git link", slash => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
+  expect(f.list()[0]?.state).toBe("unchanged");
+  const spelling = slash === "trailing" ? admin + "/" : dirname(admin) + "//" + basename(admin);
+  writeFileSync(join(f.checkout, ".git"), "gitdir: " + spelling + "\n");
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toContain("invalid .git link");
+  expect(f.list()[0]?.state).toBe("changed");
+  expect(existsSync(admin)).toBe(true);
+});
+
+test.each(["literal", "failed", "resolved"])("#368 a relative registration with a %s Git listing", mode => {
+  const f = retainedRun();
+  rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
+  writeFileSync(join(admin, "gitdir"), relative(admin, join(f.checkout, ".git")) + "\n");
+  writeFileSync(join(f.checkout, ".git"), "gitdir: " + relative(f.checkout, admin) + "\n");
+  // Git before 2.48 lists the literal relative path. Stub both behaviours independently of the installed Git.
+  const listed = mode === "literal" ? relative(admin, f.checkout) : f.checkout;
+  wrapCheckoutGit(f, `case "$*" in *"worktree list --porcelain -z"*)
+    printf 'worktree %s\\0\\0' ${JSON.stringify(listed)}
+    exit ${mode === "failed" ? 1 : 0} ;;
+  esac`);
+  if (mode === "resolved") {
+    expect(f.list()[0]?.state).toBe("unchanged");
+    return;
+  }
+  const reason = remove(f, 1, "--changed", f.checkout)[0]?.reason;
+  expect(reason).toContain(mode === "literal" ? "worktree.useRelativePaths" : "could not confirm");
+  expect(f.list()[0]?.state).toBe("changed");
+  expect(existsSync(admin)).toBe(true);
 });
 
 test("#300 new or ignored files after enumeration block an otherwise clean bulk removal", () => {

@@ -536,13 +536,20 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     using lock = lockParent(path, original);
     const directory = dirname(path);
     const file = join(path, RETAINED_MARKER);
-    const checkParent = (previous?: RunnerLeftovers) => {
+    const checkIdentity = () => {
       const current = parentIdentity(path);
       if (current.device !== original.device || current.inode !== original.inode) keep("parent was replaced");
-      return runnerLeftovers(cwd, path, allowChanged, previous);
     };
     if (retainedDirectory(cwd, "list") !== directory) keep("retained directory changed");
-    const leftovers = checkParent();
+    checkIdentity();
+    // Capture runner identities before any Git call. For an existing checkout,
+    // let a registration or link failure take precedence over the runner refusal.
+    let leftovers: RunnerLeftovers | Refusal;
+    try { leftovers = runnerLeftovers(cwd, path, allowChanged); }
+    catch (error) {
+      if (!(error instanceof Refusal) || !present(checkout)) throw error;
+      leftovers = error;
+    }
     accessSync(directory, constants.W_OK | constants.X_OK);
     accessSync(path, constants.W_OK | constants.X_OK);
     const hadMarker = present(file);
@@ -559,10 +566,23 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     if (initial && !initial.isDirectory()) keep("checkout is a symlink or not a directory");
     if (!exists && entry.state === "unchanged") keep("checkout disappeared", "inspect its registration and retry");
     if (cwd === path || cwd.startsWith(path + sep)) keep("inside the retained parent", "run removal from the reviewed repository outside this parent");
-    // A listing failure also reads as "changed". Report the registration refusal first because --changed cannot override it.
     const admin = registration(gitDir, checkout);
-    if (!allowChanged && (!marker || entry.state === "unknown" || entry.state === "changed" ||
-        (entry.state === "gone" && exists))) keep("checkout changed or unverified", "inspect it and name it with --changed PATH to discard changes");
+    const checkCheckout = () => {
+      if (present(checkout) !== exists) keep("checkout appeared or disappeared", "inspect it and retry");
+      if (initial) {
+        const current = lstatSync(checkout, { bigint: true });
+        if (current.dev !== initial.dev || current.ino !== initial.ino) keep("checkout was replaced", "inspect it and retry");
+        checkLink(checkout, admin);
+      }
+    };
+    const needsConsent = !allowChanged && (!marker || entry.state === "unknown" || entry.state === "changed" ||
+      (entry.state === "gone" && exists));
+    if (leftovers instanceof Refusal || needsConsent) {
+      checkIdentity();
+      checkCheckout();
+      if (leftovers instanceof Refusal) throw leftovers;
+      keep("checkout changed or unverified", "inspect it and name it with --changed PATH to discard changes");
+    }
 
     // An explicitly named empty parent has no registration to remove. A missing
     // checkout with a surviving registration still requires verified evidence.
@@ -573,14 +593,13 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
       }
       keep("cannot verify the registration of a missing checkout without a verified marker");
     }
+    const checkParent = () => {
+      checkIdentity();
+      return runnerLeftovers(cwd, path, allowChanged, leftovers);
+    };
     const checkTarget = () => {
-      checkParent(leftovers);
-      if (present(checkout) !== exists) keep("checkout appeared or disappeared", "inspect it and retry");
-      if (initial) {
-        const current = lstatSync(checkout, { bigint: true });
-        if (current.dev !== initial.dev || current.ino !== initial.ino) keep("checkout was replaced", "inspect it and retry");
-        checkLink(checkout, admin);
-      }
+      checkParent();
+      checkCheckout();
     };
     checkTarget();
     if (admin) {
@@ -604,7 +623,7 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     if (registration(gitDir, checkout) || present(checkout) || (admin && present(admin))) {
       keep("cannot confirm removal of the checkout and its registration");
     }
-    const remaining = checkParent(leftovers);
+    const remaining = checkParent();
     checkMarker();
     for (const link of remaining.links.keys()) unlinkSync(link);
     // rmSync unlinks a symbolic link inside build and never follows it.

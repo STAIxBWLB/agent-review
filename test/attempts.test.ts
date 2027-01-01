@@ -383,6 +383,29 @@ test("AC3: percentages print 100% and 0% only for exact values, overall and per 
     expect(stdout).toContain("host codex: started 2, completed 2, failed 0, unknown 0, completion 100%");
     expect(stdout).toContain("host kimi: started 2, completed 0, failed 2, unknown 0, completion 0%");
   } finally { rmSync(dir2, { recursive: true, force: true }); }
+  // Near values that a bare toFixed(1) would round into 100.0% and 0.0% stay held:
+  // 1999 of 2000 prints 99.9%, 1 of 3000 prints 0.1%, overall and per host.
+  const dir3 = sampleDir();
+  try {
+    const attempt = (n: number) => n.toString(16).padStart(32, "0");
+    for (let i = 0; i < 2000; i++) {
+      start(dir3, attempt(i)); launch(dir3, attempt(i));
+      if (i < 1999) result(dir3, attempt(i), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+      else result(dir3, attempt(i), { host: "codex", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    }
+    for (let i = 0; i < 3000; i++) {
+      start(dir3, attempt(10000 + i)); launch(dir3, attempt(10000 + i));
+      if (i === 0) result(dir3, attempt(10000 + i), { host: "kimi", outcome: "recorded", recorded: true, launched: true, elapsedMs: 1 });
+      else result(dir3, attempt(10000 + i), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    }
+    const { code, stdout } = capture(() => attemptsCommand(dir3, [dir3]));
+    expect(code).toBe(0);
+    expect(stdout).not.toContain("100.0%");
+    expect(stdout).not.toContain("completion 0.0%");
+    expect(stdout).toContain("completion: 40.0%");
+    expect(stdout).toContain("host codex: started 2000, completed 1999, failed 1, unknown 0, completion 99.9%");
+    expect(stdout).toContain("host kimi: started 3000, completed 1, failed 2999, unknown 0, completion 0.1%");
+  } finally { rmSync(dir3, { recursive: true, force: true }); }
 });
 
 test("AC4: legacy spawn-failure result without launched is counted by countAttempts, not started", () => {
@@ -407,6 +430,11 @@ test("AC4: legacy spawn-failure result without launched is counted by countAttem
     expect(countAttempts(legacy)).toEqual(report.counts as never);
     expect(countAttempts(legacy).started).toBe(1);
     expect(countAttempts(legacy).incomplete).toBe(0);
+    // The per-host counts sum to the overall ones for this legacy input too.
+    const hosts = report.hosts as { host: string; counts: Record<string, number> }[];
+    for (const key of ["attempts", "started", "completed", "failed", "unknown", "preflight", "launchFailed", "incomplete", "afterRecordErrors"]) {
+      expect(hosts.reduce((sum, h) => sum + (h.counts[key] ?? 0), 0)).toBe((report.counts as Record<string, number>)[key]!);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -183,12 +183,13 @@ function buildReport(observations: readonly DiagnosticObservation[], partial: nu
 }
 
 // Print a rate as a percentage without rounding a near value into 100% or 0%:
-// exact values print whole, others keep one decimal. JSON keeps the raw number.
+// exact values print whole, others keep one decimal held within 99.9 and 0.1.
+// JSON keeps the raw number.
 function percent(rate: number | null): string {
   if (rate === null) return "n/a";
   if (rate === 1) return "100%";
   if (rate === 0) return "0%";
-  return `${(rate * 100).toFixed(1)}%`;
+  return `${Math.min(99.9, Math.max(0.1, rate * 100)).toFixed(1)}%`;
 }
 
 function render(report: Report): string {

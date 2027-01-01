@@ -58,6 +58,7 @@ can still remove an existing registration with `arev setup console --undo`.
 - `arev export`: Export a recorded review or stream ledger events
 - `arev run`: Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream
 - `arev attempts`: Count reviewer attempts from a --diagnostic directory by host, with failure causes and elapsed time
+- `arev reviewers`: Show usage and first-review outcomes by recorded model, plus shared packet counts
 - `arev checkouts`: List or remove retained reviewer checkouts
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
@@ -915,6 +916,43 @@ project storage cannot be read, the command reports the cause on stderr,
 prints `{"removals":[]}` in JSON mode and exits 1. A worktree moved within
 a skipped parent can trigger a warning on stderr. Only selected entries
 contribute to the removal results and exit status.
+
+### First-review outcomes by recorded model
+
+`arev reviewers (--all | --project ID) [--since YYYY-MM-DD] [--json]`
+reads local ledgers once each. Use the same project ID as for the JSONL
+export. The date starts at midnight UTC, inclusive. The observed range spans
+the record times in that window. The report separates three counts.
+
+- **Usage** counts every record in the window, including repeated hashes and
+  failed calls. Rows group by launch mode, reviewer host, canonical family
+  and recorded model. An alias and a versioned label stay separate. Missing
+  labels appear as `<absent>` (JSON null), distinct from `unknown` and unsafe
+  labels grouped as `<withheld>`. Current model settings have no effect.
+- **Outcomes** use the first eligible code review of each numbered PR in
+  each project, in ledger order. The call must succeed, cover a packet unit
+  and have no incomplete flag. An earlier `manual`, `self` or pre-window
+  first review rules out a later run. The exclusion counts show why records
+  did not qualify. For each host, family and model, the denominator for
+  change requests and PRs with a fix is the number of first reviews launched
+  by `run` in the window. The implementer mix uses recognized families or
+  `unknown` for those same PRs.
+- **Packet overlap** counts distinct (project, PR, packet) groups across
+  all eligible runs in the window, including repeats. The numerator counts
+  groups with at least two distinct known model labels. A shared packet
+  alone cannot establish equivalent launch conditions.
+
+Each originally open, introduced blocker counts once per ID on its PR.
+The report reads its effective disposition at the first head through the
+full ledger snapshot, including later settlements. It counts advisories
+on the first review separately. A fix records a workflow outcome and a
+false positive requires an explicit decision. These counts cannot measure
+accuracy or rank reviewers.
+
+Rates include the numerator and denominator. An empty denominator gives
+`n/a` (JSON null). A missing selection or an unreadable or malformed ledger
+sets `partial` and exits nonzero. The whole affected project is left out.
+The command prints no project list, paths, raw implementer IDs or report text.
 
 ### Counting run attempts
 

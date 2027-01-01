@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The alean hints in a review packet now accept the optional `skipped.nesting` count that alean 0.10.0 adds for files nested too deeply to read. The hints from the other files are kept and marked as incomplete, instead of the whole answer being refused (#361).
+- `arev run` now recognizes its reviewer worktree's Git registration by the directory itself, not by the path it holds. A registration that is damaged, or whose worktree another process moved, no longer counts as removed, so the run's private parent directory and a worktree moved inside it are kept. If the registration's `gitdir` file changed, or another process replaced the registration or the private parent directory, the next step only names the directories to inspect and the reason. Nothing in a replaced parent directory is removed or offered for removal, and a Kimi quota message in it sets no cooldown. When only the registration is left, the next step now warns that the worktree may have been moved (#362).
+- `arev checkouts list` no longer shows a checkout as `unchanged` when `arev checkouts remove` would refuse its registration, such as one whose path ends in `.git/` or is spelled `checkout//.git` (#362).
 
 ## 0.37.4
 

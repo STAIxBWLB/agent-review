@@ -438,6 +438,51 @@ test("AC4: legacy spawn-failure result without launched is counted by countAttem
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("AC2: two hosts with the same failure and post-record cause sum into the overall maps and lines", () => {
+  const dir = sampleDir();
+  try {
+    // Both hosts fail with timeout and record with the same cleanup-failure.
+    start(dir, id("a")); launch(dir, id("a"));
+    result(dir, id("a"), { host: "codex", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    start(dir, id("b")); launch(dir, id("b"));
+    result(dir, id("b"), { host: "codex", outcome: "recorded", recorded: true, afterRecord: "cleanup-failure", launched: true, elapsedMs: 1 });
+    start(dir, id("c")); launch(dir, id("c"));
+    result(dir, id("c"), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 1 });
+    start(dir, id("d")); launch(dir, id("d"));
+    result(dir, id("d"), { host: "kimi", outcome: "recorded", recorded: true, afterRecord: "cleanup-failure", launched: true, elapsedMs: 1 });
+    const { report } = jsonReport(dir);
+    const overall = report as unknown as { failureCauses: Record<string, number>; afterRecord: Record<string, number> };
+    expect(overall.failureCauses).toEqual({ timeout: 2 });
+    expect(overall.afterRecord).toEqual({ "cleanup-failure": 2 });
+    const { code, stdout } = capture(() => attemptsCommand(dir, [dir]));
+    expect(code).toBe(0);
+    const lines = stdout.split("\n");
+    const causes = lines.indexOf("failure causes: timeout=2");
+    const post = lines.indexOf("post-record: cleanup-failure=2");
+    expect(causes).toBeGreaterThan(-1);
+    expect(post).toBeGreaterThan(causes);
+    expect(lines.slice(0, causes).some(line => line.startsWith("host "))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("AC1: the CLI refuses a missing DIR with exit 1, empty stdout and a path-free stderr", () => {
+  const dir = mkdtempSync(join(tmpdir(), "arev-attempts-cli-"));
+  try {
+    const missing = join(dir, "missing");
+    const result = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "../bin/arev.js"), "attempts", missing],
+      { cwd: dir, env: { ...process.env, AGENTHUB_HOME: join(dir, "agenthub") } },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    const stderr = result.stderr.toString();
+    expect(stderr).toContain("does not exist");
+    expect(stderr).toContain("pass an existing diagnostic directory");
+    expect(stderr).not.toContain(missing);
+    expect(stderr).not.toContain(dir);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("advisory 3: text output shows per-host completion, timing and remaining counters", () => {
   const dir = sampleDir();
   try {

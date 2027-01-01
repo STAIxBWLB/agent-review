@@ -8,7 +8,7 @@ import { assertSafeStudyContent, deniedReportPath } from "./deny.ts";
 import { frame, safeCopyText } from "./frame.ts";
 import type { CopyInput } from "./copies.ts";
 import { appendEvent, eventShaped, githubRepository, lineShaped, readUpTo, Refusal, type LedgerEvent, secretShaped, withholdSecrets, shown, stringsIn, type DocumentSourceLabel, type PacketBlock, type RubricBinding } from "./ledger.ts";
-import { advisoryCapGuidance, previousRounds } from "./review-rounds.ts";
+import { advisoryCapGuidance, impactGuidance, previousRounds } from "./review-rounds.ts";
 import { parseReviewMd, type ReviewMdSettings } from "./review-md.ts";
 import { commitOid, globalIgnoreOptions, mergeBaseOid, repositoryRoot, reviewEnv, reviewGit, reviewSessionCwd } from "./review-git.ts";
 import { readAttributes, readRules, renderRules, rootInstructions, type RuleMissing, type RuleText } from "./rules.ts";
@@ -1039,8 +1039,7 @@ function buildPacketFromIndex(
     hardcodedTunable === "on"
       ? "Check each new or changed value that an operator could reasonably need to change for their workload, host or policy, such as a timeout, interval, retry, retention window, size cap, page size or threshold: it is read from the project's validated configuration with a documented default, or the change states why it stays constant. A safety floor, a contract, a test seam or a value with no operator effect may stay constant. Report a violation with term compliance and category hardcoded-tunable, at the severity your judgment and the project rules give it."
       : "REVIEW.md turns the built-in hardcoded-tunable check off for this project.",
-    "Do not drop a suspected defect because it may be intended. If you could not settle it, report it as advisory and say what you checked and what would settle it.",
-    "A finding is blocking only when you verify it and a realistic caller or user meets it in a supported flow, causing a wrong result, data loss, a broken documented contract, or a crossed security boundary. Start the finding text with the user or caller who meets it and the documented flow they are in.",
+    impactGuidance,
     "Use advisory and name the condition when a finding needs an actor the spec or PR puts out of scope, such as source written to evade a lint scanner.",
     "Unless the spec or PR puts the condition in scope, use advisory and name the condition when a finding requires a concurrent same-user process or a state change between two steps of one command (such as a TOCTOU window or an override expiring mid-scan), a corrupted, malformed or hand-edited local file or setting, or a combination that no documented flow produces.",
     "Verify with the narrowest command that settles the finding, such as one test file or one type check. Do not rerun the full test suite or a full build; CI runs them. Name the command behind any claim that a compiler, type checker or test fails.",

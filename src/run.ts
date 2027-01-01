@@ -17,7 +17,7 @@ import { RUN_REPORT_FILE, RUN_STATE_FILE, RUN_TOOL_NAMES } from "./mcp.ts";
 import { buildPacket, isPrPin, workspaceFilterOptions, type PacketRequest, type PrCiSnapshot, type ReviewPacket } from "./packet.ts";
 import { insideWorktree, packetSettings, PacketUsageError, writePacketBundle } from "./packet-cli.ts";
 import { anchorDroppedNote, ApprovalObligationRefusal, assertApprovalObligations, assertReviewReportSafe, echoName, inThread, MAX_FINDINGS, openThreadBlockers, parseReviewRecord, PR_NUMBER, recordReview, type RunAttestation } from "./record.ts";
-import { advisoryCapGuidance, approvalGuidance, CONDUCTOR_ROUTE, decisionCommand, renderRoundSignal, roundSignal } from "./review-rounds.ts";
+import { advisoryCapGuidance, approvalGuidance, CONDUCTOR_ROUTE, decisionCommand, impactGuidance, renderRoundSignal, roundSignal } from "./review-rounds.ts";
 import { commitOid, mainCheckout, repositoryRoot, reviewGit } from "./review-git.ts";
 
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -192,6 +192,11 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
         + (host === "claude" ? " arev_record is this review's report channel: it writes only this run's report file outside the checkout and changes nothing in the repository, so it is allowed in plan mode and in a read-only review." : "")
       : "MCP is unavailable. Read the bundle files directly.",
     "If you do not stage a report over MCP, end the answer with exactly one fenced json block and no trailing text.",
+    "Each finding needs a semantic id, term (bugs, security or compliance), severity (blocking or advisory),",
+    "disposition (open, fixed or false_positive), origin (introduced, pre_existing or indeterminate), and text.",
+    impactGuidance,
+    `This packet allows at most ${advisoryCap} advisory findings. arev refuses a report with more. Keep the strongest.`,
+    advisoryCapGuidance,
     // Issue #136: arev records the call outcome it observed; a reviewer read call as "every command I tried ran".
     "Use the field names and types in this example. Set verdict and findings from your review. Leave call as in the example: arev records the call outcome it observed.",
     // Issue #184: a reviewer answering with only the json block put the blocked checks into reviewer, and arev refused the report.
@@ -204,14 +209,11 @@ export function reviewerPrompt(out: string, checkout: string, packet: ReviewPack
       coverage: { reviewed: ["example.ts"], skipped: [] }, findings: [], verdict: "approved", call: { ok: true } }),
     "```",
     "The coverage: prefix is reserved for skipped units. Use a different id for an authored finding.",
-    "Each finding needs a semantic id, term (bugs, security or compliance), severity (blocking or advisory),",
-    "disposition (open, fixed or false_positive), origin (introduced, pre_existing or indeterminate), and text.",
-    `This packet allows at most ${advisoryCap} advisory findings. arev refuses a report with more. Keep the strongest.`,
-    advisoryCapGuidance,
     "Finding format example (do not copy into the report):",
     JSON.stringify({
-      id: "bugs:missing-input-check", term: "bugs", severity: "blocking", disposition: "open",
-      origin: "introduced", text: "The handler dereferences the input before checking it.",
+      id: "bugs:zero-limit-returns-all", term: "bugs", severity: "blocking", disposition: "open",
+      origin: "introduced", text: "A caller of listRows(0) expects an empty page. The API accepts zero, but page replaces it with the row count and returns every row in a nonempty list.",
+      evidence: ["listRows forwards zero to page, which calls rows.slice(0, limit || rows.length)."],
       path: "example.ts",
       anchor: { path: "example.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] },
     }),

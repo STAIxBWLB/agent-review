@@ -521,7 +521,7 @@ function linkedAdmin(checkout: string): string | undefined {
   return names(pointer, checkout, admin) ? admin : undefined;
 }
 
-function checkLink(checkout: string, admin: string | undefined): void {
+export function checkLink(checkout: string, admin: string | undefined): void {
   if (!ownedDirectory(checkout)) keep("checkout is a symlink or not an owned directory");
   const file = join(checkout, ".git");
   if (!present(file)) keep("missing .git link", "inspect the checkout and repair its link from the reviewed repository");
@@ -559,10 +559,11 @@ function removeOne(cwd: string, entry: ScannedCheckout, allowChanged: boolean): 
     if (initial && !initial.isDirectory()) keep("checkout is a symlink or not a directory");
     if (!exists && entry.state === "unchanged") keep("checkout disappeared", "inspect its registration and retry");
     if (cwd === path || cwd.startsWith(path + sep)) keep("inside the retained parent", "run removal from the reviewed repository outside this parent");
+    // A listing failure also reads as "changed". Report the registration refusal first because --changed cannot override it.
+    const admin = registration(gitDir, checkout);
     if (!allowChanged && (!marker || entry.state === "unknown" || entry.state === "changed" ||
         (entry.state === "gone" && exists))) keep("checkout changed or unverified", "inspect it and name it with --changed PATH to discard changes");
 
-    const admin = registration(gitDir, checkout);
     // An explicitly named empty parent has no registration to remove. A missing
     // checkout with a surviving registration still requires verified evidence.
     if (!exists && !marker && (admin || hadMarker)) {

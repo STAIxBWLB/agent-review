@@ -1117,6 +1117,23 @@ test("#368 a confirmed changed checkout keeps the exact discard instructions", (
   ]);
 });
 
+test.each([
+  ["deletes the link", 'rmSync(checkout + "/.git");'],
+  ["redirects the link", 'writeFileSync(checkout + "/.git", "gitdir: " + checkout + "/other-admin\\n");'],
+  ["leaves an empty directory after moving the checkout", 'spawnSync("mv", [checkout, checkout + "-moved"]); mkdirSync(checkout);'],
+] as const)("#378 a reviewer that %s gets only inspection advice", (_, body) => {
+  const f = actingRun(body);
+  expect(f.result.status, f.result.stderr).toBe(1);
+  expect(causeOf(f.result.stderr)).toBe("changed-checkout");
+  expect(f.records).toBe(0);
+  expect(existsSync(join(f.parent, "checkout"))).toBe(true);
+  const steps = nextSteps(f.result.stderr);
+  expect(steps).toHaveLength(1);
+  expect(steps[0]).toContain(`inspect ${named(f.parent)}`);
+  expect(steps[0]).toContain("git worktree list");
+  expect(steps[0]).not.toMatch(/remove|delete|--changed|other-admin/);
+});
+
 // $moved is where the worktree went. The run cannot know that, and Git does not list a worktree without a valid pointer,
 // so the next step names what to inspect, prints no path taken from the pointer and offers nothing for removal.
 const moveWorktree = '"$git" worktree move "$checkout" "$moved" || exit 9';
@@ -2454,7 +2471,7 @@ test.each(["doubled", "trailing"])("#368 list and removal reject a %s slash in t
   expect(existsSync(admin)).toBe(true);
 });
 
-test.each(["literal", "failed", "resolved"])("#368 a relative registration with a %s Git listing", mode => {
+test.each(["literal", "failed", "resolved"])("#368 #378 a relative registration with a %s Git listing", mode => {
   const f = retainedRun();
   rmSync(join(f.checkout, "changed-by-reviewer.txt"));
   const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
@@ -2470,8 +2487,12 @@ test.each(["literal", "failed", "resolved"])("#368 a relative registration with 
     expect(f.list()[0]?.state).toBe("unchanged");
     return;
   }
-  const reason = remove(f, 1, "--changed", f.checkout)[0]?.reason;
+  const before = f.snapshot();
+  const reason = remove(f, 1, f.checkout)[0]?.reason;
   expect(reason).toContain(mode === "literal" ? "worktree.useRelativePaths" : "could not confirm");
+  expect(reason).not.toContain("--changed");
+  expect(remove(f, 1, "--changed", f.checkout)[0]?.reason).toBe(reason);
+  expect(f.snapshot()).toEqual(before);
   expect(f.list()[0]?.state).toBe("changed");
   expect(existsSync(admin)).toBe(true);
 });

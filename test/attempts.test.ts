@@ -182,14 +182,50 @@ test("AC4: invalid directories are refused, never created", () => {
   const dir = sampleDir();
   try {
     chmodSync(dir, 0o755);
-    expect(() => attemptsCommand(dir, [dir])).toThrow();
+    expect(() => attemptsCommand(dir, [dir])).toThrowError("not private");
     chmodSync(dir, 0o700);
     const file = join(dir, "a-file");
     writeFileSync(file, "", { mode: 0o600 });
-    expect(() => attemptsCommand(dir, [file])).toThrow();
-    expect(() => attemptsCommand(dir, [join(dir, "missing")])).toThrow();
-    expect(() => attemptsCommand(dir, [])).toThrow();
+    expect(() => attemptsCommand(dir, [file])).toThrowError("not a directory");
+    expect(() => attemptsCommand(dir, [join(dir, "missing")])).toThrowError("not a directory");
+    expect(() => attemptsCommand(dir, [])).toThrowError("Use arev attempts DIR");
+    const link = join(dir, "link");
+    symlinkSync(dir, link);
+    expect(() => attemptsCommand(dir, [link])).toThrowError("not a directory");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("advisory 1: contradictory results are malformed; a missing launched flag stays valid", () => {
+  const dir = sampleDir();
+  try {
+    // The writer never pairs outcome "recorded" with recorded false, nor afterRecord with recorded false.
+    start(dir, id("a")); launch(dir, id("a"));
+    result(dir, id("a"), { host: "codex", outcome: "recorded", recorded: false, launched: true, elapsedMs: 10 });
+    start(dir, id("b")); launch(dir, id("b"));
+    result(dir, id("b"), { host: "codex", outcome: "timeout", recorded: false, afterRecord: "cleanup-failure", launched: true, elapsedMs: 10 });
+    start(dir, id("c"));
+    result(dir, id("c"), { host: "codex", outcome: "preflight-refusal", recorded: true, launched: true, elapsedMs: 10 });
+    // Legacy result without a launched flag: still valid (AC2).
+    start(dir, id("d")); launch(dir, id("d"));
+    result(dir, id("d"), { host: "kimi", outcome: "recorded", recorded: true, elapsedMs: 42 });
+    const { code, stdout } = capture(() => attemptsCommand(dir, [dir, "--json"]));
+    expect(code).not.toBe(0);
+    const report = JSON.parse(stdout) as Record<string, unknown>;
+    expect(report.partial).toBe(3);
+    expect(report.counts).toMatchObject({ attempts: 4, started: 3, completed: 1, unknown: 2 });
+    expect(report.timing).toEqual({ n: 1, p50Ms: 42, p95Ms: 42 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("advisory 2: an unlistable directory is refused, not an all-zero report", () => {
+  const dir = sampleDir();
+  try {
+    chmodSync(dir, 0o300);
+    expect(() => attemptsCommand(dir, [dir])).toThrowError("cannot be read");
+  } finally {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("AC4 review: an untrusted host string makes the observation partial and is never echoed", () => {
@@ -262,9 +298,9 @@ test("advisory 2: timing and cause sums never exceed what countAttempts counted"
     // Recorded but never launched: counts as launchFailed, not completed.
     start(dir, id("a"));
     result(dir, id("a"), { host: "codex", outcome: "recorded", recorded: true, launched: false, elapsedMs: 77 });
-    // Preflight refusal with an afterRecord cause: counts as preflight, not completed or failed.
+    // A genuine preflight refusal: outside the denominator, timing excluded.
     start(dir, id("b"));
-    result(dir, id("b"), { host: "codex", outcome: "preflight-refusal", recorded: true, afterRecord: "cleanup-failure", launched: true, elapsedMs: 99 });
+    result(dir, id("b"), { host: "codex", outcome: "preflight-refusal", recorded: false, launched: false, elapsedMs: 99 });
     // One genuine completion and one genuine failure.
     start(dir, id("c")); launch(dir, id("c"));
     result(dir, id("c"), { host: "kimi", outcome: "recorded", recorded: true, launched: true, elapsedMs: 50 });

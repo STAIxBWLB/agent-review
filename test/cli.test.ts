@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { version } from "../package.json";
@@ -58,5 +58,65 @@ test("a record, resolve or show argument error refuses as usage and names that c
     expect(result.code).toBe(2);
     expect(result.stderr).toContain(message);
     expect(result.stderr).toContain(`→ arev ${args[0]} --help`);
+  }
+});
+
+function diagnosticDir(files: Record<string, unknown>) {
+  const dir = mkdtempSync(join(tmpdir(), "arev-cli-attempts-"));
+  chmodSync(dir, 0o700);
+  for (const [name, value] of Object.entries(files)) {
+    writeFileSync(join(dir, name), JSON.stringify(value) + "\n", { mode: 0o600 });
+  }
+  return dir;
+}
+
+function runIn(cwd: string, ...args: string[]) {
+  const result = Bun.spawnSync(
+    [process.execPath, resolve(import.meta.dir, "../bin/arev.js"), ...args],
+    { cwd, env: { ...process.env, AGENTHUB_HOME: join(cwd, "agenthub") } },
+  );
+  return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+}
+
+test("attempts through the real CLI: a good directory exits 0, a malformed observation is partial in text mode", () => {
+  const good = diagnosticDir({
+    [`${"a".repeat(32)}.start.json`]: { v: 1, attempt: "a".repeat(32), stage: "start", at: "2026-12-15T00:00:00.000Z" },
+    [`${"a".repeat(32)}.launch.json`]: { v: 1, attempt: "a".repeat(32), stage: "launch", at: "2026-12-15T00:00:01.000Z" },
+    [`${"a".repeat(32)}.result.json`]: { v: 1, attempt: "a".repeat(32), stage: "result", host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 100 },
+  });
+  try {
+    const result = runIn(good, "attempts", good);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("attempts: 1");
+    expect(result.stdout).toContain("completion: 100%");
+    expect(result.stderr).toBe("");
+  } finally { rmSync(good, { recursive: true, force: true }); }
+
+  const bad = diagnosticDir({
+    [`${"b".repeat(32)}.result.json`]: { v: 1, attempt: "b".repeat(32), stage: "result", host: "codex", outcome: "recorded", recorded: false, launched: true, elapsedMs: 5 },
+  });
+  try {
+    const result = runIn(bad, "attempts", bad);
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toContain("partial: 1");
+    expect(result.stdout).not.toContain("b".repeat(32));
+    expect(result.stdout).not.toContain(bad);
+    expect(result.stderr).not.toContain(bad);
+  } finally { rmSync(bad, { recursive: true, force: true }); }
+});
+
+test("attempts through the real CLI: bad usage and a non-private directory refuse", () => {
+  const dir = mkdtempSync(join(tmpdir(), "arev-cli-attempts-"));
+  try {
+    expect(runIn(dir, "attempts").code).toBe(2);
+    expect(runIn(dir, "attempts").stderr).toContain("Use arev attempts DIR");
+    chmodSync(dir, 0o755);
+    const refused = runIn(dir, "attempts", dir);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("not private");
+    expect(refused.stderr).not.toContain(dir);
+  } finally {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
   }
 });

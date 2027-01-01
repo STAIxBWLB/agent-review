@@ -28,6 +28,10 @@ function decodeObservation(name: string, value: unknown): DiagnosticObservation 
   if (Object.keys(value).some(key => !["v", "attempt", "stage", "at", "host", "outcome", "recorded", "afterRecord", "launched", "elapsedMs"].includes(key))) return undefined;
   if (stage === "result") {
     if (typeof value.recorded !== "boolean") return undefined;
+    // The writer (diagnosticResult) pairs outcome "recorded" with recorded true exactly, and
+    // writes afterRecord only when recorded. A result breaking either rule is not one it wrote.
+    if ((value.outcome === "recorded") !== value.recorded) return undefined;
+    if (value.afterRecord !== undefined && !value.recorded) return undefined;
     if (typeof value.outcome !== "string" || !["preflight-refusal", "recorded", ...RUN_FAILURE_CAUSES].includes(value.outcome)) return undefined;
     // The writer only ever records a KNOWN_HOSTS member or "unknown"; anything else is untrusted input, not a host.
     if (value.host !== undefined && (typeof value.host !== "string" || (value.host !== "unknown" && !KNOWN_HOSTS.includes(value.host)))) return undefined;
@@ -72,7 +76,10 @@ function readDirectory(directory: string): ReadResult {
   let partial = 0;
   let entries;
   try { entries = readdirSync(directory, { withFileTypes: true }); }
-  catch { return { observations, partial: 1 }; }
+  catch {
+    // A directory that cannot be listed is a refusal, not an empty sample with an invented partial.
+    throw new Refusal("The attempts directory cannot be read", "restore the diagnostic directory to mode 0700 and pass it to arev attempts");
+  }
   for (const entry of entries) {
     if (!FILE_NAME.test(entry.name)) continue;
     const path = join(directory, entry.name);

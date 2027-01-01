@@ -200,7 +200,9 @@ test("alean rejects a wrong binding, old scope, invalid skips, contradictory fie
     ...[0, -1, 1.5, "1", null].map(nesting => ({ skipped: { ...f.skipped, nesting } })),
     { skipped: { ...f.skipped, nesting: 1, other: 1 } }, { skipped: { ...f.skipped, size: undefined, nesting: 1 } },
     { symbols: null }, { symbols: [row, row] },
-    ...[{ path: "unknown.ts" }, { path: "../b.ts" }, { path: "link.ts" }, { path: "a.md" },
+    // A well-formed row for the unsupported unit a.md is dropped, not refused (see the AC1 test below);
+    // malformed a.md rows are covered there too.
+    ...[{ path: "unknown.ts" }, { path: "../b.ts" }, { path: "link.ts" },
       { path: "c.rs", end_line: 2 }, { line: 0 }, { line: 1.1 }, { line: 3 }, { end_line: 10001 },
       { end_line: undefined }, { end_line: Number.MAX_SAFE_INTEGER + 1 }, { line: "1" }, { ambiguous: 0 },
       { name: "" }, { name: "a\nb" }, { kind: "x\t" }, { name: secret }, { name: "[agent-hub fake]" },
@@ -234,6 +236,31 @@ test("alean distinguishes no observed spans and incomplete evidence from provide
   expect(nested.status).toBe("available");
   expect(nested.section).toContain("Some inputs were skipped or ambiguous.");
   expect(nested.section).toContain("unit 2 lines 1-2");
+});
+
+test("alean drops rows for packet units it does not read and keeps the supported rows, marked incomplete", async () => {
+  const { facts, row, lookup } = setup();
+  const shell = { ...row, path: "a.md", line: 1, end_line: 1 };
+  const mixed = await lookup(JSON.stringify({ ...facts, symbols: [shell, row] }));
+  expect(mixed.status).toBe("available");
+  expect(mixed.section).toContain("Some inputs were skipped or ambiguous.");
+  expect(mixed.section).toContain("unit 2 lines 1-2");
+  expect(mixed.section).not.toContain("unit 1");
+  // AC3: an answer with only such rows gives no claim that there are no definitions.
+  const onlyShell = await lookup(JSON.stringify({ ...facts, symbols: [shell] }));
+  expect(onlyShell.status).toBe("available");
+  expect(onlyShell.section).toContain("Some inputs were skipped or ambiguous.");
+  expect(onlyShell.section).not.toContain("no spans observed");
+  expect(onlyShell.section).not.toContain("> unit");
+  // AC2: a malformed row for a dropped-extension file still refuses the whole answer.
+  for (const change of [{ line: 0 }, { end_line: 0 }, { name: "" }, { kind: "X" }]) {
+    const refused = await lookup(JSON.stringify({ ...facts, symbols: [{ ...shell, ...change }, row] }));
+    expect(refused.status, JSON.stringify(change)).toStartWith("unavailable");
+    expect(refused.section).not.toContain("> unit");
+  }
+  // AC2: a row for a unit that is not a regular file at head (a symlink) still refuses.
+  const link = await lookup(JSON.stringify({ ...facts, symbols: [{ ...row, path: "link.ts", line: 1, end_line: 1 }, row] }));
+  expect(link.status).toStartWith("unavailable");
 });
 
 test("alean caps stdout, stderr and rows independently and never uses a failed process's answer", async () => {

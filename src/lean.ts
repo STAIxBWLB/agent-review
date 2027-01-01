@@ -31,8 +31,8 @@ function render(spans: Span[], partial: boolean): Hints {
   const lines = [...new Set(spans.map(s => frame(`unit ${s.unit} lines ${s.start}-${s.end}`)))];
   const header = frame("alean hints (incomplete) for one-based units in packet.json and inclusive head lines. " +
     "Review every unit. Do not infer the kind of edit, absence of changes or coverage from these locations." +
-    (partial ? " Some inputs were skipped or ambiguous." : "") + (lines.length ? "" : " Lookup complete (no spans observed)."));
-  const status = "available" + (lines.length ? "" : " (no spans observed)");
+    (partial ? " Some inputs were skipped or ambiguous." : "") + (!partial && !lines.length ? " Lookup complete (no spans observed)." : ""));
+  const status = "available" + (!partial && !lines.length ? " (no spans observed)" : "");
   const section = [header, ...lines].join("\n");
   if (Buffer.byteLength(section) <= SECTION_BYTES) return { status, section };
   const marker = "\n" + frame("Display truncated.");
@@ -92,7 +92,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 type GitRead = (args: string[], limit: number) => Promise<Buffer | undefined>;
 
 async function decodeHints(raw: Buffer, root: string, { head, mergeBase }: ReviewPacket["subject"],
-  files: Map<string, HeadFile>, git: GitRead): Promise<Hints | undefined> {
+  files: Map<string, HeadFile>, packetFiles: ReadonlySet<string>, git: GitRead): Promise<Hints | undefined> {
   const source = utf8.decode(raw);
   const facts: unknown = JSON.parse(source);
   if (!fields(facts, ["kind", "v", "status", "root", "head", "base", "query", "floor", "engine", "skipped", "symbols"]) ||
@@ -118,7 +118,13 @@ async function decodeHints(raw: Buffer, root: string, { head, mergeBase }: Revie
         typeof row.kind !== "string" || !/^[a-z]+$/.test(row.kind) || typeof row.ambiguous !== "boolean" ||
         !count(row.line) || !row.line || !count(row.end_line) || row.end_line < row.line) return;
     const file = files.get(row.path);
-    if (!file) return;
+    // A well-formed row for a packet unit arev does not read (a shell file, for
+    // instance) is dropped and marks the hints partial; anything else refuses.
+    if (!file) {
+      if (!packetFiles.has(row.path)) return;
+      partial = true;
+      continue;
+    }
     const key = JSON.stringify([file.unit, row.line, row.name, row.kind, row.end_line]);
     if (seen.has(key)) return;
     seen.add(key);
@@ -143,22 +149,27 @@ async function lookup(root: string, packet: ReviewPacket, executable: string, cw
     { repositoryIsolation: true, readOnlyDiagnostic: true });
   env.GIT_ALLOW_PROTOCOL = "";
   const git: GitRead = (args, limit) => capture(memoryGitArgv(["-C", root, "--literal-pathspecs", ...args]), cwd, env, signal, limit);
-  const candidates = new Map(packet.units.map(({ path }, i) => [path, i + 1] as const).filter(([path]) => SOURCE.test(path)));
-  if (!candidates.size) return unavailable("no supported source");
-  const tree = await git(["ls-tree", "-z", head, "--", ...candidates.keys()], 1024 * 1024);
+  const allUnits = new Map(packet.units.map(({ path }, i) => [path, i + 1] as const));
+  if (![...allUnits.keys()].some(path => SOURCE.test(path))) return unavailable("no supported source");
+  const tree = await git(["ls-tree", "-z", head, "--", ...allUnits.keys()], 1024 * 1024);
   if (!tree) return unavailable("cannot verify head files");
+  // packetFiles: every unit verified as a regular blob at head, supported or not.
+  // files: the supported subset, whose blobs decodeHints may read.
   const files = new Map<string, HeadFile>();
+  const packetFiles = new Set<string>();
   for (const entry of utf8.decode(tree).split("\0")) {
     const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
     if (!match) continue;
-    const unit = candidates.get(match[2]!);
-    if (unit) files.set(match[2]!, { unit, blob: match[1]! });
+    const unit = allUnits.get(match[2]!);
+    if (!unit) continue;
+    packetFiles.add(match[2]!);
+    if (SOURCE.test(match[2]!)) files.set(match[2]!, { unit, blob: match[1]! });
   }
   if (!files.size) return unavailable("no supported regular source at head");
   const raw = await capture([executable, "facts", "pr-context", mergeBase, "--rev", head, "--root", root, "--changed-lines"],
     cwd, env, signal);
   if (!raw) return unavailable("command failed or exceeded output limit");
-  return await decodeHints(raw, root, packet.subject, files, git) ?? unavailable("invalid or incompatible response");
+  return await decodeHints(raw, root, packet.subject, files, packetFiles, git) ?? unavailable("invalid or incompatible response");
 }
 
 /** hostExecutable's checks for one directory: a regular, executable file whose real path is allowed. */

@@ -192,6 +192,43 @@ test("AC4: invalid directories are refused, never created", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("AC4 review: an untrusted host string makes the observation partial and is never echoed", () => {
+  const dir = sampleDir();
+  try {
+    start(dir, id("a")); launch(dir, id("a"));
+    result(dir, id("a"), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 10 });
+    start(dir, id("b")); launch(dir, id("b"));
+    result(dir, id("b"), { host: "attacker-controlled-marker", outcome: "recorded", recorded: true, launched: true, elapsedMs: 20 });
+    const { code, stdout, stderr } = capture(() => attemptsCommand(dir, [dir, "--json"]));
+    expect(code).not.toBe(0);
+    const report = JSON.parse(stdout) as Record<string, unknown>;
+    expect(report.partial).toBe(1);
+    // b's start and launch still count; only its untrusted result is dropped.
+    expect(report.counts).toMatchObject({ attempts: 2, started: 2, completed: 1, unknown: 1 });
+    expect(stdout).not.toContain("attacker-controlled-marker");
+    expect(stderr).not.toContain("attacker-controlled-marker");
+    // b falls back to "unknown" (host only ever comes from a result); the marker never becomes a host.
+    expect((report.hosts as { host: string }[]).map(h => h.host)).toEqual(["codex", "unknown"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("AC4 review: an unreadable observation is partial, not an abort, and leaks no path", () => {
+  const dir = sampleDir();
+  try {
+    start(dir, id("a")); launch(dir, id("a"));
+    result(dir, id("a"), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 10 });
+    write(dir, id("b"), "start", { v: 1, attempt: id("b"), at });
+    chmodSync(join(dir, `${id("b")}.start.json`), 0o000);
+    const { code, stdout, stderr } = capture(() => attemptsCommand(dir, [dir, "--json"]));
+    expect(code).not.toBe(0);
+    const report = JSON.parse(stdout) as Record<string, unknown>;
+    expect(report.partial).toBe(1);
+    expect(report.counts).toMatchObject({ attempts: 1, started: 1, completed: 1 });
+    expect(stdout).not.toContain(dir);
+    expect(stderr).not.toContain(dir);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("text output names no attempt ids or paths", () => {
   const dir = sampleDir();
   try {

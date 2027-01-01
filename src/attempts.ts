@@ -4,6 +4,7 @@ import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PacketUsageError } from "./packet-cli.ts";
 import { Refusal } from "./ledger.ts";
+import { KNOWN_HOSTS } from "./host.ts";
 import { countAttempts, DIAGNOSTIC_STAGES, RUN_FAILURE_CAUSES, type AttemptCounts, type DiagnosticObservation, type DiagnosticStage } from "./run.ts";
 
 /** Read only this much of a diagnostic file; the writer's largest result is a few hundred bytes. */
@@ -29,7 +30,8 @@ function decodeObservation(name: string, value: unknown): DiagnosticObservation 
   if (stage === "result") {
     if (typeof value.recorded !== "boolean") return undefined;
     if (typeof value.outcome !== "string" || !["preflight-refusal", "recorded", ...RUN_FAILURE_CAUSES].includes(value.outcome)) return undefined;
-    if (value.host !== undefined && typeof value.host !== "string") return undefined;
+    // The writer only ever records a KNOWN_HOSTS member or "unknown"; anything else is untrusted input, not a host.
+    if (value.host !== undefined && (typeof value.host !== "string" || (value.host !== "unknown" && !KNOWN_HOSTS.includes(value.host)))) return undefined;
     if (value.afterRecord !== undefined && !RUN_FAILURE_CAUSES.includes(value.afterRecord as typeof RUN_FAILURE_CAUSES[number])) return undefined;
     if (value.launched !== undefined && typeof value.launched !== "boolean") return undefined;
     if (value.elapsedMs !== undefined && (typeof value.elapsedMs !== "number" || !Number.isFinite(value.elapsedMs) || value.elapsedMs < 0)) return undefined;
@@ -41,15 +43,20 @@ function decodeObservation(name: string, value: unknown): DiagnosticObservation 
 }
 
 function readObservation(path: string, name: string): DiagnosticObservation | undefined {
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_BYTES) return undefined;
-  const fd = openSync(path, "r");
+  // An unreadable observation is partial, never an abort: the OS error names the path, so swallow it here.
+  let fd: number;
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_BYTES) return undefined;
+    fd = openSync(path, "r");
+  } catch { return undefined; }
   try {
     const text = readFileSync(fd, { encoding: "utf8" });
     let value: unknown;
     try { value = JSON.parse(text); } catch { return undefined; }
     return decodeObservation(name, value);
-  } finally { closeSync(fd); }
+  } catch { return undefined; }
+  finally { closeSync(fd); }
 }
 
 interface ReadResult {
@@ -61,7 +68,10 @@ interface ReadResult {
 function readDirectory(directory: string): ReadResult {
   const observations: DiagnosticObservation[] = [];
   let partial = 0;
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+  let entries;
+  try { entries = readdirSync(directory, { withFileTypes: true }); }
+  catch { return { observations, partial: 1 }; }
+  for (const entry of entries) {
     if (!FILE_NAME.test(entry.name)) continue;
     const path = join(directory, entry.name);
     const observation = readObservation(path, entry.name);

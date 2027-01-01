@@ -118,16 +118,20 @@ async function decodeHints(raw: Buffer, root: string, { head, mergeBase }: Revie
         typeof row.kind !== "string" || !/^[a-z]+$/.test(row.kind) || typeof row.ambiguous !== "boolean" ||
         !count(row.line) || !row.line || !count(row.end_line) || row.end_line < row.line) return;
     const file = files.get(row.path);
+    // A duplicate refuses before the drop, for a supported or unsupported file alike.
+    // Key on row.path rather than file.unit so the check also covers rows without a HeadFile.
+    const key = JSON.stringify([row.path, row.line, row.name, row.kind, row.end_line]);
+    if (seen.has(key)) return;
+    seen.add(key);
     // A well-formed row for a packet unit arev does not read (a shell file, for
     // instance) is dropped and marks the hints partial; anything else refuses.
+    // The end_line range check below is skipped here too: arev does not read
+    // those files' blobs, so there is no pinned line count to check against.
     if (!file) {
       if (!packetFiles.has(row.path)) return;
       partial = true;
       continue;
     }
-    const key = JSON.stringify([file.unit, row.line, row.name, row.kind, row.end_line]);
-    if (seen.has(key)) return;
-    seen.add(key);
     if (file.lines === undefined) {
       // Match the producer's 8 MiB source limit. A final newline terminates the last line.
       const blob = await git(["cat-file", "blob", file.blob], 8 * 1024 * 1024);

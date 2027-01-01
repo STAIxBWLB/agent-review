@@ -258,6 +258,10 @@ test("alean drops rows for packet units it does not read and keeps the supported
     expect(refused.status, JSON.stringify(change)).toStartWith("unavailable");
     expect(refused.section).not.toContain("> unit");
   }
+  // A repeated row for a dropped file still refuses, not just a repeated supported one.
+  const dupShell = await lookup(JSON.stringify({ ...facts, symbols: [shell, shell, row] }));
+  expect(dupShell.status).toStartWith("unavailable");
+  expect(dupShell.section).not.toContain("> unit");
   // AC2: a row for a unit that is not a regular file at head (a symlink) still refuses.
   const link = await lookup(JSON.stringify({ ...facts, symbols: [{ ...row, path: "link.ts", line: 1, end_line: 1 }, row] }));
   expect(link.status).toStartWith("unavailable");

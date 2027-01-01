@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
 import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
-import { createReviewerParent, present, registeredGitFile, retainedDirectory } from "./checkouts.ts";
+import { checkLink, createReviewerParent, present, registeredGitFile, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
 import { shownPath } from "./deny.ts";
 import { modelFamily } from "./family.ts";
@@ -1091,14 +1091,20 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     const removed = [...screening.refused, ...screening.warned];
     observed.cause = "changed-checkout";
     markRetained(head);
-    // A plain move leaves the registration intact. Neither the old path alone nor the pointer alone is enough.
+    // A move can leave the registration intact and another directory at the old path. Check the link back too.
     const left = own && !parent.replaced() ? worktreeLeft(checkout, own) : undefined;
+    let canDiscard = false;
+    if (own && left?.directory && left.registration === "kept") {
+      try {
+        checkLink(checkout, own.admin);
+        canDiscard = true;
+      } catch { /* An unreadable or mismatched link rules out the removal command. */ }
+    }
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}${changes.length ? `. Changed paths: ${changedPaths(changes)}` : ""}`,
-      parent.replaced() ? replacedParent
-        : !left?.directory || left.registration !== "kept"
-          ? `inspect ${quoted(shown(temp))} and git worktree list from the reviewed repository. The checkout may have moved or its registration could not be confirmed`
-        : "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path");
+      parent.replaced() ? replacedParent : canDiscard
+        ? "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path"
+        : `inspect ${quoted(shown(temp))} and git worktree list from the reviewed repository. The checkout may have moved or its registration could not be confirmed`);
   };
   let gitFile: string;
   let registration: Registration;

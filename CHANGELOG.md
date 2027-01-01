@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `arev reviewers` reads local ledgers and reports usage and first-review outcomes by recorded model. It also counts shared packets across eligible runs and flags partial results when it skips a project (#364).
 - `arev attempts DIR [--json]` reads a `--diagnostic` directory read-only and reports attempt counts, failure causes, post-record errors and total invocation time (p50 and p95) overall and by host. It reuses `countAttempts` as the single source of the counts, never infers a host from anything but a recorded result, and prints partial with a nonzero exit when any observation is malformed or unreadable. It cannot show that every run in the window was instrumented (#366).
 - The alean hints in a review packet now accept the optional `skipped.nesting` count that alean 0.10.0 adds for files nested too deeply to read. The hints from the other files are kept and marked as incomplete, instead of the whole answer being refused (#361).
 - The code brief and `arev run` now ask reviewers to trace a supported failure and check what could disprove it before reporting a new blocker. The prompt shows how a valid zero limit can return every row. Report validation and gate rules are unchanged (#365).

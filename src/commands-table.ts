@@ -13,6 +13,8 @@ export const commands = [
     syntax: "run [--pr N] [--expect-base OID] [--expect-head OID] [--host ID] --implementer ID [--timeout MIN] [--checkout-timeout SEC] [--out DIR] [--keep-session] [--again] [--model ID] [--diagnostic DIR] [--lean]" },
   { name: "attempts", aliases: [], description: "Count reviewer attempts from a --diagnostic directory by host, with failure causes and elapsed time",
     syntax: "attempts DIR [--json]" },
+  { name: "reviewers", aliases: [], description: "Show usage and first-review outcomes by recorded model, plus shared packet counts",
+    syntax: "reviewers (--all | --project ID) [--since YYYY-MM-DD] [--json]" },
   { name: "checkouts", aliases: [], description: "List or remove retained reviewer checkouts",
     syntax: "checkouts (list | remove [--all] [PATH...] [--changed PATH]...) [--json]" },
   { name: "status", aliases: [], description: "Show implementation status" },

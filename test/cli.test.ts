@@ -61,6 +61,19 @@ test("a record, resolve or show argument error refuses as usage and names that c
   }
 });
 
+test("reviewers requires one scope and a real UTC date, and never echoes invalid input", () => {
+  expect(run("reviewers", "--help").stdout.trim()).toBe("Usage: arev reviewers (--all | --project ID) [--since YYYY-MM-DD] [--json]");
+  for (const args of [[], ["--all", "--project", "private"], ["--project", "--json"], ["--project", ""],
+    ["--project=--all"], ["--project", "a", "--project", "b"], ["--all", "--since", "2026-02-29"],
+    ["--all", "--since", ""], ["--all", "--since", "--json"], ["--all", "/private/file"]]) {
+    const result = run("reviewers", ...args);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("arev reviewers --help");
+    expect(result.stderr).not.toContain("private");
+  }
+});
+
 function diagnosticDir(files: Record<string, unknown>) {
   const dir = mkdtempSync(join(tmpdir(), "arev-cli-attempts-"));
   chmodSync(dir, 0o700);

@@ -15,6 +15,7 @@ import { exportCommand } from "./export.ts";
 import { recurrenceCommand } from "./recurrence.ts";
 import { evidenceCommand } from "./evidence.ts";
 import { attemptsCommand } from "./attempts.ts";
+import { reviewersCommand } from "./reviewers.ts";
 
 function manifestCommand(_cwd: string, args: readonly string[]): number {
   if (args.length > 1 || (args.length === 1 && args[0] !== "--json")) {
@@ -40,6 +41,7 @@ const RUN = {
   host: hostCommand,
   run: runCommand,
   attempts: attemptsCommand,
+  reviewers: reviewersCommand,
   checkouts: checkoutsCommand,
   packet: runPacket,
   rules: runRules,

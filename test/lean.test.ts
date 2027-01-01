@@ -248,10 +248,22 @@ test("alean drops rows for packet units it does not read and keeps the supported
   expect(mixed.section).not.toContain("unit 1");
   // AC3: an answer with only such rows gives no claim that there are no definitions.
   const onlyShell = await lookup(JSON.stringify({ ...facts, symbols: [shell] }));
-  expect(onlyShell.status).toBe("available");
+  expect(onlyShell.status).toBe("available (incomplete, no locations listed)");
   expect(onlyShell.section).toContain("Some inputs were skipped or ambiguous.");
+  expect(onlyShell.section).toContain("No locations are listed.");
   expect(onlyShell.section).not.toContain("no spans observed");
   expect(onlyShell.section).not.toContain("> unit");
+  // A partial answer with no locations also says so for a nonzero skip count
+  // and for one with only ambiguous rows, without claiming no definitions.
+  const skippedEmpty = await lookup(JSON.stringify({ ...facts, symbols: [],
+    skipped: { ...facts.skipped, unsupported_kind: 1 } }));
+  expect(skippedEmpty.status).toBe("available (incomplete, no locations listed)");
+  expect(skippedEmpty.section).toContain("No locations are listed.");
+  expect(skippedEmpty.section).not.toContain("no spans observed");
+  const ambiguousOnly = await lookup(JSON.stringify({ ...facts, symbols: [{ ...row, ambiguous: true }] }));
+  expect(ambiguousOnly.status).toBe("available (incomplete, no locations listed)");
+  expect(ambiguousOnly.section).toContain("No locations are listed.");
+  expect(ambiguousOnly.section).not.toContain("no spans observed");
   // AC2: a malformed row for a dropped-extension file still refuses the whole answer.
   for (const change of [{ line: 0 }, { end_line: 0 }, { name: "" }, { kind: "X" }]) {
     const refused = await lookup(JSON.stringify({ ...facts, symbols: [{ ...shell, ...change }, row] }));

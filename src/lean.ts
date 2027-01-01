@@ -31,8 +31,12 @@ function render(spans: Span[], partial: boolean): Hints {
   const lines = [...new Set(spans.map(s => frame(`unit ${s.unit} lines ${s.start}-${s.end}`)))];
   const header = frame("alean hints (incomplete) for one-based units in packet.json and inclusive head lines. " +
     "Review every unit. Do not infer the kind of edit, absence of changes or coverage from these locations." +
-    (partial ? " Some inputs were skipped or ambiguous." : "") + (!partial && !lines.length ? " Lookup complete (no spans observed)." : ""));
-  const status = "available" + (!partial && !lines.length ? " (no spans observed)" : "");
+    (partial ? " Some inputs were skipped or ambiguous." : "") +
+    (!partial && !lines.length ? " Lookup complete (no spans observed)." : "") +
+    (partial && !lines.length ? " No locations are listed." : ""));
+  const status = "available" +
+    (!partial && !lines.length ? " (no spans observed)" : "") +
+    (partial && !lines.length ? " (incomplete, no locations listed)" : "");
   const section = [header, ...lines].join("\n");
   if (Buffer.byteLength(section) <= SECTION_BYTES) return { status, section };
   const marker = "\n" + frame("Display truncated.");

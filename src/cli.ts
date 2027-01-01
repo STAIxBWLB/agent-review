@@ -14,6 +14,7 @@ import { importCommand } from "./import.ts";
 import { exportCommand } from "./export.ts";
 import { recurrenceCommand } from "./recurrence.ts";
 import { evidenceCommand } from "./evidence.ts";
+import { attemptsCommand } from "./attempts.ts";
 
 function manifestCommand(_cwd: string, args: readonly string[]): number {
   if (args.length > 1 || (args.length === 1 && args[0] !== "--json")) {
@@ -38,6 +39,7 @@ type Runner = (cwd: string, args: readonly string[]) => number | void | Promise<
 const RUN = {
   host: hostCommand,
   run: runCommand,
+  attempts: attemptsCommand,
   checkouts: checkoutsCommand,
   packet: runPacket,
   rules: runRules,

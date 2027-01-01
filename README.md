@@ -57,6 +57,7 @@ can still remove an existing registration with `arev setup console --undo`.
 - `arev import`: Import a legacy review report or build a packet from an ares study
 - `arev export`: Export a recorded review or stream ledger events
 - `arev run`: Run a read-only reviewer with optional alean hints, record its report, and optionally keep the Kimi session or Pi event stream
+- `arev attempts`: Count reviewer attempts from a --diagnostic directory by host, with failure causes and elapsed time
 - `arev checkouts`: List or remove retained reviewer checkouts
 - `arev status`: Show implementation status
 - `arev record`: Validate a review report against the packet for its head and append it to the ledger
@@ -960,6 +961,17 @@ files, because those mean the sample was partly collected or copied twice.
 `countAttempts` in `src/run.ts` implements exactly this rule over the parsed
 files. Packets and ledger records are never attempts: a packet can be built
 without a launch, and one packet can be run many times.
+
+`arev attempts DIR [--json]` reads such a directory read-only and reports the
+same counts, by host, with known failure causes, post-record errors and the
+elapsed time of completed attempts (nearest-rank p50 and p95, total invocation
+time including setup and cleanup). `DIR` must be a directory you own with mode
+0700; a symlink, file or shared directory is refused. The host comes only from
+a recorded result, so an attempt with no result stays in the `unknown` group.
+Malformed or unreadable observations are counted as `partial` and the command
+exits nonzero. The window is whatever you pointed at: `arev attempts` cannot
+show that every run in it was instrumented, or that the observations are
+truthful. No attempt ids, paths or input text are printed.
 
 Pass `--expect-base OID` and `--expect-head OID` to pin the commits the run
 reviews. Each flag accepts a full 40-character Git commit ID. With `--pr N`

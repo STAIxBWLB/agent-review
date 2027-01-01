@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `arev run` now suggests inspection only when a retained checkout has moved or its registration cannot be confirmed. `arev checkouts list` reports `changed` for a noncanonical `.git` link or a relative registration that Git cannot confirm, matching the checks used by `arev checkouts remove` (#368).
+
 ## 0.38.0
 
 Two new read-only commands report on past reviews: `arev attempts` counts the

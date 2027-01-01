@@ -1086,14 +1086,18 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
     catch { unremoved.push([what, quoted(shown(directory))]); }
   };
-  const retained = (changes: readonly string[] = []) => {
+  const retained = (own?: Registration, changes: readonly string[] = []) => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
     observed.cause = "changed-checkout";
     markRetained(head);
+    // A plain move leaves the registration intact. Neither the old path alone nor the pointer alone is enough.
+    const left = own && !parent.replaced() ? worktreeLeft(checkout, own) : undefined;
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}${changes.length ? `. Changed paths: ${changedPaths(changes)}` : ""}`,
       parent.replaced() ? replacedParent
+        : !left?.directory || left.registration !== "kept"
+          ? `inspect ${quoted(shown(temp))} and git worktree list from the reviewed repository. The checkout may have moved or its registration could not be confirmed`
         : "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path");
   };
   let gitFile: string;
@@ -1105,7 +1109,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   } catch { throw retained(); }
   using own = registration;
   const before = parent.replaced() ? undefined : checkoutChanges(checkout, head, gitFile, filters);
-  if (before?.length !== 0 || parent.replaced()) throw retained(before);
+  if (before?.length !== 0 || parent.replaced()) throw retained(own, before);
   try {
     let outcome: Awaited<ReturnType<typeof runReviewer>>;
     // "failed" while an error is on its way out, "cancelled" while a cancelled run returns its exit code.
@@ -1207,7 +1211,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         }
         const after = parent.replaced() ? undefined : checkoutChanges(checkout, head, gitFile, filters);
         // The final Git status can take long enough for the directory to change under it.
-        if (after?.length !== 0 || parent.replaced()) throw retained(after);
+        if (after?.length !== 0 || parent.replaced()) throw retained(own, after);
         // What is left decides, not the exit code: Git can fail after it removed both, or report a removal it did not do.
         reviewGit(root, ["worktree", "remove", checkout]);
         const left = worktreeLeft(checkout, own);

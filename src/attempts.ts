@@ -1,6 +1,5 @@
 import { EXIT } from "@staix/cli-output";
-import { lstatSync, openSync, readFileSync, closeSync } from "node:fs";
-import { readdirSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PacketUsageError } from "./packet-cli.ts";
 import { Refusal } from "./ledger.ts";
@@ -42,18 +41,21 @@ function decodeObservation(name: string, value: unknown): DiagnosticObservation 
   return value as unknown as DiagnosticObservation;
 }
 
+// Open once with O_NOFOLLOW so a symlink swapped in after any stat check is never followed, and
+// fstat the descriptor, not the path: the checks below and the bytes read describe the same file.
+// O_NONBLOCK keeps a FIFO from blocking the open; the fstat rejects anything not a regular file.
 function readObservation(path: string, name: string): DiagnosticObservation | undefined {
   // An unreadable observation is partial, never an abort: the OS error names the path, so swallow it here.
   let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch { return undefined; }
   try {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_BYTES) return undefined;
-    fd = openSync(path, "r");
-  } catch { return undefined; }
-  try {
-    const text = readFileSync(fd, { encoding: "utf8" });
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_BYTES || (typeof process.getuid === "function" && stat.uid !== process.getuid())) return undefined;
+    const bytes = Buffer.alloc(stat.size);
+    if (readSync(fd, bytes, 0, bytes.length, null) !== bytes.length) return undefined;
     let value: unknown;
-    try { value = JSON.parse(text); } catch { return undefined; }
+    try { value = JSON.parse(bytes.toString("utf8")); } catch { return undefined; }
     return decodeObservation(name, value);
   } catch { return undefined; }
   finally { closeSync(fd); }
@@ -126,19 +128,19 @@ function buildReport(observations: readonly DiagnosticObservation[], partial: nu
     const result = stages.get("result");
     const host = result?.host ?? "unknown";
     const group = hosts.get(host) ?? { observations: [], durations: [], failureCauses: {}, afterRecord: {} };
+    // Timing and cause counts cover exactly the attempts countAttempts counts: an attempt's
+    // duration enters only when it counts as completed, its cause only when it counts as failed.
+    const attemptCounts = countAttempts([...stages.values()]);
     for (const observation of stages.values()) group.observations.push(observation);
-    if (result?.recorded === true && typeof result.elapsedMs === "number") {
+    if (attemptCounts.completed === 1 && typeof result?.elapsedMs === "number") {
       group.durations.push(result.elapsedMs);
       durations.push(result.elapsedMs);
     }
-    if (result?.recorded === true) {
-      if (result.afterRecord !== undefined) group.afterRecord[result.afterRecord] = (group.afterRecord[result.afterRecord] ?? 0) + 1;
-    } else {
-      const launched = stages.has("launch") || (result?.launched !== undefined ? result.launched
-        : result?.outcome !== undefined && result.outcome !== "spawn-failure");
-      if (launched && result !== undefined && result.outcome !== undefined && result.outcome !== "recorded" && result.outcome !== "preflight-refusal" && result.outcome !== "unknown") {
-        group.failureCauses[result.outcome] = (group.failureCauses[result.outcome] ?? 0) + 1;
-      }
+    if (attemptCounts.failed === 1 && result?.outcome !== undefined) {
+      group.failureCauses[result.outcome] = (group.failureCauses[result.outcome] ?? 0) + 1;
+    }
+    if (attemptCounts.afterRecordErrors === 1 && result?.afterRecord !== undefined) {
+      group.afterRecord[result.afterRecord] = (group.afterRecord[result.afterRecord] ?? 0) + 1;
     }
     hosts.set(host, group);
   }
@@ -174,7 +176,9 @@ function render(report: Report): string {
   lines.push(`timing (total invocation time, completed only): n=${report.timing.n} p50=${report.timing.p50Ms ?? "n/a"} p95=${report.timing.p95Ms ?? "n/a"} ms`);
   if (report.partial > 0) lines.push(`partial: ${report.partial} unreadable or malformed observation(s)`);
   for (const host of report.hosts) {
-    lines.push(`host ${host.host}: started ${host.counts.started}, completed ${host.counts.completed}, failed ${host.counts.failed}, unknown ${host.counts.unknown}`);
+    lines.push(`host ${host.host}: started ${host.counts.started}, completed ${host.counts.completed}, failed ${host.counts.failed}, unknown ${host.counts.unknown}, completion ${host.completionRate === null ? "n/a" : `${Math.round(host.completionRate * 100)}%`}`);
+    lines.push(`  preflight: ${host.counts.preflight}  launchFailed: ${host.counts.launchFailed}  incomplete: ${host.counts.incomplete}  missingStart: ${host.counts.missingStart}  duplicates: ${host.counts.duplicates}  afterRecordErrors: ${host.counts.afterRecordErrors}`);
+    lines.push(`  timing (total invocation time, completed only): n=${host.timing.n} p50=${host.timing.p50Ms ?? "n/a"} p95=${host.timing.p95Ms ?? "n/a"} ms`);
     if (Object.keys(host.failureCauses).length > 0) {
       lines.push(`  failure causes: ${Object.entries(host.failureCauses).map(([cause, n]) => `${cause}=${n}`).join(", ")}`);
     }

@@ -243,3 +243,65 @@ test("text output names no attempt ids or paths", () => {
     expect(stdout).not.toContain(dir);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("advisory 1: a FIFO named like an observation is partial, not a hang", () => {
+  const dir = sampleDir();
+  try {
+    expect(Bun.spawnSync(["mkfifo", join(dir, `${id("a")}.start.json`)]).exitCode).toBe(0);
+    const { code, stdout } = capture(() => attemptsCommand(dir, [dir, "--json"]));
+    expect(code).not.toBe(0);
+    const report = JSON.parse(stdout) as Record<string, unknown>;
+    expect(report.partial).toBe(1);
+    expect(report.counts).toMatchObject({ attempts: 0, started: 0 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("advisory 2: timing and cause sums never exceed what countAttempts counted", () => {
+  const dir = sampleDir();
+  try {
+    // Recorded but never launched: counts as launchFailed, not completed.
+    start(dir, id("a"));
+    result(dir, id("a"), { host: "codex", outcome: "recorded", recorded: true, launched: false, elapsedMs: 77 });
+    // Preflight refusal with an afterRecord cause: counts as preflight, not completed or failed.
+    start(dir, id("b"));
+    result(dir, id("b"), { host: "codex", outcome: "preflight-refusal", recorded: true, afterRecord: "cleanup-failure", launched: true, elapsedMs: 99 });
+    // One genuine completion and one genuine failure.
+    start(dir, id("c")); launch(dir, id("c"));
+    result(dir, id("c"), { host: "kimi", outcome: "recorded", recorded: true, launched: true, elapsedMs: 50 });
+    start(dir, id("d")); launch(dir, id("d"));
+    result(dir, id("d"), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 9999 });
+    const { report } = jsonReport(dir);
+    const counts = report.counts as Record<string, number>;
+    expect(counts).toMatchObject({ attempts: 4, started: 2, completed: 1, failed: 1, launchFailed: 1, preflight: 1, afterRecordErrors: 0 });
+    expect(report.timing).toEqual({ n: 1, p50Ms: 50, p95Ms: 50 });
+    const hosts = report.hosts as { host: string; counts: Record<string, number>; failureCauses: Record<string, number>; afterRecord: Record<string, number>; timing: { n: number; p50Ms: number | null; p95Ms: number | null } }[];
+    for (const host of hosts) {
+      expect(host.timing.n).toBeLessThanOrEqual(host.counts.completed ?? 0);
+      expect(Object.values(host.failureCauses).reduce((a, b) => a + b, 0)).toBe(host.counts.failed ?? 0);
+      expect(Object.values(host.afterRecord).reduce((a, b) => a + b, 0)).toBe(host.counts.afterRecordErrors ?? 0);
+    }
+    expect(hosts.find(h => h.host === "codex")!.timing).toEqual({ n: 0, p50Ms: null, p95Ms: null });
+    expect(hosts.find(h => h.host === "kimi")!.failureCauses).toEqual({ timeout: 1 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("advisory 3: text output shows per-host completion, timing and remaining counters", () => {
+  const dir = sampleDir();
+  try {
+    start(dir, id("a")); launch(dir, id("a"));
+    result(dir, id("a"), { host: "codex", outcome: "recorded", recorded: true, launched: true, elapsedMs: 100 });
+    start(dir, id("b")); launch(dir, id("b"));
+    result(dir, id("b"), { host: "kimi", outcome: "timeout", recorded: false, launched: true, elapsedMs: 9999 });
+    start(dir, id("c")); launch(dir, id("c"));
+    const { code, stdout } = capture(() => attemptsCommand(dir, [dir]));
+    expect(code).toBe(0);
+    expect(stdout).toContain("host codex: started 1, completed 1, failed 0, unknown 0, completion 100%");
+    expect(stdout).toContain("n=1 p50=100 p95=100 ms");
+    expect(stdout).toContain("host kimi: started 1, completed 0, failed 1, unknown 0, completion 0%");
+    expect(stdout).toContain("host unknown: started 1, completed 0, failed 0, unknown 1, completion 0%");
+    expect(stdout).toContain("failure causes: timeout=1");
+    expect(stdout).toContain("preflight: 0  launchFailed: 0  incomplete: 0  missingStart: 0  duplicates: 0  afterRecordErrors: 0");
+    expect(stdout).not.toContain(id("a"));
+    expect(stdout).not.toContain(dir);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

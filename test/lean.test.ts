@@ -196,7 +196,10 @@ test("alean rejects a wrong binding, old scope, invalid skips, contradictory fie
     { query: { ...f.query, scope: undefined } }, { query: { ...f.query, scope: "files" } },
     { query: { ...f.query, arg: f.head } }, { query: { ...f.query, verb: "at" } },
     { skipped: {} }, { skipped: { ...f.skipped, size: -1 } }, { skipped: { ...f.skipped, encoding: 1.5 } },
-    { skipped: { ...f.skipped, other: 0 } }, { symbols: null }, { symbols: [row, row] },
+    { skipped: { ...f.skipped, other: 0 } }, { skipped: { ...f.skipped, other: 1 } },
+    ...[0, -1, 1.5, "1", null].map(nesting => ({ skipped: { ...f.skipped, nesting } })),
+    { skipped: { ...f.skipped, nesting: 1, other: 1 } }, { skipped: { ...f.skipped, size: undefined, nesting: 1 } },
+    { symbols: null }, { symbols: [row, row] },
     ...[{ path: "unknown.ts" }, { path: "../b.ts" }, { path: "link.ts" }, { path: "a.md" },
       { path: "c.rs", end_line: 2 }, { line: 0 }, { line: 1.1 }, { line: 3 }, { end_line: 10001 },
       { end_line: undefined }, { end_line: Number.MAX_SAFE_INTEGER + 1 }, { line: "1" }, { ambiguous: 0 },
@@ -224,6 +227,13 @@ test("alean distinguishes no observed spans and incomplete evidence from provide
   expect(skipped.section).toContain("incomplete");
   expect(skipped.section).toContain("unit 2 lines 1-2");
   expect(skipped.section).not.toContain("unit 2 lines 2-2");
+  // Issue #361: alean 0.10.0 adds this count only when it is not zero.
+  const whole = await lookup(JSON.stringify(facts));
+  const nested = await lookup(JSON.stringify({ ...facts, skipped: { ...facts.skipped, nesting: 1 } }));
+  expect(whole.section).not.toContain("Some inputs were skipped");
+  expect(nested.status).toBe("available");
+  expect(nested.section).toContain("Some inputs were skipped or ambiguous.");
+  expect(nested.section).toContain("unit 2 lines 1-2");
 });
 
 test("alean caps stdout, stderr and rows independently and never uses a failed process's answer", async () => {

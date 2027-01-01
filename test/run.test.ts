@@ -2471,9 +2471,44 @@ test.each(["doubled", "trailing"])("#368 list and removal reject a %s slash in t
   expect(existsSync(admin)).toBe(true);
 });
 
-test.each(["literal", "failed", "resolved"])("#368 #378 a relative registration with a %s Git listing", mode => {
+test.each([
+  ["missing", false], ["redirected", false], ["missing", true], ["redirected", true],
+] as const)("#381 a %s .git link blocks both removal attempts (runner leftovers %p)", (link, leftovers) => {
+  const f = retainedRun();
+  const file = join(f.checkout, ".git");
+  if (link === "missing") rmSync(file);
+  else writeFileSync(file, "gitdir: " + join(f.sandbox, "other-admin") + "\n");
+  if (leftovers) mkdirSync(join(f.parent, "launch"), { mode: 0o700 });
+  const before = f.snapshot();
+  const plain = remove(f, 1, f.checkout)[0]?.reason;
+  const changed = remove(f, 1, "--changed", f.checkout)[0]?.reason;
+  expect(f.snapshot()).toEqual(before);
+  expect(plain).toBe(link === "missing"
+    ? "missing .git link. inspect the checkout and repair its link from the reviewed repository"
+    : "invalid .git link or missing registration. inspect the checkout and registration from the reviewed repository");
+  expect(changed).toBe(plain);
+});
+
+test("#381 a confirmed checkout keeps the exact change and runner advice, even with a nonempty runner directory", () => {
+  const f = retainedRun();
+  expect(remove(f, 1, f.parent)[0]?.reason).toBe(
+    "checkout changed or unverified. inspect it and name it with --changed PATH to discard changes");
+  const launch = join(f.parent, "launch");
+  mkdirSync(launch, { mode: 0o700 });
+  writeFileSync(join(launch, "saved"), "keep");
+  const before = f.snapshot();
+  expect(remove(f, 1, f.parent)[0]?.reason).toBe(
+    "parent still contains launch. inspect it and use --changed PATH to discard runner leftovers");
+  expect(remove(f, 1, "--changed", f.parent)[0]?.reason).toContain("launch contains other files");
+  expect(f.snapshot()).toEqual(before);
+});
+
+test.each([
+  ["literal", false], ["failed", false], ["resolved", false], ["literal", true], ["failed", true],
+] as const)("#368 #378 #381 a relative registration with a %s Git listing (runner leftovers %p)", (mode, leftovers) => {
   const f = retainedRun();
   rmSync(join(f.checkout, "changed-by-reviewer.txt"));
+  if (leftovers) mkdirSync(join(f.parent, "build"), { mode: 0o700 });
   const admin = f.git("-C", f.checkout, "rev-parse", "--absolute-git-dir").trim();
   writeFileSync(join(admin, "gitdir"), relative(admin, join(f.checkout, ".git")) + "\n");
   writeFileSync(join(f.checkout, ".git"), "gitdir: " + relative(f.checkout, admin) + "\n");

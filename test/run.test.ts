@@ -3181,6 +3181,11 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   expect(afterReport).toContain("evidence (an array of strings) and rationale. false_positive requires evidence.");
   expect(afterReport).toContain("An unknown field such as line makes arev refuse the whole report.");
   const finding = JSON.parse(afterReport!.split("\n").find(line => line.startsWith("{"))!);
+  const skill = readFileSync(new URL("../skills/arev-review/SKILL.md", import.meta.url), "utf8");
+  const example = skill.match(/Finding format example[^\n]*\s+`(\{[^\n]+\})`/)?.[1];
+  expect(example).toBeDefined();
+  const { id, text, evidence } = finding;
+  expect(JSON.parse(example!)).toMatchObject({ id, text, evidence });
   const parsed = parseReviewRecord({
     ...JSON.parse(sample),
     reviewer: { id: "kimi", modelFamily: "kimi", started: "self", sameFamilyFallback: false },

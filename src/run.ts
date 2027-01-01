@@ -745,8 +745,8 @@ function lastJsonReport(source: string, host: string): unknown {
  * record call returned, else the one cause from RUN_FAILURE_CAUSES. The first two are attempt states, not causes.
  */
 export type AttemptOutcome = "preflight-refusal" | "recorded" | RunFailureCause;
-const DIAGNOSTIC_STAGES = ["start", "launch", "result"] as const;
-type DiagnosticStage = typeof DIAGNOSTIC_STAGES[number];
+export const DIAGNOSTIC_STAGES = ["start", "launch", "result"] as const;
+export type DiagnosticStage = typeof DIAGNOSTIC_STAGES[number];
 
 /** One diagnostic file as written: only an attempt id, times, the host kind and closed codes. */
 export interface DiagnosticObservation {

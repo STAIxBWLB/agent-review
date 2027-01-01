@@ -65,12 +65,12 @@ test("run accepts --lean only once and its default prompt bytes match the parent
   const { cli } = fixture({ PATH: "/usr/bin:/bin" });
   expect(cli("run", "--help").stdout).toContain("[--lean]");
   expect(cli("run", "--lean", "--lean", "--implementer", "dev").stderr).toContain("Pass each arev run option once");
-  // Hash the exact bytes at 4e3e820 plus the hardcoded-tunable category line (#325), with fixed ids and paths, independent of the temporary repository.
+  // Default reviewerPrompt bytes after the impact guidance and example in #365, with fixed ids and paths.
   const fixed = { ...packet, id: "p", subject: { kind: "range" as const, base: "b", head: "h", mergeBase: "m" } };
   const digest = (mcp: boolean) => createHash("sha256")
     .update(reviewerPrompt("/out", "/checkout", fixed, mcp, "/src", 5)).digest("hex");
-  expect(digest(true)).toBe("cbaf825022858cbca2fb670b4fc1d5959eba7603559d65002098ad6a71b63da7");
-  expect(digest(false)).toBe("f8b0efbf118aa7ff41aad6e7b22120aeda5ebc5be675d74ba54aee95cf461b51");
+  expect(digest(true)).toBe("0d2f64b76326c1fe0d6c6668bfdd9e775128a724b8716a8e077c2d2074949830");
+  expect(digest(false)).toBe("f7d8bfaac905c5a38e3ac7671d19534a265a71952949a67a3d098227dd1ad16f");
 });
 
 test("alean uses the launcher spelling, private environment and pinned blobs, never the working files", async () => {

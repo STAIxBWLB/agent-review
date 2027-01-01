@@ -3181,6 +3181,11 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
   expect(afterReport).toContain("evidence (an array of strings) and rationale. false_positive requires evidence.");
   expect(afterReport).toContain("An unknown field such as line makes arev refuse the whole report.");
   const finding = JSON.parse(afterReport!.split("\n").find(line => line.startsWith("{"))!);
+  const skill = readFileSync(new URL("../skills/arev-review/SKILL.md", import.meta.url), "utf8");
+  const example = skill.match(/Finding format example[^\n]*\s+`(\{[^\n]+\})`/)?.[1];
+  expect(example).toBeDefined();
+  const { id, text, evidence } = finding;
+  expect(JSON.parse(example!)).toMatchObject({ id, text, evidence });
   const parsed = parseReviewRecord({
     ...JSON.parse(sample),
     reviewer: { id: "kimi", modelFamily: "kimi", started: "self", sameFamilyFallback: false },
@@ -3189,6 +3194,9 @@ test("Kimi without a supported MCP config flag falls back to stdout without an a
     verdict: "changes_requested",
   }, { packet });
   expect(parsed.findings[0]).toMatchObject({
+    id: "bugs:zero-limit-returns-all", severity: "blocking", disposition: "open", origin: "introduced",
+    text: "A caller of listRows(0) expects an empty page. The API accepts zero, but page replaces it with the row count and returns every row in a nonempty list.",
+    evidence: ["listRows forwards zero to page, which calls rows.slice(0, limit || rows.length)."],
     path: "example.ts",
     anchor: { path: "example.ts", side: "head", selectors: [{ kind: "lineRange", startLine: 12, endLine: 12 }] },
   });
@@ -3435,9 +3443,20 @@ test("the reviewer prompt names the blockers an approval must answer, bounded an
   expect(many).toContain('6 more not listed here: see "Previous rounds" in brief.md.');
 });
 
-test("arev run tells the reviewer this PR's open blockers, with and without its tools (#345)", () => {
+test("#365 the example's zero limit reaches the fallback only through the unguarded caller", () => {
+  const rows = ["first", "second"];
+  const page = (limit: number) => rows.slice(0, limit || rows.length);
+  const listRows = (limit: number) => page(limit);
+  const guardedListRows = (limit: number) => limit === 0 ? [] : page(limit);
+  expect(listRows(0)).toEqual(rows);
+  expect(guardedListRows(0)).toEqual([]);
+  expect(listRows(1)).toEqual(["first"]);
+  expect(guardedListRows(1)).toEqual(["first"]);
+});
+
+test("arev run tells the reviewer this PR's open blockers, with and without its tools (#345, #365)", () => {
   for (const host of ["codex", "kimi"] as const) {
-    const { cli, dir, home, out, argvFile, promptFile } = reviewer("json", "# Review\n", host);
+    const { cli, dir, home, out, argvFile, promptFile } = reviewer("json", "[review] advisory_cap = 0\n", host);
     appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:carried", "file.txt")])), { home });
     appendEvent(dir, recordEvent(earlierRecord("a".repeat(40), [earlierFinding("bugs:elsewhere", "file.txt")], 8)), { home });
     const result = cli("run", "--pr", "7", "--host", host, "--implementer", "qwen", "--out", out);
@@ -3448,6 +3467,19 @@ test("arev run tells the reviewer this PR's open blockers, with and without its 
     expect(prompt).toContain("- bugs:carried");
     expect(prompt).not.toContain("- bugs:elsewhere");
     expect(prompt).toContain(approvalGuidance);
+    const guidance = readFileSync(join(out, "brief.md"), "utf8").split("\n\n")
+      .find(section => section.startsWith("A finding is blocking"))!;
+    expect(guidance).toContain("check the strongest reason it could be wrong");
+    expect(guidance).toContain("With a zero cap, omit it.");
+    expect(guidance).toContain("keep its exact id and answer it with evidence or leave it open");
+    const report = prompt.indexOf("```json");
+    expect(report).toBeGreaterThan(0);
+    expect(prompt.findIndex(line => line.startsWith("Finding format example"))).toBeGreaterThan(report);
+    const instructions = prompt.slice(0, report).join("\n");
+    expect(instructions).toContain(guidance);
+    expect(instructions).toContain("This packet allows at most 0 advisory findings.");
+    expect(instructions).toContain("then look for defects they do not name");
+    expect(prompt.filter(line => line === "```json")).toHaveLength(1);
     const state = join(out, RUN_STATE_FILE);
     expect(existsSync(state)).toBe(host === "codex");
     if (host === "codex") expect(JSON.parse(readFileSync(state, "utf8"))).toMatchObject({ openBlocking: ["bugs:carried"] });

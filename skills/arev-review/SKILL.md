@@ -61,7 +61,7 @@ the report before recording. Then run `arev gate` for the reviewed head.
 
    Finding format example (do not copy into the report)
 
-   `{"id":"bugs:missing-input-check","term":"bugs","severity":"blocking","disposition":"open","origin":"introduced","text":"The handler dereferences the input before checking it.","path":"src/a.ts","anchor":{"path":"src/a.ts","side":"head","selectors":[{"kind":"lineRange","startLine":12,"endLine":12}]}}`
+   `{"id":"bugs:zero-limit-returns-all","term":"bugs","severity":"blocking","disposition":"open","origin":"introduced","text":"A caller of listRows(0) expects an empty page. The API accepts zero, but page replaces it with the row count and returns every row in a nonempty list.","evidence":["listRows forwards zero to page, which calls rows.slice(0, limit || rows.length)."],"path":"src/a.ts","anchor":{"path":"src/a.ts","side":"head","selectors":[{"kind":"lineRange","startLine":12,"endLine":12}]}}`
 4. `arev record report.json --json`, then settle each finding: `arev resolve <id> --as fixed --evidence <commit-or-path:line>`, or `--as
    false_positive --evidence path:line`. A finding that is real but out of scope for this PR is `--as deferred --issue
    <#N, owner/repo#N or issue URL>`, never `false_positive`. A blocking finding can be deferred only after the person

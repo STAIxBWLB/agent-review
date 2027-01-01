@@ -5,6 +5,13 @@ import type { PacketSubject } from "./packet.ts";
 import { reviewGit } from "./review-git.ts";
 import { replayWithoutDelegations } from "./view.ts";
 
+export const impactGuidance = [
+  "A finding is blocking only when you verify it and a realistic caller or user meets it in a supported flow, causing a wrong result, data loss, a broken documented contract, or a crossed security boundary. Start the finding text with the user or caller who meets it and the documented flow they are in.",
+  "Before reporting a new blocker, check the strongest reason it could be wrong, such as a caller guard, an input invariant or an explicit contract exception.",
+  "Trace a reachable input through the relevant check. State the expected and actual behavior and cite the narrowest supporting location or check. A source trace can establish the failure. Claim a command ran only if you ran it.",
+  "Do not drop a suspected defect because it may be intended. Omit a new suspicion if the evidence disproves it. If a material condition remains uncertain, report it as advisory within the cap and say what you checked and what would settle it. With a zero cap, omit it.",
+  "For a blocker already held by this PR, keep its exact id and answer it with evidence or leave it open.",
+].join("\n");
 export const advisoryCapGuidance = "The advisory cap never changes a finding's severity. Drop the weakest advisory finding instead.";
 /** #303: the same rule `assertApprovalObligations` enforces, so a reviewer is told before the report is refused. */
 export const approvalGuidance = "An approval is refused while a blocking finding this PR already holds stays open: report it open under verdict changes_requested, or report it fixed or false_positive with the evidence that settles it.";

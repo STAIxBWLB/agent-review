@@ -2,12 +2,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { EXIT, errorLine, terminalText } from "@staix/cli-output";
 import { commands } from "./commands-table.ts";
 import { activeCooldowns, chooseOutsideCooldown, cooldownWait, DEFAULT_COOLDOWN_MS, firstBack, hostConfigPath, hostConfigVariable, PI_DEFAULT_AGENT_DIRECTORY, hostExecutable, HOST_ORDER, KIMI_CONFIG_DIRECTORY, KNOWN_HOSTS, codexReasoningEffort, cooldownAdvice, modelOf, quotaExhausted, runnerExecutables, setCooldown } from "./host.ts";
-import { createReviewerParent, present, retainedDirectory } from "./checkouts.ts";
+import { createReviewerParent, present, registeredGitFile, retainedDirectory } from "./checkouts.ts";
 import { importReviewFile } from "./import.ts";
 import { shownPath } from "./deny.ts";
 import { modelFamily } from "./family.ts";
@@ -663,32 +663,43 @@ function checkoutChanges(checkout: string, head: string, gitFile: string, filter
   } catch { return; }
 }
 
-/** The reviewer worktree's own registration: the `gitdir` pointer in the directory its `.git` file names. */
-interface Registration { pointer: string; target: string }
-
-/** The `.git` path a pointer names. Git can write the same one as absolute or relative to the pointer's directory. */
-const registeredPath = (pointer: string): string => resolve(dirname(pointer), readFileSync(pointer, "utf8").trimEnd());
+/** The reviewer worktree's own registration directory, held open so that no later one can have its inode (#362). */
+interface Registration extends Disposable { admin: string; pointer: Buffer; dev: bigint; ino: bigint }
 
 function ownRegistration(checkout: string, gitFile: string): Registration {
-  const pointer = join(resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd()), "gitdir");
-  return { pointer, target: registeredPath(pointer) };
+  const admin = resolve(checkout, gitFile.replace(/^gitdir: /, "").trimEnd());
+  const pointer = registeredGitFile(admin)?.bytes;
+  if (pointer === undefined) throw new Error("Invalid worktree registration pointer");
+  const fd = openSync(admin, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const { dev, ino } = fstatSync(fd, { bigint: true });
+    return { admin, pointer, dev, ino, [Symbol.dispose]: () => closeSync(fd) };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }
 
 /**
  * What a removal left of the reviewer worktree (#358). A part is gone only when that is certain. Another run can reuse
- * the name of the registration at once, so one that points to a `.git` outside the private parent is not this
- * worktree's. Inside the parent it is this one, moved or not.
+ * the name of the registration at once, so a different directory there is not this worktree's. The same one is,
+ * whatever its pointer holds: `kept` with the bytes Git wrote, else `changed`. The pointer is compared and never
+ * interpreted, because a path can be spelled in too many ways to judge by (#362).
  */
-function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registered: boolean } {
-  let directory = true, registered = true;
+function worktreeLeft(checkout: string, own: Registration): { directory: boolean; registration: "gone" | "kept" | "changed" | "unconfirmed" } {
+  let directory = true;
   try { directory = present(checkout); } catch { /* Not known to be gone. */ }
   try {
-    const target = registeredPath(own.pointer);
-    // An empty or damaged pointer names no `.git` and proves nothing.
-    registered = target.startsWith(dirname(dirname(own.target)) + sep) || basename(target) !== ".git" || target.includes("\0");
+    // A link in place of either directory says nothing about the registration, and can lead to another worktree's.
+    if (!lstatSync(dirname(own.admin)).isDirectory()) return { directory, registration: "unconfirmed" };
+    const now = lstatSync(own.admin, { bigint: true });
+    if (now.dev !== own.dev || now.ino !== own.ino) return { directory, registration: now.isDirectory() ? "gone" : "unconfirmed" };
+  } catch (error) {
+    return { directory, registration: (error as NodeJS.ErrnoException).code === "ENOENT" ? "gone" : "unconfirmed" };
   }
-  catch (error) { registered = (error as NodeJS.ErrnoException).code !== "ENOENT"; }
-  return { directory, registered };
+  let pointer: Buffer | undefined;
+  try { pointer = registeredGitFile(own.admin)?.bytes; } catch { /* It cannot be opened, so it changed. */ }
+  return { directory, registration: pointer?.equals(own.pointer) ? "kept" : "changed" };
 }
 
 const MAX_CHANGED_PATHS = 5;
@@ -1017,6 +1028,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   const sourceRoot = mainCheckout(root);
   using parent = createReviewerParent(root);
   const { path: temp, markRetained } = parent;
+  const removeEmptyParent = () => {
+    try { if (!parent.replaced()) rmdirSync(temp); } catch { /* Preserve any partial checkout for inspection. */ }
+  };
   let held: string[];
   try {
     writePacketBundle(root, bundle, settings, out);
@@ -1025,7 +1039,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     held = openThreadBlockers(readLedger(root), bundle.packet.subject);
   } catch (error) {
     // No reviewer has started. Remove only the empty parent and preserve the packet refusal.
-    try { rmdirSync(temp); } catch { /* An unfinished parent lists as unknown. */ }
+    removeEmptyParent();
     throw error;
   }
   const checkout = join(temp, "checkout");
@@ -1044,7 +1058,7 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
         "cleanup incomplete, inspect arev checkouts list and git worktree list before retrying");
   }
   if (add.status !== 0) {
-    try { rmdirSync(temp); } catch { /* Preserve any partial checkout for inspection. */ }
+    removeEmptyParent();
     throw checkoutFailure(add.stderr ?? "", add.status, add.signal);
   }
 
@@ -1059,6 +1073,17 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
   let quota = false;
   // The cooldown end when the quota marker was seen and saved, "" when the save failed.
   let quotaUntil: string | undefined;
+  // What is in a replacement is not this run's, so nothing there is removed or offered for removal (#362).
+  const noLonger = "which is no longer the directory this run created";
+  const replacedParent = `inspect ${quoted(shown(temp))}, ${noLonger}`;
+  let replacedWorktree = replacedParent;
+  const parentRefusal = () => new Refusal(`Cannot confirm that ${quoted(shown(temp))} is still the directory this run created`, replacedParent);
+  const unremoved: [what: string, path: string][] = [];
+  const removePrivate = (what: string, directory: string) => {
+    if (parent.replaced()) return;
+    try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+    catch { unremoved.push([what, quoted(shown(directory))]); }
+  };
   const retained = (changes: readonly string[] = []) => {
     // A void review reports everything the screen removed, not only what would have refused the record.
     const removed = [...screening.refused, ...screening.warned];
@@ -1066,16 +1091,19 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
     markRetained(head);
     return new Refusal(
       `Reviewer worktree ${shown(checkout)} changed or could not be verified, so this review is void${removed.length ? `. ${removed.join(", ")}` : ""}${changes.length ? `. Changed paths: ${changedPaths(changes)}` : ""}`,
-      "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path");
+      parent.replaced() ? replacedParent
+        : "run arev checkouts list from the reviewed repository, inspect the checkout and save your changes, then run arev checkouts remove --changed PATH with the listed checkout path");
   };
   let gitFile: string;
-  let own: Registration;
+  let registration: Registration;
+  if (parent.replaced()) throw retained();
   try {
     gitFile = readFileSync(join(checkout, ".git"), "utf8");
-    own = ownRegistration(checkout, gitFile);
+    registration = ownRegistration(checkout, gitFile);
   } catch { throw retained(); }
-  const before = checkoutChanges(checkout, head, gitFile, filters);
-  if (before?.length !== 0) throw retained(before);
+  using own = registration;
+  const before = parent.replaced() ? undefined : checkoutChanges(checkout, head, gitFile, filters);
+  if (before?.length !== 0 || parent.replaced()) throw retained(before);
   try {
     let outcome: Awaited<ReturnType<typeof runReviewer>>;
     // "failed" while an error is on its way out, "cancelled" while a cancelled run returns its exit code.
@@ -1125,13 +1153,14 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // Kimi's quota marker lives only in its temporary home's session log (issue #286): read before that home is
       // removed, and saved at once, so a cleanup or output refusal after this still keeps default rotation off the host.
       // Only the reviewer's own numeric nonzero exit counts, as for nonzero-exit below.
-      quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0 && quotaExhausted(host, kimiHome);
+      // A replaced parent holds another home, whose marker says nothing about this reviewer (#362).
+      quota = outcome.reason === undefined && typeof outcome.code === "number" && outcome.code !== 0
+        && !parent.replaced() && quotaExhausted(host, kimiHome) && !parent.replaced();
       if (quota) quotaUntil = holdQuota(root, host) ?? "";
     } catch (error) {
       leaving = "failed";
       throw error;
     } finally {
-      const unremoved: [what: string, path: string][] = [];
       try {
         try { screening = screenReviewerFiles(out); }
         finally {
@@ -1153,9 +1182,8 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
           }
           // Remove the links even if a dirty checkout has to be retained for inspection.
           if (kimiHome !== undefined) {
-            if (options["keep-session"]) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
-            try { rmSync(kimiHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-            catch { unremoved.push(["Kimi home", quoted(shown(kimiHome))]); }
+            if (options["keep-session"] && !parent.replaced()) keepKimiSessions(kimiHome, join(out, KIMI_SESSIONS), screening.warned);
+            removePrivate("Kimi home", kimiHome);
           }
         }
       }
@@ -1165,11 +1193,9 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       }
       finally {
         // A dirty checkout retains its parent, so remove the private directories before deciding what to keep.
-        for (const [what, directory] of [["hub state", hubState], ["build directory", buildDirectory],
-          ["module directory", moduleGuard]] as const) {
-          try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-          catch { unremoved.push([what, quoted(shown(directory))]); }
-        }
+        removePrivate("hub state", hubState);
+        removePrivate("build directory", buildDirectory);
+        removePrivate("module directory", moduleGuard);
         if (unremoved.length > 0) {
           // The first failure leads. The others are named too, so none stays behind unnoticed (#350).
           const [first, ...others] = unremoved.map(([what, path]) => `${what} ${path}`);
@@ -1177,16 +1203,24 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
             `Cannot remove the temporary ${first}${others.length ? `. Also not removed: ${others.join(", ")}` : ""}`,
             `check ${others.length ? "their" : "its"} permissions or active processes and remove ${unremoved.map(([, path]) => path).join(", ")}`);
         }
-        const after = checkoutChanges(checkout, head, gitFile, filters);
-        if (after?.length !== 0) throw retained(after);
+        const after = parent.replaced() ? undefined : checkoutChanges(checkout, head, gitFile, filters);
+        // The final Git status can take long enough for the directory to change under it.
+        if (after?.length !== 0 || parent.replaced()) throw retained(after);
         // What is left decides, not the exit code: Git can fail after it removed both, or report a removal it did not do.
         reviewGit(root, ["worktree", "remove", checkout]);
         const left = worktreeLeft(checkout, own);
-        if (left.directory || left.registered) {
+        if (left.directory || left.registration !== "gone") {
+          const [path, admin] = [checkout, own.admin].map(name => quoted(shown(name)));
+          const both = `inspect ${admin} and ${quoted(shown(temp))}`;
+          const reason = left.registration === "unconfirmed" ? `. This run cannot confirm that ${admin} is still the registration directory Git made for this worktree, and it can lead to another worktree's`
+            : left.registration === "changed" ? `. ${quoted(shown(join(own.admin, "gitdir")))} changed, so this run cannot tell where the worktree is` : "";
+          if (left.registration !== "gone") replacedWorktree = `${both}, ${noLonger}${reason}`;
           worktreeRefusal = new Refusal("Cannot remove the clean reviewer worktree",
-            !left.registered ? `inspect ${shown(checkout)} and delete that directory. Git no longer lists it as a worktree`
-              : left.directory ? `inspect ${shown(checkout)} and run git worktree remove for it`
-              : `inspect git worktree list and run git worktree remove for ${shown(checkout)}, whose directory is already gone`);
+            parent.replaced() ? replacedWorktree : reason ? both + reason
+              : left.registration === "gone" ? `inspect ${path} and delete that directory. Git no longer lists it as a worktree`
+              : left.directory ? `inspect ${path} and run git worktree remove for it`
+              // Git removes the registration of a missing directory without asking, and a plain move leaves the pointer as it was.
+              : `inspect git worktree list and run git worktree remove for ${path}, whose directory is already gone, unless the worktree was moved`);
           // The reviewer's outcome is judged after this block, and this refusal waits for it (#355). Nothing after this
           // block runs for a cancelled run, so nothing else would report it.
           if (leaving === "cancelled") {
@@ -1194,15 +1228,19 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
             throw worktreeRefusal;
           }
         } else if (removalRefusal === undefined) {
-          // What the reviewer left in launch/ can block this one (#352).
-          try { rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-          catch {
-            const path = quoted(shown(temp));
-            removalRefusal = new Refusal(`Cannot remove the temporary review directory ${path}`,
-              `check its permissions or active processes and remove ${path}`);
-            // Nothing after this block runs for a cancelled run, so nothing else would report it.
-            if (leaving === "cancelled") throw removalRefusal;
+          const path = quoted(shown(temp));
+          if (parent.replaced()) {
+            removalRefusal = parentRefusal();
+          } else {
+            // What the reviewer left in launch/ can block this one (#352).
+            try { rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+            catch {
+              removalRefusal = new Refusal(`Cannot remove the temporary review directory ${path}`,
+                `check its permissions or active processes and remove ${path}`);
+            }
           }
+          // Nothing after this block runs for a cancelled run, so nothing else would report it.
+          if (removalRefusal !== undefined && leaving === "cancelled") throw removalRefusal;
         }
       }
     }
@@ -1392,10 +1430,22 @@ async function runAttempt(cwd: string, options: ReturnType<typeof runOptions>, r
       // host completed its call, and nothing about it is stored or retried.
       console.error(`arev run: failure cause: ${observed.cause ?? "unknown"}${observed.recorded === undefined ? "" : ` (review ${observed.recorded} is recorded)`}`);
     }
+    // A saved cleanup step can outlive its parent, including when the final status check failed (#362).
+    // Recheck both the extra messages and the primary refusal just before handing them to the printer.
+    const forOutput = (failure: Refusal) => {
+      if (failure === streamRefusal || !parent.replaced()) return failure;
+      if (failure === removalRefusal) return parentRefusal();
+      if (failure === worktreeRefusal) return new Refusal(failure.message, replacedWorktree);
+      if (observed.cause === "changed-checkout") return new Refusal(failure.message, replacedParent);
+      return failure;
+    };
     for (const refusal of [streamRefusal, worktreeRefusal, removalRefusal]) {
       if (refusal === undefined || refusal === error) continue;
-      for (const line of errorLine("arev", refusal.message, "", { tty: false, next: refusal.next })) console.error(line);
+      const current = forOutput(refusal);
+      // A void review already directs the user to inspect this replacement.
+      if (refusal === removalRefusal && current !== refusal && observed.cause === "changed-checkout") continue;
+      for (const line of errorLine("arev", current.message, "", { tty: false, next: current.next })) console.error(line);
     }
-    throw error;
+    throw error instanceof Refusal ? forOutput(error) : error;
   }
 }

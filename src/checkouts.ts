@@ -148,13 +148,16 @@ export function createReviewerParent(cwd: string) {
     const gitDir = common.status === 0 ? common.stdout.replace(/\r?\n$/, "") : "";
     mkdirSync(parent, { mode: 0o700 });
     const original = parentIdentity(parent);
+    function sameParent(): boolean {
+      const current = parentIdentity(parent);
+      return current.device === original.device && current.inode === original.inode;
+    }
     let lock: Disposable;
     try { lock = lockParent(parent, original); }
     catch (error) {
       // No reviewer has started. Never clean up a replacement or a populated directory.
       try {
-        const current = parentIdentity(parent);
-        if (current.device === original.device && current.inode === original.inode) rmdirSync(parent);
+        if (sameParent()) rmdirSync(parent);
       } catch { /* Leave unexpected contents for inspection. */ }
       throw error;
     }
@@ -163,8 +166,7 @@ export function createReviewerParent(cwd: string) {
       // A failed marker or receipt write must preserve the void review and any existing files.
       try {
         if (retainedDirectory(cwd, "check") !== directory) return;
-        const current = parentIdentity(parent);
-        if (current.device === original.device && current.inode === original.inode) {
+        if (sameParent()) {
           // A host may have left files in its launch directory. Keep those for inspection.
           try { rmdirSync(join(parent, "launch")); } catch { /* Absent, occupied or inaccessible. */ }
         }
@@ -172,29 +174,37 @@ export function createReviewerParent(cwd: string) {
         writeRetentionReceipt(parent, original, marker, der.toString("hex"), privateKey);
       } catch { /* Missing or ambiguous proof is always unknown. */ }
     }
+    // A missing parent is not a replacement. One that cannot be verified counts as replaced.
+    function replaced(): boolean {
+      try {
+        return present(parent) && !sameParent();
+      } catch { return true; }
+    }
     // Only before reviewer launch, while this run still holds the original private parent.
     function cleanupTimedOutCheckout(): boolean {
       try {
         if (retainedDirectory(cwd, "check") !== directory) return false;
-        const current = parentIdentity(parent);
-        if (current.device !== original.device || current.inode !== original.inode) return false;
+        if (!sameParent()) return false;
         const checkout = join(parent, "checkout");
         if (present(checkout) && !ownedDirectory(checkout)) return false;
         const admin = registration(gitDir, checkout, true);
         if (admin) {
           // Git can be interrupted while it still holds its initialization lock.
           const force = present(join(admin, "locked")) ? ["--force", "--force"] : ["--force"];
+          if (!sameParent()) return false;
           if (reviewGit(cwd, ["worktree", "remove", ...force, "--", checkout]).status !== 0) return false;
           if (present(admin) || registration(gitDir, checkout)) return false;
         } else {
           // Git may already have removed the registration but left a partial tree.
+          if (!sameParent()) return false;
           rmSync(checkout, { recursive: true, force: true });
         }
+        if (!sameParent()) return false;
         rmdirSync(parent);
         return true;
       } catch { return false; }
     }
-    return { path: parent, markRetained, cleanupTimedOutCheckout, [Symbol.dispose]: lock[Symbol.dispose] };
+    return { path: parent, markRetained, replaced, cleanupTimedOutCheckout, [Symbol.dispose]: lock[Symbol.dispose] };
   } catch (error) {
     if (error instanceof Refusal) throw error;
     throw storageRefusal(true);
@@ -225,6 +235,23 @@ function readBytes(file: string): Buffer | undefined {
 
 function readControlFile(file: string): string | undefined {
   return readBytes(file)?.toString("utf8").replace(/\r?\n$/, "");
+}
+
+/**
+ * The `.git` path that one worktree registration names, as written and resolved, with the bytes of its file, or
+ * undefined when the pointer is not valid. It is checked as written, because resolving can remove a NUL, a last part
+ * other than `.git` or a separator after it (#362). Throws when the pointer cannot be opened.
+ */
+export function registeredGitFile(admin: string): { bytes: Buffer; pointer: string; target: string } | undefined {
+  const bytes = readBytes(join(admin, "gitdir"));
+  const pointer = bytes?.toString("utf8").replace(/\r?\n$/, "");
+  if (!bytes || !pointer || !/(^|\/)\.git$/.test(pointer) || pointer.includes("\0")) return;
+  return { bytes, pointer, target: resolve(admin, pointer) };
+}
+
+/** Whether a control file in `from` names `path` in one of the two spellings Git writes. */
+function names(text: string | undefined, from: string, path: string): boolean {
+  return text === path || text === relative(from, path);
 }
 
 // Count even malformed or symlinked candidates as conflicts. Never choose the newest proof.
@@ -296,9 +323,8 @@ function stateOf(checkout: string, marker: RetainedMarker): RetainedCheckout["st
     const worktrees = join(marker.gitDir, "worktrees");
     if (dirname(admin) !== worktrees || !plainGitDirectory(marker.gitDir) || !ownedDirectory(worktrees)
       || !ownedDirectory(admin)) return "changed";
-    const back = readControlFile(join(admin, "gitdir"));
-    const common = readControlFile(join(admin, "commondir"));
-    if (!back || resolve(admin, back) !== file || !common || resolve(admin, common) !== marker.gitDir) return "changed";
+    if (!names(registeredGitFile(admin)?.pointer, admin, file)
+      || !names(readControlFile(join(admin, "commondir")), admin, marker.gitDir)) return "changed";
 
     const filters = workspaceFilterOptions(checkout);
     const actual = reviewGit(checkout, ["rev-parse", "--verify", "HEAD"]);
@@ -399,14 +425,13 @@ function registration(gitDir: string, checkout: string, initializing = false): s
     for (const name of readdirSync(worktrees)) {
       const admin = join(worktrees, name);
       if (!ownedDirectory(admin)) keep("unsafe worktree registration");
-      const pointer = readControlFile(join(admin, "gitdir"));
-      if (!pointer || basename(pointer) !== ".git" || pointer.includes("\0")) keep("invalid worktree registration pointer");
-      const target = resolve(admin, pointer);
+      const named = registeredGitFile(admin);
+      if (!named) keep("invalid worktree registration pointer");
+      const { pointer, target } = named;
       if (target.startsWith(dirname(checkout) + sep) && target !== file) keep("a worktree was moved inside this parent");
       if (target !== file) continue;
-      if (match || (pointer !== file && pointer !== relative(admin, file))) keep("ambiguous worktree registration");
-      const common = readControlFile(join(admin, "commondir"));
-      if (common !== gitDir && common !== relative(admin, gitDir)) keep("inconsistent worktree registration");
+      if (match || !names(pointer, admin, file)) keep("ambiguous worktree registration");
+      if (!names(readControlFile(join(admin, "commondir")), admin, gitDir)) keep("inconsistent worktree registration");
       const lock = join(admin, "locked");
       if (present(lock) && !(initializing && readControlFile(lock) === "initializing")) keep("worktree registration is locked");
       match = admin;

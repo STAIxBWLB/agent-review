@@ -772,7 +772,20 @@ before the import, such as in the answer's last JSON block, is still reported as
 `invalid-report`. The rest of a printed Markdown brief is checked only while it
 is imported, so in that case the run does not say what is wrong there. The
 worktree counts as removed when its directory and its Git registration are both
-gone, whatever exit code Git returned.
+gone, whatever exit code Git returned. A registration directory that is still
+the one this run made counts as left, even if it is damaged or its worktree was
+moved, and so does anything there that is not a directory. If the registration's
+`gitdir` file has changed, if something else is in the registration's place or if
+another process replaced the private parent directory, the run cannot tell where
+the worktree is or whose the directories are. The next step then only names the
+directories to inspect and the reason. The runner checks the parent's device and
+inode before cleanup, before reading Kimi's quota log or copying sessions, and
+before giving removal instructions. If it detects a replacement, it leaves the
+new directory alone. A replacement found before the worktree is removed voids
+the review. These checks cannot detect a swap between a check and the action
+that follows it. If another process removes the registration and
+adds a worktree of its own inside the private parent directory, that worktree is
+deleted with it.
 
 When Pi's event stream cannot be removed from the output directory, Pi's own
 failure also keeps its cause, and both refusals are printed. Without one the run

@@ -4,10 +4,11 @@
 
 ## 0.39.0
 
-`arev run`, `arev checkouts list` and `arev checkouts remove` now agree on what
-to do with a reviewer checkout that was left behind, and a removal that
-`--changed` cannot override says why on the first attempt. `arev attempts`
-reports failure causes overall as well as by host.
+The advice from `arev run` and the state in `arev checkouts list` now match the
+checks that `arev checkouts remove` makes on a reviewer checkout left behind. A
+removal refused for a missing or redirected `.git` link, or for a registration
+Git cannot confirm, says so on the first attempt. `arev attempts` reports
+failure causes overall as well as by host.
 
 - `arev run` now suggests inspection only when a retained checkout has moved or its registration cannot be confirmed. `arev checkouts list` reports `changed` for a noncanonical `.git` link or a relative registration that Git cannot confirm, matching the checks used by `arev checkouts remove` (#368).
 - `arev run` suggests inspection when the checkout's `.git` link is missing or points elsewhere. If Git cannot confirm a relative registration, `arev checkouts remove` reports the reason on the first attempt, with or without `--changed` (#378).

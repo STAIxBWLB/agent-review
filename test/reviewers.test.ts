@@ -160,13 +160,15 @@ test("Pi's namespaced models keep separate usage and first reviews and share one
 
 test("Pi can join two independently bounded IDs, including a namespaced family fallback", () => {
   const f = ledgerFixture();
+  const namespaced = "fixture/vendor/glm-5";
   const model = "p".repeat(128) + "/vendor/team/" + "m".repeat(116);
   const pi = (id: string) => record(1, id, [], r => {
     r.reviewer.id = "pi";
     r.reviewer.modelFamily = id;
   });
-  f.write(project, pi(model), pi(model + "x"), pi("m".repeat(129)));
+  f.write(project, pi(namespaced), pi(model), pi(model + "x"), pi("m".repeat(129)));
   expect(f.json("--all").usage).toEqual([
+    { mode: "run", host: "pi", family: namespaced, model: namespaced, records: 1 },
     { mode: "run", host: "pi", family: model, model, records: 1 },
     { mode: "run", host: "pi", family: "<withheld>", model: "<withheld>", records: 2 },
   ]);

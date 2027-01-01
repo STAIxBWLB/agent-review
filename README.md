@@ -945,8 +945,11 @@ the record times in that window. The report separates three counts.
 Each originally open, introduced blocker counts once per ID on its PR.
 The report reads its effective disposition at the first head through the
 full ledger snapshot. Ordinary resolutions can settle that blocker later.
-A delegated resolution applies only to the record it names, so a fix
-delegated to a later head does not count as a fix at the first head.
+A delegated resolution applies only to the record it names. If the only
+fix is delegated to a later head's record, the blocker stays open at the
+first head. The reported fix rate is therefore a lower bound on the share
+of those PRs with a recorded fix for an original blocker.
+
 Advisories on the first review count separately. A fix records a workflow
 outcome and a false positive requires an explicit decision. These counts
 cannot measure accuracy or rank reviewers.
